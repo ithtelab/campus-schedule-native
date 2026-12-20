@@ -114,6 +114,45 @@ struct SmartAgendaTests {
         #expect(selection.primary?.urgency == .upcoming)
     }
 
+    @Test func classTermBoundariesMatchSmartWidgetState() {
+        let lesson = course(start: at(10, 0), end: at(11, 35))
+        let early = select(now: at(9, 49), courses: [lesson]).primary
+        #expect(early?.changesAt == at(9, 50))
+        #expect(early?.urgency == .upcoming)
+        let soon = select(now: at(9, 50), courses: [lesson]).primary
+        #expect(soon?.urgency == .imminent)
+        #expect(soon?.changesAt == lesson.start)
+        let active = select(now: lesson.start, courses: [lesson]).primary
+        #expect(active?.urgency == .happening)
+        #expect(active?.changesAt == lesson.end)
+        #expect(select(now: lesson.end, courses: [lesson]).primary == nil)
+    }
+
+    @Test func onlyConfirmedRoomChangesGetADestinationHeadline() {
+        var changed = course(room: "C406", start: at(10, 0), end: at(11, 35))
+        changed.wasRescheduled = true
+        changed.originalRoom = "B205"
+        let changedItem = select(now: at(9, 41), courses: [changed]).primary
+        #expect(changedItem?.changedRoom == "C406")
+        #expect(changedItem?.detail == "改到 C406")
+        #expect(changedItem?.accessibilityText.contains("改到 C406") == true)
+        for other in ["C 406", "地点待确认", " "] {
+            changed.originalRoom = other
+            #expect(select(now: at(9, 41), courses: [changed]).primary?.changedRoom == nil)
+        }
+        changed.originalRoom = "B205"
+        changed.wasRescheduled = false
+        #expect(select(now: at(9, 41), courses: [changed]).primary?.changedRoom == nil)
+    }
+
+    @Test func unknownRoomDoesNotSuggestAWalk() {
+        let lesson = course(room: "B205", start: at(10, 0), end: at(11, 35))
+        let unknown = course(id: "c2", room: " 地点待确认 ", start: at(12, 0), end: at(13, 35))
+        let item = select(now: at(10, 1), courses: [lesson, unknown]).primary
+        #expect(item?.detail == "B205")
+        #expect(item?.changedRoom == nil)
+    }
+
     @Test func roomChangeKeepsTheRoomOfTheDisplayedCourse() {
         let now = at(9, 55)
         let courses = [
@@ -151,6 +190,27 @@ struct SmartAgendaTests {
         #expect(select(now: now, tasks: [assignment]).primary?.status == "今天 22:00 截止")
         let lesson = course(start: at(20, 0), end: at(21, 0))
         #expect(select(now: now, courses: [lesson], tasks: [assignment]).primary?.kind == .course)
+    }
+
+    @Test func identicalTaskIDsFromDifferentTermsAreStable() {
+        let first = task(due: at(20, 0), termID: "a")
+        let second = task(due: first.due, termID: "b")
+        let forward = select(now: at(19, 0), tasks: [first, second])
+        let reverse = select(now: at(19, 0), tasks: [second, first])
+        #expect(forward == reverse)
+        #expect(forward.primary?.target == .task(courseID: "c9", termID: "a"))
+    }
+
+    @Test func dateLabelsAndUrgencyAdvanceAtTheirFirstBoundary() {
+        let tonight = at(23, 30)
+        let tomorrow = at(0, 0, day: 1)
+        let paper = task(due: at(1, 0, day: 1))
+        #expect(select(now: tonight, tasks: [paper]).primary?.changesAt == tomorrow)
+        #expect(select(now: tomorrow, tasks: [paper]).primary?.changesAt == paper.due)
+        let midterm = exam(start: at(9, 0, day: 1), end: at(11, 30, day: 1))
+        #expect(select(now: tonight, exams: [midterm]).primary?.changesAt == tomorrow)
+        #expect(select(now: tomorrow, exams: [midterm]).primary?.changesAt == at(8, 0, day: 1))
+        #expect(select(now: at(13, 0), tasks: [task(due: at(19, 0))]).primary?.changesAt == at(17, 0))
     }
 
     @Test func overdueTaskNeverTakesPrimary() {
@@ -195,6 +255,20 @@ struct SmartAgendaTests {
         #expect(selection.primary?.kind == .milestone)
         #expect(selection.primary?.value == "2")
         #expect(selection.primary?.unit == "天")
+    }
+
+    @Test func milestoneChangesAtMidnightEvenWhenDateIsInThePast() {
+        let today = at(14, 30)
+        let nextMidnight = at(0, 0, day: 1)
+        let birthday = milestone(date: at(12, 0, day: 3), pinned: true, category: .birthday)
+        let birthdayItem = select(now: today, milestones: [birthday]).primary
+        #expect(birthdayItem?.changesAt == nextMidnight)
+        #expect(birthdayItem?.milestoneCategory == .birthday)
+        let couple = milestone(date: at(12, 0, day: -99), direction: .countUp, pinned: true, category: .relationship)
+        let counter = select(now: today, milestones: [couple]).secondary
+        #expect(counter?.changesAt == nextMidnight)
+        #expect(counter?.milestoneCategory == .relationship)
+        #expect(select(now: nextMidnight, milestones: [couple]).primary?.statusWithQuantity == "一起走过 100 天")
     }
 
     @Test func milestoneBeyondThreeDaysDoesNotShow() {
@@ -394,6 +468,19 @@ struct SmartAgendaTests {
         #expect(dates.count <= 20)
         #expect(dates == dates.sorted())
         #expect(dates.allSatisfy { $0 >= now })
+    }
+
+    @Test func malformedLeadIsClampedAndZeroDurationClassIgnored() {
+        let now = at(6, 0)
+        let valid = course(start: at(10, 0), end: at(11, 0))
+        let empty = course(id: "zero", start: at(9, 0), end: at(9, 0))
+        let dates = SmartAgenda.switchDates(courses: [empty, valid], exams: [], tasks: [], milestones: [],
+                                            now: now, leadMinutes: 180, options: allOn, horizonHours: 6)
+        #expect(dates == [now, at(8, 0), valid.start, valid.end])
+        #expect(select(now: at(7, 0), courses: [empty, valid], lead: 180).primary?.urgency == .upcoming)
+        #expect(select(now: at(8, 0), courses: [empty, valid], lead: 180).primary?.urgency == .imminent)
+        #expect(SmartAgenda.switchDates(courses: [valid], exams: [], tasks: [], milestones: [],
+                                        now: now, leadMinutes: 10, options: allOn, limit: -1).isEmpty)
     }
 
     @Test func horizonExcludesFarFutureTransitions() {

@@ -5,6 +5,7 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testNewTermSetupOpensEmptyTermWithImportActions() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings"]
         app.launch()
         let list = app.buttons["全部学期"]
@@ -34,9 +35,36 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(newTerm.isSelected)
     }
 
+    @MainActor func testSparseTableImportKeepsWednesdayColumn() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "import",
+                                 "CAMPUS_PREVIEW_LAYOUT": "empty"]
+        app.launch()
+        let paste = app.buttons["粘贴"].firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 12))
+        paste.tap()
+        let input = app.textViews["import.paste.text"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeText("<table><tr><th>No</th><th>Mon</th><th>Tue</th><th>Wed</th></tr>"
+                       + "<tr><td>1</td><td></td><td></td><td>English</td></tr></table>")
+        let parse = app.buttons["解析并预览"]
+        reveal(parse, in: app)
+        parse.tap()
+        let preview = app.navigationBars["确认导入"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["周三"].exists)
+        XCTAssertTrue(app.staticTexts["English"].exists)
+        capture(app, name: "ink-import-sparse-wednesday")
+        preview.buttons["取消"].tap()
+    }
+
     @MainActor func testSmartAgendaTaskLinkOpensCorrectTerm() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "task-link"]
         app.launch()
         app.open(try XCTUnwrap(URL(string: "campusschedule://course-tasks?id=english-mon&term=preview-other-term")))
@@ -58,8 +86,18 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testExamReminderOptionsAndReadOnlyDetails() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "exams"]
         app.launch()
+
+        // The add action must open a real editor on the very first tap.
+        let add = app.buttons["exam.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 12))
+        add.tap()
+        let create = app.navigationBars["添加考试"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.textFields["exam.title"].waitForExistence(timeout: 5))
+        create.buttons["取消"].tap()
 
         let exam = app.buttons["exam.row.preview-exam-0"]
         XCTAssertTrue(exam.waitForExistence(timeout: 12))
@@ -94,6 +132,7 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testCourseTaskAppearsInTodayAndCanBeCompleted() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SHEET": "detail"]
         app.launch()
 
@@ -143,6 +182,7 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testWeekConflictOpensBothCourses() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "conflict"]
         app.launch()
 
@@ -158,9 +198,39 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["学术写作"].exists)
     }
 
+    @MainActor func testWeekSearchFindsCompactAndRescheduledRooms() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "changes"]
+        app.launch()
+        let menu = app.buttons["课表显示选项"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 12))
+        menu.tap()
+        let search = app.buttons["搜索课程"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        let query = app.searchFields.firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 8))
+        query.tap()
+        query.typeText("A302")
+        let regular = app.buttons["schedule.search.course.math-mon"]
+        XCTAssertTrue(regular.waitForExistence(timeout: 5))
+        query.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "605")
+        let changed = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                                                       "schedule.search.adjustment.")).firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 5))
+        XCTAssertFalse(regular.exists)
+        capture(app, name: "ink-search-rescheduled-room")
+        changed.tap()
+        XCTAssertTrue(app.navigationBars["课程详情"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["程序设计"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testAppearanceSwitchesAndDarkImport() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launch()
         let importButton = app.buttons["schedule.empty.import"]
         let manualButton = app.buttons["手动添加"]
@@ -187,7 +257,7 @@ final class CourseLinkUITests: XCTestCase {
         let themes = app.buttons["人物与主题"]
         reveal(themes, in: app)
         themes.tap()
-        XCTAssertTrue(app.buttons["appearance.persona.girl"].waitForExistence(timeout: 8))
+        reveal(app.buttons["appearance.persona.girl"], in: app)
         reveal(app.buttons["appearance.theme.notebook"], in: app)
         app.buttons["appearance.theme.notebook"].tap()
         capture(app, name: "dark-theme-swatches")
@@ -238,6 +308,7 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testReleaseStartsEmptyAndHasPrivacyPolicy() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = [:]
         app.launchArguments = ["-appAppearance", "light"]
         app.launch()
@@ -257,63 +328,140 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "release-privacy")
     }
 
-    @MainActor func testBlueStickersPreserveTodayLayout() {
+    @MainActor func testInkTodayStripReturnsToTheActualDay() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-appAppearance", "light"]
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "regular"]
+        app.launch()
+        let monday = app.buttons["today.day.0"]
+        XCTAssertTrue(monday.waitForExistence(timeout: 12))
+        for index in 0..<7 {
+            XCTAssertTrue(app.buttons["today.day.\(index)"].isHittable)
+        }
+        let focus = app.descendants(matching: .any)["today.focus"].firstMatch
+        XCTAssertTrue(focus.exists)
+        let back = app.buttons["today.return"]
+        XCTAssertFalse(back.exists)
+        app.buttons["today.day.1"].tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        capture(app, name: "ink-day-preview")
+        back.tap()
+        XCTAssertTrue(back.wait(for: \.exists, toEqual: false, timeout: 5))
+        XCTAssertTrue(focus.waitForExistence(timeout: 5))
+        let finished = app.buttons["today.finished"]
+        reveal(finished, in: app)
+        finished.tap()
+        let previous = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "高等数学")).firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        capture(app, name: "ink-finished-expanded")
+    }
+
+    @MainActor func testInkTodayHomeworkCanBeUndone() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "tasks",
+                                 "CAMPUS_PREVIEW_PERSONA": "cat", "CAMPUS_PREVIEW_DENSITY": "rich"]
+        app.launch()
+        let toggle = app.buttons["today.task.toggle.交读书笔记"]
+        let undo = app.buttons["today.undo"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12))
+        XCTAssertFalse(undo.exists)
+        toggle.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(toggle.exists)
+        undo.tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertFalse(undo.exists)
+        capture(app, name: "ink-task-restored")
+    }
+
+    @MainActor func testTaskOverviewRequiresAndRetainsItsCourse() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today"]
         app.launch()
+        let overview = app.buttons["待办总览"]
+        XCTAssertTrue(overview.waitForExistence(timeout: 12))
+        overview.tap()
+        let add = app.buttons["course-task.overview.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        let entry = app.textFields["course-task.title"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        entry.tap()
+        entry.typeText("Practice")
+        let save = app.navigationBars["课程待办"].buttons["保存"]
+        XCTAssertTrue(save.exists)
+        XCTAssertFalse(save.isEnabled)
+        app.buttons["course-task.owner"].tap()
+        let course = app.buttons["course-task.owner.preview-term.english-mon"]
+        XCTAssertTrue(course.waitForExistence(timeout: 8))
+        course.tap()
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let row = app.buttons["course-task.overview.edit.preview-term.english-mon.Practice"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        capture(app, name: "ink-task-course-assignment")
+        row.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        XCTAssertEqual(entry.value as? String, "Practice")
+        XCTAssertFalse(app.buttons["course-task.owner"].exists)
+    }
 
-        let agenda = app.staticTexts["一天的安排"]
-        let nextCourse = app.staticTexts["下一节课"]
-        XCTAssertTrue(agenda.waitForExistence(timeout: 12))
-        XCTAssertTrue(nextCourse.exists)
-        let agendaTop = agenda.frame.minY
-        let cardTop = nextCourse.frame.minY
-        capture(app, name: "today-before-blue-stickers")
+    @MainActor func testChangedRoomDeepLinkKeepsBothLocationsDistinct() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "moved",
+                                 "CAMPUS_PREVIEW_PERSONA": "boy", "CAMPUS_PREVIEW_DENSITY": "rich"]
+        app.launch()
+        XCTAssertTrue(app.buttons["today.day.0"].waitForExistence(timeout: 12))
+        app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=english-mon&term=preview-term")))
+        confirmSystemOpenIfNeeded(app)
+        assertSession(app, title: "大学英语", screenshot: "ink-room-change-detail")
+        let room = app.staticTexts["course.now.room"].firstMatch
+        let original = app.staticTexts["course.now.originalRoom"].firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout: 5))
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+        XCTAssertTrue(room.label.contains("C406"))
+        XCTAssertTrue(original.label.contains("B205"))
+    }
 
-        app.tabBars.buttons["设置"].tap()
-        let themes = app.buttons["人物与主题"]
-        reveal(themes, in: app)
-        themes.tap()
-        let theme = app.buttons["appearance.theme.blueStickers"]
-        reveal(theme, in: app)
-        XCTAssertTrue(app.buttons["appearance.theme.paper"].exists)
-        capture(app, name: "appearance-theme-samples")
-        theme.tap()
-        XCTAssertTrue(theme.isSelected)
-
-        app.tabBars.buttons["今日"].tap()
-        let plane = app.buttons["today.blue-sticker"]
-        XCTAssertTrue(plane.waitForExistence(timeout: 8))
-        XCTAssertEqual(agenda.frame.minY, agendaTop, accuracy: 1)
-        XCTAssertEqual(nextCourse.frame.minY, cardTop, accuracy: 1)
-        capture(app, name: "today-blue-stickers-light")
-        plane.tap()
-        XCTAssertTrue(agenda.isHittable)
+    @MainActor func testInkPersonasAndDensitySwitches() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "appearance"]
+        app.launch()
+        let character = app.buttons["appearance.preview.character"]
+        XCTAssertTrue(character.waitForExistence(timeout: 12))
+        for persona in ["boy", "cat", "girl"] {
+            let option = app.buttons["appearance.persona.\(persona)"]
+            reveal(option, in: app)
+            option.tap()
+            XCTAssertTrue(option.isSelected)
+        }
+        for label in ["丰富", "关闭", "少量"] {
+            let segment = app.buttons[label].firstMatch
+            reveal(segment, in: app)
+            segment.tap()
+            XCTAssertTrue(segment.isSelected)
+            reveal(app.staticTexts["appearance.preview.theme"], in: app, towardTop: true)
+            XCTAssertEqual(character.exists, label != "关闭")
+            capture(app, name: "ink-density-\(label)")
+        }
         app.tabBars.buttons["课表"].tap()
         XCTAssertTrue(app.buttons["下一周"].waitForExistence(timeout: 8))
-        capture(app, name: "week-blue-stickers-light")
-
-        app.tabBars.buttons["设置"].tap()
-        let rich = app.buttons["丰富"]
-        reveal(rich, in: app)
-        rich.tap()
-        app.tabBars.buttons["今日"].tap()
-        XCTAssertTrue(plane.waitForExistence(timeout: 8))
-        XCTAssertEqual(agenda.frame.minY, agendaTop, accuracy: 1)
-        app.tabBars.buttons["设置"].tap()
-        let off = app.buttons["关闭"]
-        reveal(off, in: app)
-        off.tap()
-        app.tabBars.buttons["今日"].tap()
-        XCTAssertTrue(nextCourse.waitForExistence(timeout: 8))
-        XCTAssertFalse(plane.exists)
     }
 
     @MainActor func testAppearanceRehearsalAndStaticMode() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchArguments = ["-appAppearance", "light"]
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "appearance"]
         app.launch()
@@ -327,19 +475,22 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(response.wait(for: \.label, toEqual: "刚刚 · 翻一页", timeout: 6))
         capture(app, name: "appearance-rehearsal-light")
 
-        app.buttons["appearance.persona.boy"].tap()
-        XCTAssertTrue(app.buttons["appearance.persona.boy"].isSelected)
-        reveal(app.buttons["appearance.theme.notebook"], in: app)
-        app.buttons["appearance.theme.notebook"].tap()
-        app.swipeDown()
-        XCTAssertEqual(theme.label, "黑白校园")
+        let boy = app.buttons["appearance.persona.boy"]
+        reveal(boy, in: app)
+        boy.tap()
+        XCTAssertTrue(boy.isSelected)
+        let notebook = app.buttons["appearance.theme.notebook"]
+        reveal(notebook, in: app)
+        notebook.tap()
+        XCTAssertTrue(notebook.isSelected)
+        reveal(theme, in: app, towardTop: true)
+        XCTAssertEqual(theme.label, "墨间")
         capture(app, name: "appearance-notebook-light")
 
         let staticMode = app.buttons["静态"]
         reveal(staticMode, in: app)
         staticMode.tap()
-        app.swipeDown()
-        app.swipeDown()
+        reveal(theme, in: app, towardTop: true)
         XCTAssertFalse(character.exists)
         XCTAssertFalse(response.exists)
     }
@@ -347,6 +498,7 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor func testMilestonePreviewAndPin() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        defer { app.terminate() }
         app.launchArguments = ["-appAppearance", "dark"]
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "milestones"]
         app.launch()
@@ -384,8 +536,12 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(pin.label, "置顶到今日页")
     }
 
-    @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+    @MainActor private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+        for _ in 0..<5 {
+            if element.exists && element.isHittable { return }
+            if towardTop { app.swipeDown() }
+            else { app.swipeUp() }
+        }
         XCTAssertTrue(element.isHittable)
     }
 

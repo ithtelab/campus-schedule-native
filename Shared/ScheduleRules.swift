@@ -93,8 +93,11 @@ enum ScheduleRules {
         }
         return groups
     }
+    static func chronological(_ lhs: CourseOccurrence, _ rhs: CourseOccurrence) -> Bool {
+        lhs.start == rhs.start ? lhs.id < rhs.id : lhs.start < rhs.start
+    }
     static func next(in items: [CourseOccurrence], now: Date) -> CourseOccurrence? {
-        items.sorted { $0.start < $1.start }.first { $0.end > now }
+        items.lazy.filter { $0.start < $0.end && $0.end > now }.min(by: chronological)
     }
 
     static func nextOnSameDay(after course: CourseOccurrence, in sortedItems: [CourseOccurrence]) -> CourseOccurrence? {
@@ -104,9 +107,10 @@ enum ScheduleRules {
     }
     static func mergeContinuous(_ items: [CourseOccurrence]) -> [CourseOccurrence] {
         var result: [CourseOccurrence] = []
-        for item in items.sorted(by: { $0.start < $1.start }) {
+        for item in items.sorted(by: chronological) {
             if let last = result.last,
-               last.courseID == item.courseID,
+               last.courseID == item.courseID, last.termID == item.termID,
+               !last.wasRescheduled, !item.wasRescheduled,
                needsMove(from: last.room, to: item.room) == false,
                calendar.isDate(last.start, inSameDayAs: item.start),
                item.start >= last.end, item.start.timeIntervalSince(last.end) <= 15 * 60 {
@@ -119,7 +123,9 @@ enum ScheduleRules {
         func normalized(_ text: String) -> String {
             text.filter { !$0.isWhitespace && $0 != "·" }.lowercased()
         }
-        guard !room.isEmpty, !nextRoom.isEmpty, room != "地点待定", nextRoom != "地点待定" else { return nil }
-        return normalized(room) != normalized(nextRoom)
+        let from = normalized(room), to = normalized(nextRoom)
+        let unknown = ["", "地点待定", "地点待确认", "待定", "待确认", "未设置"]
+        guard !unknown.contains(from), !unknown.contains(to) else { return nil }
+        return from != to
     }
 }

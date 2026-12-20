@@ -90,7 +90,14 @@ final class PreviewStore {
     }
 
     /// 所有学期的内容，键是学期标识。
-    var termContents: [String: TermContent] = [:] { didSet { save() } }
+    @ObservationIgnored private var occurrenceCache: [String: [CourseOccurrence]] = [:]
+    var termContents: [String: TermContent] = [:] {
+        didSet {
+            // Read through termContents first so Observation still tracks the dependency on a cache hit.
+            occurrenceCache.removeAll(keepingCapacity: true)
+            save()
+        }
+    }
     /// 当前正在查看的学期。
     var activeTermID = "" { didSet { guard activeTermID != oldValue else { return }; save() } }
 
@@ -140,6 +147,7 @@ final class PreviewStore {
 
     func courses(in termID: String) -> [DemoCourse] { termContents[termID]?.courses ?? [] }
     func periods(in termID: String) -> [DemoPeriod] { termContents[termID]?.periods ?? [] }
+    func exams(in termID: String) -> [Exam] { termContents[termID]?.exams ?? [] }
 
     func saveCourse(_ course: DemoCourse, replacingExisting: Bool, termID: String? = nil) -> Bool {
         let target = termID ?? activeTermID
@@ -148,6 +156,20 @@ final class PreviewStore {
             guard let index = content.courses.firstIndex(where: { $0.id == course.id }) else {
                 errorMessage = "这门课程已移除，请返回课表查看。"
                 return false
+            }
+            let previous = content.courses[index]
+            if previous.weekday != course.weekday || previous.weeks != course.weeks {
+                let losesChange = content.exceptions.contains { change in
+                    guard change.courseID == course.id else { return false }
+                    let week = ScheduleRules.week(on: change.day, semesterStart: content.startDate)
+                    let weekday = (ScheduleRules.calendar.component(.weekday, from: change.day) + 5) % 7
+                    return previous.weeks.contains(week) && previous.weekday == weekday
+                        && (course.weekday != weekday || !course.weeks.contains(week))
+                }
+                if losesChange {
+                    errorMessage = "这次修改会让已有调课或停课失效，请先在课程详情恢复对应记录。"
+                    return false
+                }
             }
             var updated = course
             updated.remindersEnabled = content.courses[index].remindersEnabled
@@ -235,6 +257,29 @@ final class PreviewStore {
         return commitBatch { termContents[termID] = content }
     }
 
+    /// A delayed undo must never resurrect a deleted task or overwrite a later edit.
+    @discardableResult
+    func setTaskCompletion(_ completed: Bool, matching task: CourseTask, termID: String) -> Bool {
+        guard !storageReadOnly, var content = termContents[termID],
+              let i = content.courseTasks.firstIndex(of: task) else { return false }
+        content.courseTasks[i].isCompleted = completed
+        return commitBatch { termContents[termID] = content }
+    }
+
+    @discardableResult
+    func updateMilestone(_ item: Milestone, deleting: Bool = false) -> Bool {
+        guard !storageReadOnly else { errorMessage = storageIssue; return false }
+        if !deleting && item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            errorMessage = "请填写事件名称。"
+            return false
+        }
+        return commitBatch {
+            if deleting { milestones.removeAll { $0.id == item.id } }
+            else if let index = milestones.firstIndex(where: { $0.id == item.id }) { milestones[index] = item }
+            else { milestones.append(item) }
+        }
+    }
+
     func updateExam(_ exam: Exam, termID: String, deleting: Bool = false) -> Bool {
         guard !storageReadOnly, termID == activeTermID, var content = activeContent else { return false }
         content.exams.removeAll { $0.id == exam.id }
@@ -291,27 +336,45 @@ final class PreviewStore {
         return formatter.string(from: date)
     }
     var now: Date {
+        #if targetEnvironment(simulator)
         if isPreview {
-            let time = ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_TIME"] ?? "09:41"
-            return ScheduleRules.date(day: date(week: 8), time: time) ?? ScheduleRules.date(day: date(week: 8), time: "09:41")!
+            let env = ProcessInfo.processInfo.environment
+            let scene = env["CAMPUS_PREVIEW_SCENE"] ?? ""
+            let clock = env["CAMPUS_PREVIEW_TIME"] ?? ["tasks":"14:36", "active":"10:42", "done":"19:46"][scene] ?? "09:41"
+            let day = date(week: 8, day: ["tasks", "done"].contains(scene) ? 1 : 0)
+            return ScheduleRules.date(day: day, time: clock) ?? day
         }
+        #endif
         return clockDate
     }
     var currentWeek: Int { ScheduleRules.week(on: now, semesterStart: semesterStart) }
     var todayTermID: String { isPreview ? activeTermID : systemTermID(at: now) }
+    func inkDay(on day: Date) -> InkDay {
+        let termID = isPreview ? activeTermID : systemTermID(at: day)
+        let sessions = termContents.flatMap { id, content in
+            content.exams.compactMap { ExamSession(exam: $0, termID: id) }
+        }
+        return InkDay(now: now, day: day, courses: occurrences(in: termID),
+                      tasks: Self.agendaTasks(from: termContents), exams: sessions, leadMinutes: reminderMinutes)
+    }
     var todayCourses: [DemoCourse] {
         let termID = todayTermID
-        return occurrences(in: termID).filter { ScheduleRules.calendar.isDate($0.start, inSameDayAs: now) }.compactMap { occurrence in
-            guard let base = course(withID: occurrence.courseID, in: termID) else { return nil }
-            var copy = DemoCourse(id: occurrence.id, title: base.title, room: occurrence.room, teacher: base.teacher, weekday: base.weekday,
-                startPeriod: base.startPeriod, endPeriod: base.endPeriod,
-                startTime: time(occurrence.start), endTime: time(occurrence.end), color: base.color, weeks: base.weeks)
-            copy.sourceID = base.id
-            copy.wasRescheduled = occurrence.wasRescheduled
-            copy.originalRoom = occurrence.originalRoom
-            copy.weekPattern = occurrence.weekPattern
-            return copy
-        }
+        return occurrences(in: termID).filter { ScheduleRules.calendar.isDate($0.start, inSameDayAs: now) }
+            .compactMap { displayCourse($0, in: termID) }
+    }
+
+    func displayCourse(_ item: CourseOccurrence, in termID: String) -> DemoCourse? {
+        guard let base = course(withID: item.courseID, in: termID) else { return nil }
+        var copy = DemoCourse(id: item.id, title: base.title, room: item.room, teacher: base.teacher,
+            weekday: (ScheduleRules.calendar.component(.weekday, from: item.start) + 5) % 7,
+            startPeriod: base.startPeriod, endPeriod: base.endPeriod, startTime: time(item.start), endTime: time(item.end),
+            color: base.color, weeks: base.weeks)
+        copy.sourceID = base.id
+        copy.remindersEnabled = base.remindersEnabled
+        copy.wasRescheduled = item.wasRescheduled
+        copy.originalRoom = item.originalRoom
+        copy.weekPattern = item.weekPattern
+        return copy
     }
     var errorMessage: String?
     private(set) var storageIssue: String?
@@ -329,15 +392,6 @@ final class PreviewStore {
     /// 外观偏好。人物、主题、装饰密度与互动效果与课程数据分开保存，
     /// 切换身份或学期都不会重置。
     var appearance = AppearancePreferences() { didSet { guard appearance != oldValue else { return }; save() } }
-
-    /// 当前形象对应的角色资源。尚未绘制完成的形象退回默认角色，
-    /// 但保留用户的选择，等资源补齐后自动生效。
-    var characterStyle: CampusCharacterStyle {
-        switch appearance.persona {
-        case .boy: .boy
-        case .girl, .teacher, .cat: .girl
-        }
-    }
 
     /// 是否显示人物。关闭装饰后界面必须仍然完整可用。
     var showsCharacter: Bool { appearance.density.showsCharacter }
@@ -368,6 +422,7 @@ final class PreviewStore {
     private(set) var pendingCloudConflict: StampedPayload?
     @ObservationIgnored private var cloudSync = CloudSync.shared
     @ObservationIgnored private var cloudPushTask: Task<Void, Never>?
+    @ObservationIgnored private var cloudRetryPending = false
     @ObservationIgnored private var restoreCloudSync = false
     @ObservationIgnored private var persistence: LocalPersistence?
     @ObservationIgnored private var ready = false
@@ -533,6 +588,9 @@ final class PreviewStore {
             case "empty": courses = []
             default: break
             }
+            if let scene = ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SCENE"] {
+                configureInkPreview(scene)
+            }
         }
         #endif
         if !isPreview {
@@ -566,11 +624,11 @@ final class PreviewStore {
         selectedWeek = min(totalWeeks, max(1, currentWeek))
         ready = true
         // 存储已就绪，此时再开启同步才能读到本地内容；直接在这里赋值会绕过持久化准备。
-        if restoreCloudSync {
-            setCloudSyncSilently(true)
-            if !beginCloudSync() { setCloudSyncSilently(false) }
+        if restoreCloudSync, !isPreview, !storageReadOnly {
             restoreCloudSync = false
-            save()
+            setCloudSyncSilently(true)
+            // 已保存的同意状态不随暂时离线而改变。账号变更、远端删除由错误处理单独停用并保存。
+            _ = beginCloudSync()
         }
     }
 
@@ -665,7 +723,18 @@ final class PreviewStore {
                                   end: times[course.endPeriod]?.first?.end ?? course.endTime)
         }
         let kept = Set(content.courses.map(\.id))
-        content.exceptions = content.exceptions.filter { kept.contains($0.courseID) }.map { ArchiveMapping.shifted($0, days: offset) }
+        let exceptions = content.exceptions.filter { kept.contains($0.courseID) }.map { ArchiveMapping.shifted($0, days: offset) }
+        func insideTerm(_ date: Date) -> Bool {
+            let week = ScheduleRules.week(on: date, semesterStart: day)
+            return week > 0 && week <= weeks
+        }
+        for change in exceptions where !change.cancelled {
+            if let moved = change.start, insideTerm(change.day) != insideTerm(moved) {
+                errorMessage = "有一次调课跨过了新的学期边界，请先恢复这次调课再缩短学期。"
+                return false
+            }
+        }
+        content.exceptions = exceptions.filter { insideTerm($0.day) }
         content.courseTasks.removeAll { !kept.contains($0.courseID) }
         guard !content.name.isEmpty, Self.isValid(content) else { errorMessage = "学期或作息数据不合法，未保存。"; return false }
         do { try backupBeforeReplacing() }
@@ -681,6 +750,7 @@ final class PreviewStore {
 
     func occurrences(in termID: String) -> [CourseOccurrence] {
         guard let content = termContents[termID] else { return [] }
+        if let cached = occurrenceCache[termID] { return cached }
         var result: [CourseOccurrence] = []
         for course in content.courses {
             let pattern = WeekPattern.infer(from: course.weeks, totalWeeks: content.totalWeeks)
@@ -701,11 +771,13 @@ final class PreviewStore {
                 occurrence.remindersEnabled = course.remindersEnabled
                 occurrence.weekPattern = pattern
                 // 与原定时间或地点不同即为调课，界面据此提示。
-                if let change, change.room != nil || change.start != nil || change.end != nil {
-                    occurrence.wasRescheduled = true
-                    if let newRoom = change.room, newRoom != course.room {
-                        occurrence.originalRoom = course.room
-                    }
+                if let change {
+                    let moved = ScheduleRules.needsMove(from: course.room, to: occurrence.room)
+                    let roomChanged = moved ?? (change.room != nil && course.room != occurrence.room)
+                    let originalStart = ScheduleRules.date(day: day, time: course.startTime)
+                    let originalEnd = ScheduleRules.date(day: day, time: course.endTime)
+                    occurrence.wasRescheduled = roomChanged || start != originalStart || end != originalEnd
+                    if moved == true { occurrence.originalRoom = course.room }
                 }
                 result.append(occurrence)
             }
@@ -719,6 +791,7 @@ final class PreviewStore {
             result[index].nextTitle = next.title
             result[index].nextRoom = next.room
         }
+        occurrenceCache[termID] = result
         return result
     }
     @discardableResult
@@ -795,6 +868,13 @@ final class PreviewStore {
         _ = beginCloudSync()
     }
 
+    func resumeCloudSyncIfNeeded() {
+        guard cloudRetryPending, cloudSyncEnabled, pendingCloudConflict == nil,
+              !storageReadOnly, !isPreview else { return }
+        // 按当前本机数据与最新云端重新判定，不能重放失败时的旧快照。
+        _ = beginCloudSync()
+    }
+
     func removeCloudCopy() {
         guard cloudSyncEnabled, !storageReadOnly else { return }
         cloudPushTask?.cancel()
@@ -802,7 +882,14 @@ final class PreviewStore {
             try cloudSync.removeCloudCopy()
             cloudSyncEnabled = false
             cloudSyncStatus = "已向 iCloud 请求删除副本，本机课表已保留。"
-        } catch { cloudSyncStatus = error.localizedDescription }
+        } catch {
+            if CloudSyncPlan.recovery(after: error) == .requireConsent {
+                handleCloudError(error)
+            } else {
+                // 删除只由用户主动确认，不把删除失败排入普通上传重试。
+                cloudSyncStatus = "未能确认删除 iCloud 副本，请稍后重试。"
+            }
+        }
     }
 
     /// 初次启用时，空的默认学期不应覆盖 iCloud 中的课表。
@@ -823,6 +910,7 @@ final class PreviewStore {
     private func beginCloudSync(explicit: Bool = false) -> Bool {
         guard !storageReadOnly else { cloudSyncStatus = storageIssue; return false }
         guard !isPreview else { return false }
+        cloudPushTask?.cancel()
         do {
             if explicit { try cloudSync.authorizeConnection() }
             cloudSync.startObserving { [weak self] event in self?.handleCloudEvent(event) }
@@ -830,8 +918,7 @@ final class PreviewStore {
             // 比较必须用同一种格式，否则「本地未改动」永远判不出来。
             try reconcileCloud(localData: hasCloudContent ? makeArchive().encoded() : nil)
         } catch {
-            cloudSync.stopObserving()
-            handleCloudError(error)
+            handleCloudError(error, enabling: explicit)
             return false
         }
         return true
@@ -854,10 +941,12 @@ final class PreviewStore {
         case .conflict:
             if let remote = cloudSync.remote() { holdCloudConflict(remote) }
         }
+        cloudRetryPending = false
     }
 
     private func stopCloudSync() {
         cloudPushTask?.cancel()
+        cloudRetryPending = false
         cloudSync.stopObserving()
         cloudSync.resetSyncState()
         pendingCloudConflict = nil
@@ -875,12 +964,27 @@ final class PreviewStore {
         }
     }
 
-    private func handleCloudError(_ error: any Error) {
-        if let cloudError = error as? CloudSyncError,
-           cloudError == .accountChanged || cloudError == .cloudCopyRemoved {
+    private func handleCloudError(_ error: any Error, enabling: Bool = false) {
+        cloudPushTask?.cancel()
+        switch CloudSyncPlan.recovery(after: error, enabling: enabling) {
+        case .requireConsent:
             stopCloudSync()
-            setCloudSyncSilently(false)
-            save()
+            // 首次开启失败时由开关的 didSet 统一回退和保存。
+            if !enabling {
+                setCloudSyncSilently(false)
+                save()
+            }
+        case .retryOnForeground:
+            guard pendingCloudConflict == nil else {
+                cloudRetryPending = false
+                cloudSyncStatus = "iCloud 暂时不可用。同步冲突尚未解决，请稍后重新选择。"
+                return
+            }
+            cloudRetryPending = true
+            cloudSyncStatus = "iCloud 暂时不可用。课表已保留在本机，下次回到 App 时重试。"
+            return
+        case .waitForChange:
+            cloudRetryPending = false
         }
         cloudSyncStatus = error.localizedDescription
     }
@@ -905,7 +1009,10 @@ final class PreviewStore {
             do { try applyRemote(payload) }
             catch { handleCloudError(error) }
         case .conflict: holdCloudConflict(payload)
-        case .idle: cloudSync.markSynced(payload.payload)
+        case .idle:
+            cloudSync.markSynced(payload.payload)
+            cloudRetryPending = false
+            cloudSyncStatus = "已是最新。"
         default: break
         }
     }
@@ -922,6 +1029,7 @@ final class PreviewStore {
         try restore(from: archive)
         cloudPushTask?.cancel()
         cloudSync.markSynced(payload.payload)
+        cloudRetryPending = false
         pendingCloudConflict = nil
         cloudSyncStatus = "已同步来自其他设备的改动。"
     }
@@ -938,6 +1046,7 @@ final class PreviewStore {
         guard pendingCloudConflict != nil else { return }
         do {
             try cloudSync.push(try makeArchive().encoded())
+            cloudRetryPending = false
             pendingCloudConflict = nil
             cloudSyncStatus = "已保留本机课表并覆盖 iCloud。"
         } catch {
@@ -948,6 +1057,7 @@ final class PreviewStore {
     /// 合并连续保存，避免每敲一个字就写一次 iCloud。
     private func scheduleCloudPush(_ data: Data) {
         cloudPushTask?.cancel()
+        guard !cloudRetryPending, pendingCloudConflict == nil else { return }
         cloudPushTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .seconds(2))
@@ -957,12 +1067,23 @@ final class PreviewStore {
             } catch is CancellationError {} catch { handleCloudError(error) }
         }
     }
+    /// 新设备的空白占位学期不应盖过已导入的真实学期。它仍可在课表里选择和编辑。
+    private var systemTerms: [TermSummary] {
+        let all = terms
+        guard all.count > 1, termContents.values.contains(where: { !$0.courses.isEmpty }) else { return all }
+        return all.filter { term in
+            guard let content = termContents[term.id], content.name == "我的学期",
+                  content.courses.isEmpty, content.exams.isEmpty,
+                  content.totalWeeks == 20, content.periods == Self.defaultPeriods else { return true }
+            return false
+        }
+    }
     func systemTermID(at date: Date) -> String {
-        TermSelection.preferred(in: terms, on: date)?.id ?? activeTermID
+        TermSelection.preferred(in: systemTerms, on: date)?.id ?? activeTermID
     }
 
     func systemReminderOccurrences(at date: Date) -> [CourseOccurrence] {
-        let summaries = terms
+        let summaries = systemTerms
         return summaries.filter { $0.endDate >= date }.flatMap { term in
             occurrences(in: term.id).filter { item in
                 item.end > date && TermSelection.current(in: summaries, on: item.start)?.id == term.id
@@ -1018,17 +1139,8 @@ final class PreviewStore {
     }
 
     func courses(in week: Int) -> [DemoCourse] {
-        occurrences.filter { ScheduleRules.week(on: $0.start, semesterStart: semesterStart) == week }.compactMap { item in
-            guard let base = courses.first(where: { $0.id == item.courseID }) else { return nil }
-            var copy = DemoCourse(id: item.id, title: base.title, room: item.room, teacher: base.teacher,
-                weekday: (ScheduleRules.calendar.component(.weekday, from: item.start) + 5) % 7,
-                startPeriod: base.startPeriod, endPeriod: base.endPeriod, startTime: time(item.start), endTime: time(item.end), color: base.color, weeks: base.weeks)
-            copy.sourceID = base.id
-            copy.wasRescheduled = item.wasRescheduled
-            copy.originalRoom = item.originalRoom
-            copy.weekPattern = item.weekPattern
-            return copy
-        }
+        occurrences.filter { ScheduleRules.week(on: $0.start, semesterStart: semesterStart) == week }
+            .compactMap { displayCourse($0, in: activeTermID) }
     }
 
     func date(week: Int, day: Int = 0) -> Date {

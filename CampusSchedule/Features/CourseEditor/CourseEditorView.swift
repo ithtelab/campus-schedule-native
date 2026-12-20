@@ -11,7 +11,8 @@ struct CourseEditorView: View {
     @State private var endPeriod = 6
     @State private var color = CourseColor.blue
     @State private var frequency = "每周"
-    @State private var customWeeks: Set<Int> = [8]
+    @State private var customWeeks: Set<Int> = []
+    @State private var scheduledByDay: [Date: [CourseOccurrence]] = [:]
     @State private var makeupDate = Date()
     @State private var formTermID: String?
     @State private var saveError: String?
@@ -40,22 +41,32 @@ struct CourseEditorView: View {
         }
     }
 
-    private var conflict: Bool {
-        if template != nil, let selectedPeriods,
-           let start = ScheduleRules.date(day: makeupDate, time: selectedPeriods.start.start),
-           let end = ScheduleRules.date(day: makeupDate, time: selectedPeriods.end.end) {
-            return store.occurrences(in: selectedTermID).contains { $0.start < end && $0.end > start }
+    /// Check actual days. A cancelled class frees a slot, a moved one occupies its new slot.
+    /// Existing imported conflicts may be edited without enlarging the overlap.
+    private var conflict: String? {
+        guard let term, let selectedPeriods else { return nil }
+        let calendar = ScheduleRules.calendar
+        let exceptions = store.termContents[selectedTermID]?.exceptions ?? []
+        for week in weeks.sorted() {
+            let offset = (week - 1) * 7 + (template == nil ? weekday : makeupWeekday)
+            guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: term.startDate)),
+                  let others = scheduledByDay[day] else { continue }
+            if let editing, let change = exceptions.last(where: {
+                $0.courseID == editing.id && calendar.isDate($0.day, inSameDayAs: day)
+            }), change.cancelled || (change.start != nil && change.end != nil) { continue }
+            guard let start = ScheduleRules.date(day: day, time: selectedPeriods.start.start),
+                  let end = ScheduleRules.date(day: day, time: selectedPeriods.end.end) else { continue }
+            for other in others where other.courseID != editing?.id && other.start < end && other.end > start {
+                if let editing, editing.weekday == weekday, editing.weeks.contains(week),
+                   let oldStart = ScheduleRules.date(day: day, time: editing.startTime),
+                   let oldEnd = ScheduleRules.date(day: day, time: editing.endTime),
+                   oldStart <= max(start, other.start), oldEnd >= min(end, other.end) {
+                    continue
+                }
+                return "第 \(week) 周与「\(other.title)」\(ScheduleRules.time(other.start))–\(ScheduleRules.time(other.end)) 重叠，请调整时间或周次。"
+            }
         }
-        return store.courses(in: selectedTermID).contains { course in
-            guard course.id != editing?.id, course.weekday == weekday else { return false }
-            let sharedWeeks = course.weeks.intersection(weeks)
-            let overlapStart = max(startPeriod, course.startPeriod)
-            let overlapEnd = min(endPeriod, course.endPeriod)
-            guard !sharedWeeks.isEmpty, overlapStart <= overlapEnd else { return false }
-            guard let editing, editing.weekday == weekday else { return true }
-            return !sharedWeeks.isSubset(of: editing.weeks)
-                || overlapStart < editing.startPeriod || overlapEnd > editing.endPeriod
-        }
+        return nil
     }
 
     private var selectedPeriods: (start: DemoPeriod, end: DemoPeriod)? {
@@ -65,10 +76,14 @@ struct CourseEditorView: View {
     }
 
     var body: some View {
+        let overlap = conflict
         NavigationStack {
             Form {
                 Section {
-                    TextField("课程名称", text: $title).font(.title3.weight(.semibold))
+                    HStack(spacing: 12) {
+                        InkBadge(symbol: .course(title), size: 32)
+                        TextField("课程名称", text: $title).font(.title3.weight(.semibold))
+                    }
                     TextField("上课地点，例如 A 楼 302", text: $room)
                     TextField("任课教师（选填）", text: $teacher)
                 } header: { Text("课程信息") }
@@ -84,7 +99,10 @@ struct CourseEditorView: View {
                             ForEach(0..<7, id: \.self) { Text(weekdays[$0]).tag($0) }
                         }
                     }
-                    Picker("开始节次", selection: $startPeriod) {
+                    Picker("开始节次", selection: Binding(get: { startPeriod }, set: { value in
+                        startPeriod = value
+                        endPeriod = max(endPeriod, value)
+                    })) {
                         ForEach(1...max(1, periods.count), id: \.self) { Text("第 \($0) 节").tag($0) }
                     }
                     Picker("结束节次", selection: $endPeriod) {
@@ -97,30 +115,7 @@ struct CourseEditorView: View {
                 }
 
                 Section {
-                    // 颜色用于在课表里区分课程，不选也能保存（默认按名称稳定分配）。
-                    HStack(spacing: 10) {
-                        Text("颜色")
-                        Spacer()
-                        ForEach(CourseColor.allCases, id: \.self) { option in
-                            Button {
-                                color = option
-                            } label: {
-                                Circle()
-                                    .fill(option.accentColor)
-                                    .frame(width: 24, height: 24)
-                                    .overlay {
-                                        if color == option {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundStyle(.black)
-                                        }
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(option.name)
-                            .accessibilityAddTraits(color == option ? [.isSelected] : [])
-                        }
-                    }
+                    courseColors
                 }
                 header: { Text("外观") }
 
@@ -131,16 +126,16 @@ struct CourseEditorView: View {
                         }
                         .pickerStyle(.segmented)
                         if frequency == "指定" {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 10) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44))], spacing: 8) {
                                 ForEach(1...totalWeeks, id: \.self) { week in
                                     Button {
                                         if customWeeks.contains(week) { customWeeks.remove(week) }
                                         else { customWeeks.insert(week) }
                                     } label: {
                                         Text("\(week)").font(.subheadline.monospacedDigit())
-                                            .foregroundStyle(customWeeks.contains(week) ? DesignSystem.accent : Color.primary)
-                                            .frame(maxWidth: .infinity).padding(.vertical, 9)
-                                            .background(customWeeks.contains(week) ? DesignSystem.accent.opacity(0.15) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                                            .foregroundStyle(customWeeks.contains(week) ? DesignSystem.inverse : Color.primary)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(customWeeks.contains(week) ? DesignSystem.accent : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("第 \(week) 周")
@@ -152,8 +147,8 @@ struct CourseEditorView: View {
                     footer: { Text("已选择 \(weeks.count) 个教学周。指定周次适合短学期课程或集中授课。") }
                 }
 
-                if conflict {
-                    Section { Label("与已有课程时间重叠，请调整时间或周次", systemImage: "exclamationmark.circle").foregroundStyle(.primary) }
+                if let overlap {
+                    Section { Label(overlap, systemImage: "exclamationmark.circle").foregroundStyle(.primary) }
                 }
             }
             .navigationTitle(template != nil ? "添加一次补课" : editing == nil ? "添加课程" : "编辑课程").navigationBarTitleDisplayMode(.inline)
@@ -162,10 +157,14 @@ struct CourseEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(editing == nil ? "添加" : "保存") { addCourse() }
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || term == nil || store.storageReadOnly || weeks.isEmpty || conflict || selectedPeriods == nil)
+                                  || term == nil || store.storageReadOnly || weeks.isEmpty || overlap != nil || selectedPeriods == nil)
                 }
             }
-            .onChange(of: startPeriod) { _, value in endPeriod = max(endPeriod, value) }
+            .onChange(of: store.termContents[selectedTermID], initial: true) { _, _ in
+                scheduledByDay = Dictionary(grouping: store.occurrences(in: selectedTermID)) {
+                    ScheduleRules.calendar.startOfDay(for: $0.start)
+                }
+            }
             .task {
                 guard formTermID == nil else { return }
                 formTermID = selectedTermID
@@ -177,11 +176,21 @@ struct CourseEditorView: View {
                 if let editing {
                     title = editing.title; room = editing.room; teacher = editing.teacher; weekday = editing.weekday
                     startPeriod = editing.startPeriod; endPeriod = editing.endPeriod; color = editing.color
-                    customWeeks = editing.weeks; frequency = "指定"
+                    customWeeks = editing.weeks
+                    switch WeekPattern.infer(from: editing.weeks, totalWeeks: totalWeeks) {
+                    case .everyWeek: frequency = "每周"
+                    case .odd: frequency = "单周"
+                    case .even: frequency = "双周"
+                    case .custom: frequency = "指定"
+                    }
+                } else if let term {
+                    customWeeks = [min(totalWeeks, max(1, ScheduleRules.week(on: store.now, semesterStart: term.startDate)))]
                 }
-                if ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] == "course" {
+                #if targetEnvironment(simulator)
+                if store.isPreview && ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] == "course" {
                     title = "线性代数"; room = "教学楼 A · 206"; teacher = "李老师"; frequency = "双周"
                 }
+                #endif
                 // 新建课程按已用颜色轮换，避免所有新课程都是同一种颜色。
                 if editing == nil && template == nil {
                     let palette = CourseColor.allCases
@@ -194,14 +203,44 @@ struct CourseEditorView: View {
                 Button("好", role: .cancel) {}
             } message: { Text(saveError ?? "") }
         }
+        .environment(\.timeZone, ScheduleRules.calendar.timeZone)
         .presentationDetents([.large])
     }
 
+    private var courseColors: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("课表颜色", value: color.name)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+                ForEach(CourseColor.allCases, id: \.self) { option in
+                    Button { color = option } label: {
+                        Circle()
+                            .fill(option.accentColor)
+                            .frame(width: 27, height: 27)
+                            .overlay {
+                                if color == option {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.black, .white)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(option.name)
+                    .accessibilityAddTraits(color == option ? [.isSelected] : [])
+                }
+            }
+        }
+    }
+
     private func addCourse() {
-        guard !conflict, !weeks.isEmpty, let selectedPeriods else { return }
+        guard conflict == nil, !weeks.isEmpty, let selectedPeriods else { return }
+        let room = room.trimmingCharacters(in: .whitespacesAndNewlines)
+        let teacher = teacher.trimmingCharacters(in: .whitespacesAndNewlines)
         let value = DemoCourse(
             id: editing?.id ?? UUID().uuidString, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            room: room.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "地点待定" : room,
+            room: room.isEmpty ? "地点待定" : room,
             teacher: teacher.isEmpty ? "教师待定" : teacher, weekday: template == nil ? weekday : makeupWeekday,
             startPeriod: startPeriod, endPeriod: endPeriod,
             startTime: selectedPeriods.start.start, endTime: selectedPeriods.end.end,

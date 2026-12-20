@@ -11,17 +11,21 @@ struct ImportView: View {
     var showChangesOnOpen = false
 
     @State private var query = ""
+    @State private var resultLimit = 60
     @State private var directory: SchoolDirectory?
     @State private var directoryError: String?
     @State private var importError: String?
     @State private var selectedArchive: ArchiveFile?
     @State private var pastedText = ""
-    @State private var showingPaste = false
+    @State private var loadedFile: (name: String, text: String)?
     @State private var showingFile = false
-    @State private var outcome: ParseOutcome?
+    @State private var parseRequest: ParseRequest?
     @State private var plan: ImportPlanner.Plan?
     @State private var mode: Mode = .school
     @State private var selectedSchool: SchoolEntry?
+    @State private var reconnecting = false
+    @State private var schoolImportResult: String?
+    @State private var confirmingDisconnect = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
     @State private var refresh = AcademicRefreshService.shared
     @State private var reviewingChanges = false
@@ -36,6 +40,14 @@ struct ImportView: View {
         let archive: ScheduleArchive
     }
 
+    private struct ParseRequest: Identifiable, Sendable {
+        let id = UUID()
+        let text: String
+        let termID: String
+        let totalWeeks: Int
+        let numbering: AcademicSystemProfile.WeekdayNumbering
+    }
+
     enum Mode: String, CaseIterable, Identifiable {
         case school = "学校"
         case paste = "粘贴"
@@ -43,7 +55,7 @@ struct ImportView: View {
         var id: String { rawValue }
     }
 
-    private var results: [SchoolEntry] { directory?.search(query) ?? [] }
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -54,16 +66,24 @@ struct ImportView: View {
                 case .file: fileView
                 }
             }
+            .disabled(parseRequest != nil)
+            .overlay {
+                if parseRequest != nil {
+                    ProgressView("正在解析课表…")
+                        .padding(20).background(.regularMaterial, in: .rect(cornerRadius: 16))
+                }
+            }
             .navigationTitle("导入课表")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) { Button(schoolImportResult == nil ? "取消" : "完成") { dismiss() } }
                 ToolbarItem(placement: .principal) {
                     Picker("方式", selection: $mode) {
                         ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 200)
+                    .disabled(parseRequest != nil)
                 }
             }
             .sheet(item: $plan) { plan in
@@ -72,7 +92,10 @@ struct ImportView: View {
                 } onCancel: { self.plan = nil }
             }
             .sheet(item: $selectedSchool) { school in
-                AcademicLoginView(school: school)
+                AcademicLoginView(school: school, reconnecting: reconnecting) { count in
+                    query = ""
+                    schoolImportResult = "已导入 \(count) 条安排到「\(store.semesterName)」"
+                }
             }
             .sheet(isPresented: $reviewingChanges) {
                 AcademicChangesView(refresh: refresh)
@@ -87,6 +110,9 @@ struct ImportView: View {
             .alert("未能导入课表", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
                 Button("好", role: .cancel) {}
             } message: { Text(importError ?? "") }
+            .task(id: parseRequest?.id) {
+                if let request = parseRequest { await preview(request) }
+            }
             .task {
                 loadDirectory()
                 if !store.isPreview {
@@ -105,28 +131,50 @@ struct ImportView: View {
     // MARK: 学校
 
     private var schoolList: some View {
-        List {
-            if query.isEmpty { refreshSection }
+        let results = directory?.search(searchText, limit: resultLimit + 1) ?? []
+        let hasMore = results.count > resultLimit
+        return List {
+            if searchText.isEmpty, let schoolImportResult {
+                Section { Label(schoolImportResult, systemImage: "checkmark.circle.fill").font(.subheadline) }
+            }
+            if searchText.isEmpty { refreshSection }
             if let error = directoryError {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
             }
-            if let directory, query.isEmpty {
+            if let directory, searchText.isEmpty {
                 Section {
                     LabeledContent("收录教务入口", value: "\(directory.webEntranceCount) 个")
                 } header: { Text("目录") }
                 footer: { Text("选择学校后登录教务系统，进入课表页面再提取。收录入口不代表已逐校验证导入兼容性。") }
             }
-            Section {
-                ForEach(results) { entry in
-                    row(entry)
+            if results.isEmpty, directory != nil, !searchText.isEmpty {
+                Section {
+                    ContentUnavailableView("没有匹配的教务入口", systemImage: "magnifyingglass",
+                        description: Text("试试学校全名或教务网址，也可以粘贴课表或导入文件。"))
+                    Button("粘贴课表", systemImage: "doc.on.clipboard") { mode = .paste }
+                    Button("从文件导入", systemImage: "folder") { mode = .file }
                 }
-            } header: {
-                if !query.isEmpty {
-                    Text(results.count == 60 ? "显示前 60 个匹配入口" : "\(results.count) 个匹配入口")
+            } else {
+                Section {
+                    ForEach(results.prefix(resultLimit)) { entry in row(entry) }
+                    if hasMore {
+                        Button("显示更多入口", systemImage: "chevron.down") { resultLimit += 60 }
+                    }
+                } header: {
+                    if !searchText.isEmpty {
+                        Text(hasMore ? "显示前 \(resultLimit) 个匹配入口" : "\(results.count) 个匹配入口")
+                    }
                 }
             }
         }
         .searchable(text: $query, prompt: "搜索学校名称或教务地址")
+        .onChange(of: query) { _, _ in resultLimit = 60 }
+        .confirmationDialog("关闭教务检查？", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
+            Button("关闭并清除会话", role: .destructive) { refresh.disconnect() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机保存的教务登录会话和待核对变更将被清除。已导入的课程会保留。")
+        }
     }
 
     @ViewBuilder private var refreshSection: some View {
@@ -140,27 +188,30 @@ struct ImportView: View {
                     let term = store.terms.first { $0.id == connection.termID }
                     LabeledContent("绑定学期", value: term?.name ?? connection.term)
                     LabeledContent("最近成功检查") { Text(connection.checkedAt, format: .dateTime.month().day().hour().minute()) }
-                    if connection.needsLogin || refresh.requiresReconnect(connection) {
-                        if refresh.requiresReconnect(connection) {
-                            Text("学期设置已变化或这个连接缺少学期绑定。请确认当前学期，再重新提取课表。").font(.footnote)
-                        }
-                        Button("重新登录", systemImage: "person.badge.key") {
-                            if let term, term.id != store.activeTermID {
-                                importError = "请先切换到「\(term.name)」再重新登录。"
-                                return
-                            }
-                            selectedSchool = SchoolEntry(name: connection.school, url: connection.scope.entrance.absoluteString,
-                                                         system: nil, confidence: 0)
-                        }
+                    if refresh.requiresReconnect(connection) {
+                        Text("学期设置已变化或这个连接缺少学期绑定。请确认当前学期，再重新提取课表。").font(.footnote)
+                    } else if connection.needsLogin {
+                        Text("登录会话已失效。请重新登录，进入课表页后重新开启自动检查。").font(.footnote)
                     } else {
                         Button("立即检查", systemImage: "arrow.clockwise") { Task { await refresh.check(force: true) } }
                             .disabled(refresh.busy)
                     }
+                    // 有些学校会直接返回正常状态码的登录页，用户也应能主动重连。
+                    Button("重新登录", systemImage: "person.badge.key") {
+                        if let term, term.id != store.activeTermID {
+                            importError = "请先切换到「\(term.name)」再重新登录。"
+                            return
+                        }
+                        reconnecting = true
+                        selectedSchool = SchoolEntry(name: connection.school, url: connection.scope.entrance.absoluteString,
+                                                     system: nil, confidence: 0)
+                    }
+                    .disabled(refresh.busy)
                     if !refresh.requiresReconnect(connection), !connection.diff.isEmpty
                         || store.canUndoAcademicChanges(termID: connection.termID ?? "") {
                         Button("查看课表变更", systemImage: "list.bullet.rectangle") { reviewingChanges = true }
                     }
-                    Button("关闭检查并清除会话", systemImage: "trash", role: .destructive) { refresh.disconnect() }
+                    Button("关闭检查并清除会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
                 }
                 if refresh.busy { ProgressView("正在检查教务课表…") }
                 if let message = refresh.message {
@@ -173,6 +224,8 @@ struct ImportView: View {
 
     private func row(_ entry: SchoolEntry) -> some View {
         Button {
+            reconnecting = false
+            schoolImportResult = nil
             selectedSchool = entry
         } label: {
             VStack(alignment: .leading, spacing: 3) {
@@ -185,7 +238,7 @@ struct ImportView: View {
                     }
                 }
                 if !entry.url.isEmpty {
-                    Text(entry.url).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    Text(entry.url).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
             .contentShape(Rectangle())
@@ -204,7 +257,10 @@ struct ImportView: View {
         List {
             Section {
                 TextEditor(text: $pastedText)
+                    .accessibilityIdentifier("import.paste.text")
                     .frame(minHeight: 220)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
                     .font(.callout)
                     .overlay(alignment: .topLeading) {
                         if pastedText.isEmpty {
@@ -216,16 +272,17 @@ struct ImportView: View {
             footer: { Text("支持表格与逐行文本。每条课程需包含名称、星期和节次。") }
 
             Section {
-                Button("从剪贴板粘贴", systemImage: "doc.on.clipboard") {
-                    pastedText = UIPasteboard.general.string ?? pastedText
+                PasteButton(payloadType: String.self) { strings in
+                    if let first = strings.first { pastedText = first }
                 }
-                Button("解析并预览", systemImage: "wand.and.stars") { parsePasted() }
+                Button("解析并预览", systemImage: "wand.and.stars") { parseAndPreview(pastedText) }
                     .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Picker("星期格式", selection: $numbering) {
                     ForEach(AcademicSystemProfile.WeekdayNumbering.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: 文件
@@ -236,13 +293,14 @@ struct ImportView: View {
                 Button("选择文件", systemImage: "folder") { showingFile = true }
             } header: { Text("从文件导入") }
             footer: { Text("支持从教务系统导出的 HTML、纯文本，或本 App 的备份 JSON。") }
-            if !pastedText.isEmpty {
+            if let loadedFile {
                 Section("已读取") {
+                    Label(loadedFile.name, systemImage: "doc.text").font(.subheadline)
                     Picker("星期格式", selection: $numbering) {
                         ForEach(AcademicSystemProfile.WeekdayNumbering.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Text(pastedText.prefix(200)).font(.caption).foregroundStyle(.secondary)
-                    Button("解析并预览", systemImage: "wand.and.stars") { parsePasted() }
+                    Text(loadedFile.text.prefix(200)).font(.caption).foregroundStyle(.secondary)
+                    Button("解析并预览", systemImage: "wand.and.stars") { parseAndPreview(loadedFile.text) }
                 }
             }
         }
@@ -269,6 +327,7 @@ struct ImportView: View {
     private func readFile(_ result: Result<URL, any Error>) {
         do {
             let url = try result.get()
+            loadedFile = nil
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -277,18 +336,19 @@ struct ImportView: View {
                 selectedArchive = ArchiveFile(archive: try ScheduleArchive.decoded(from: data))
                 return
             }
-            // 国内教务系统常导出 GB18030，按 UTF-8 失败后尝试它，最后退回 Latin-1 保证能读。
+            // 部分 Windows 电子表格导出带 BOM 的 UTF-16，国内教务系统也常导出 GB18030。
             let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
                 CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-            guard let text = String(data: data, encoding: .utf8)
+            let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+            guard let text = String(data: data, encoding: utf16 ? .utf16 : .utf8)
                     ?? String(data: data, encoding: gb18030)
                     ?? String(data: data, encoding: .isoLatin1) else {
                 importError = "无法读取文件内容，请另存为 UTF-8 后重试。"
                 return
             }
-            pastedText = text
+            loadedFile = (url.lastPathComponent, text)
             // 文件读取后直接进入解析，省一次点击。
-            parsePasted()
+            parseAndPreview(text)
         } catch let error as CocoaError where error.code == .userCancelled {
             return
         } catch {
@@ -296,39 +356,40 @@ struct ImportView: View {
         }
     }
 
-    private func parsePasted() {
-        let text = pastedText
-        // 先试分享码：结构化 JSON 比文本启发式可靠，也用不上字体与排版。
-        let parsed: ParseOutcome
-        if let share = ShareCodeParser.parse(text, totalWeeks: store.totalWeeks) {
-            parsed = share
-        } else if text.range(of: #"<(?:html|table|div|script|body)\b"#,
-                             options: [.regularExpression, .caseInsensitive]) != nil {
-            parsed = AcademicSystemProfile.parsePage(text, totalWeeks: store.totalWeeks, numbering: numbering)
-        } else {
-            // 再按自由文本尝试：教务系统整页复制通常是每行一节课。
-            let lineOutcome = TimetableTextParser.parseLines(text, totalWeeks: store.totalWeeks)
-            parsed = lineOutcome.courses.isEmpty ? parseAsTable(text) : lineOutcome
+    private func parseAndPreview(_ text: String) {
+        parseRequest = ParseRequest(text: text, termID: store.activeTermID,
+                                    totalWeeks: store.totalWeeks, numbering: numbering)
+    }
+
+    private func preview(_ request: ParseRequest) async {
+        let parsed = await Task.detached(priority: .userInitiated) { Self.parse(request) }.value
+        guard !Task.isCancelled, request.id == parseRequest?.id else { return }
+        parseRequest = nil
+        guard store.activeTermID == request.termID, store.totalWeeks == request.totalWeeks else {
+            importError = "学期已变化，请核对当前学期后重新解析。"
+            return
         }
         guard !parsed.courses.isEmpty else {
             importError = parsed.warnings.first ?? "没有识别到课程。请检查内容是否包含课程名称、星期和节次。"
             return
         }
-        outcome = parsed
         plan = store.makeImportPlan(parsed)
     }
 
-    /// 把整段文本按行切成网格再解析，用于 HTML 转文本后仍保留行列结构的页面。
-    private func parseAsTable(_ text: String) -> ParseOutcome {
-        let rows = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(whereSeparator: \.isNewline)
-            .map { line -> [String] in
-                // 制表符与连续空格都视作列分隔。
-                line.split(whereSeparator: { $0 == "\t" }).map { $0.trimmingCharacters(in: .whitespaces) }
-            }
-            .filter { $0.count > 1 }
-        return TimetableGridBudget.parse(rows: rows, totalWeeks: store.totalWeeks)
+    nonisolated private static func parse(_ request: ParseRequest) -> ParseOutcome {
+        let text = request.text
+        let totalWeeks = request.totalWeeks
+        // 教务页面中的脚本可能恰好带有分享码同名字段，不能把网页当成分享码。
+        if text.range(of: #"<(?:html|table|div|script|body)\b"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil {
+            return AcademicSystemProfile.parsePage(text, totalWeeks: totalWeeks, numbering: request.numbering)
+        }
+        if let share = ShareCodeParser.parse(text, totalWeeks: totalWeeks) { return share }
+        if text.contains("\t") {
+            let grid = TimetableTextParser.parseTSV(text, totalWeeks: totalWeeks)
+            if !grid.courses.isEmpty || !grid.warnings.isEmpty { return grid }
+        }
+        return TimetableTextParser.parseLines(text, totalWeeks: totalWeeks)
     }
 
     private func apply(_ plan: ImportPlanner.Plan) -> Bool {
@@ -336,13 +397,6 @@ struct ImportView: View {
         self.plan = nil
         dismiss()
         return true
-    }
-}
-
-/// 网格解析的轻量封装，避免视图里出现循环细节。
-enum TimetableGridBudget {
-    static func parse(rows: [[String]], totalWeeks: Int) -> ParseOutcome {
-        TimetableTextParser.parseGrid(rows, totalWeeks: totalWeeks)
     }
 }
 

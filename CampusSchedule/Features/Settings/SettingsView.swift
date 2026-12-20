@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+@preconcurrency import ActivityKit
 
 /// 包一层用于 `fileExporter`：需要可识别、可命名，且能延迟生成字节。
 struct BackupDocument: FileDocument {
@@ -73,51 +74,35 @@ struct SettingsView: View {
     @State private var notificationStatus: CourseNotifications.Status?
     @State private var notificationActionInProgress = false
     @State private var notificationFeedback: String?
+    @State private var systemAllowsActivities = true
+
     var body: some View {
         @Bindable var settings = store
         NavigationStack(path: $path) {
             Form {
+                appearanceSection
+                scheduleSection
                 Section {
-                    SettingsCampusHeader()
-                }
-                Section("课表") {
-                    Button("学期与作息", systemImage: "calendar.badge.clock") { showingAcademicSettings = true }
-                    Button("全部学期", systemImage: "list.bullet.rectangle") { showingTermList = true }
-                    Button("导入课表", systemImage: "square.and.arrow.down.on.square") { showingImport = true }
-                    NavigationLink("考试安排", value: SettingsRoute.exams)
-                    NavigationLink("纪念事件", value: SettingsRoute.milestones)
-                    NavigationLink("导出到日历", value: SettingsRoute.calendarExport)
-                }
-                Section {
-                    Toggle("上课提醒", isOn: $settings.reminderPreview).tint(DesignSystem.switchTint)
-                    Picker("提前时间", selection: $settings.reminderMinutes) {
-                        ForEach(ReminderLead.allCases, id: \.self) { lead in
-                            Text(lead.title).tag(lead.minutes)
-                        }
-                    }
-                    Toggle("下课提醒", isOn: $settings.endReminder).tint(DesignSystem.switchTint)
-                    if settings.endReminder {
-                        Picker("下课提醒时间", selection: $settings.endLead) {
-                            ForEach(EndReminderLead.allCases, id: \.self) { lead in
+                    Group {
+                        Toggle("上课提醒", isOn: $settings.reminderPreview).tint(DesignSystem.switchTint)
+                        Picker("提前时间", selection: $settings.reminderMinutes) {
+                            ForEach(ReminderLead.allCases, id: \.self) { lead in
                                 Text(lead.title).tag(lead.minutes)
                             }
                         }
-                    }
-                    notificationDetails
-                } header: { Text("提醒") }
-                Section {
-                    Toggle("课程实时活动", isOn: $settings.liveEnabled).tint(DesignSystem.switchTint)
-                } header: { Text("锁屏与灵动岛") }
-                footer: { Text("在锁屏与灵动岛查看课程安排。后台显示和移除时间由 iOS 调度。") }
-                Section("外观") {
-                    Picker("显示模式", selection: $appearance) {
-                        ForEach(AppAppearance.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                        Toggle("下课提醒", isOn: $settings.endReminder).tint(DesignSystem.switchTint)
+                        if settings.endReminder {
+                            Picker("下课提醒时间", selection: $settings.endLead) {
+                                ForEach(EndReminderLead.allCases, id: \.self) { lead in
+                                    Text(lead.title).tag(lead.minutes)
+                                }
+                            }
                         }
                     }
-                    .accessibilityIdentifier("settings.appearance")
-                    NavigationLink("人物与主题", value: SettingsRoute.appearance)
-                }
+                    .disabled(store.storageReadOnly)
+                    notificationDetails
+                } header: { Text("提醒") }
+                widgetSection
                 Section {
                     Toggle("iCloud 同步", isOn: $settings.cloudSyncEnabled).tint(DesignSystem.switchTint)
                         .disabled(store.storageReadOnly || store.isPreview)
@@ -136,9 +121,6 @@ struct SettingsView: View {
                     }
                 } header: { Text("多设备") }
                 footer: { Text("在使用同一 Apple 账户的设备上开启同步，可共享课表、考试和纪念事件。更新可能需要一些时间。") }
-                Section("组件") {
-                    Text("在桌面或锁屏编辑模式中搜索“课间册”，添加当前与下一节课组件。")
-                }
                 Section {
                     Button("导出备份", systemImage: "square.and.arrow.up") { exportBackup() }
                         .disabled(store.storageReadOnly)
@@ -172,6 +154,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.about")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SettingsRoute.self) { route in
@@ -237,13 +221,113 @@ struct SettingsView: View {
                 }
             }
             .task(id: phase) {
-                if phase == .active { await refreshNotificationStatus() }
+                if phase == .active && !store.isPreview {
+                    systemAllowsActivities = ActivityAuthorizationInfo().areActivitiesEnabled
+                    await refreshNotificationStatus()
+                }
             }
             .onChange(of: settings.reminderPreview) { _, enabled in updateReminderPreference(enabled: enabled) }
             .onChange(of: settings.endReminder) { _, enabled in updateReminderPreference(enabled: enabled) }
             .onChange(of: settings.reminderMinutes) { _, _ in updateReminderPreference(enabled: false) }
             .onChange(of: settings.endLead) { _, _ in updateReminderPreference(enabled: false) }
         }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            NavigationLink(value: SettingsRoute.appearance) {
+                SettingsCampusHeader()
+            }
+            .accessibilityLabel("人物与主题")
+            .accessibilityValue(store.showsCharacter ? store.appearance.persona.title : "人物已隐藏")
+            .listRowBackground(CampusThemeSurface(theme: store.appearance.theme, density: store.appearance.density))
+            Picker("显示模式", selection: $appearance) {
+                ForEach(AppAppearance.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .accessibilityIdentifier("settings.appearance")
+        }
+    }
+
+    private var termCaption: String {
+        guard !store.semesterName.isEmpty else { return "尚未设置学期" }
+        let week = store.currentWeek
+        if week == 0 { return "\(store.semesterName) · 尚未开学" }
+        if week > store.totalWeeks { return "\(store.semesterName) · 已结束" }
+        return "\(store.semesterName) · 第 \(week) 周"
+    }
+
+    private var scheduleSection: some View {
+        Section("课表") {
+            Button {
+                showingAcademicSettings = true
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("学期与作息")
+                        Text(termCaption).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } icon: {
+                    Image(systemName: "calendar.badge.clock")
+                }
+            }
+            .accessibilityLabel("学期与作息")
+            .accessibilityValue(termCaption)
+            Button("全部学期", systemImage: "list.bullet.rectangle") { showingTermList = true }
+            Button("导入课表", systemImage: "square.and.arrow.down.on.square") { showingImport = true }
+            NavigationLink(value: SettingsRoute.exams) {
+                Label { Text("考试安排") } icon: { InkBadge(symbol: .exam, size: 23) }
+            }
+            NavigationLink(value: SettingsRoute.milestones) {
+                Label { Text("纪念事件") } icon: { InkBadge(symbol: .milestone, size: 23) }
+            }
+            NavigationLink(value: SettingsRoute.calendarExport) {
+                Label("导出到日历", systemImage: "calendar.badge.plus")
+            }
+        }
+    }
+
+    private var widgetSection: some View {
+        @Bindable var settings = store
+        return Section {
+            Toggle("课程实时活动", isOn: $settings.liveEnabled)
+                .tint(DesignSystem.switchTint)
+                .disabled(store.storageReadOnly)
+                .accessibilityIdentifier("settings.live")
+            if store.liveEnabled && !systemAllowsActivities {
+                Text("系统尚未允许实时活动。请在设置中检查课间册的实时活动权限。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("打开系统设置", systemImage: "gear", action: openSystemSettings)
+            }
+            DisclosureGroup("添加桌面与锁屏组件") {
+                Text("在主屏幕长按空白处，点「编辑」里的「添加小组件」，搜索「课间册」。")
+                Text("在锁定屏幕长按，点「自定义」后选择锁定屏幕，轻点时钟下方的组件区域。")
+                widgetHint(.task, "智能课间", "按日程显示课、考试、待办与纪念日。锁屏默认只显示课和考试。")
+                widgetHint(.classroom, "当前与下一节课", "查看时间和教室，轻点进入本次课程。")
+                widgetHint(.exam, "最近考试", "查看开考时间、考场和座位。")
+                widgetHint(.milestone, "纪念事件", "编辑小组件即可指定倒数日或纪念日。")
+            }
+            .accessibilityIdentifier("settings.widgets")
+        } header: {
+            Text("组件、锁屏与灵动岛")
+        } footer: {
+            Text("实时活动会在课前和上课时显示课程。具体显示和移除时间由系统决定。")
+        }
+    }
+
+    private func widgetHint(_ symbol: InkSymbol, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 12) {
+            InkBadge(symbol: symbol, size: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.medium))
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 备份
@@ -319,7 +403,7 @@ struct SettingsView: View {
                 } else if store.reminderPreview || store.endReminder {
                     LabeledContent("下次课程提醒", value: "暂无待发送提醒")
                 }
-                Button("发送测试提醒", systemImage: "bell.badge", action: sendTestReminder)
+                Button("试发一条提醒", systemImage: "bell.badge", action: sendTestReminder)
                     .disabled(notificationActionInProgress)
             }
         }
@@ -370,7 +454,7 @@ struct SettingsView: View {
             defer { notificationActionInProgress = false }
             do {
                 try await CourseNotifications.shared.sendTestReminder()
-                notificationFeedback = "测试提醒已安排。显示方式取决于系统通知和专注模式。"
+                notificationFeedback = "已安排一次提醒。显示方式取决于系统通知和专注模式。"
             } catch { notificationFeedback = error.localizedDescription }
             await refreshNotificationStatus()
         }

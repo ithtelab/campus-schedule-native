@@ -10,11 +10,14 @@ struct AcademicLoginView: View {
     @Environment(\.dismiss) private var dismiss
 
     let school: SchoolEntry
+    let reconnecting: Bool
+    let onImported: (Int) -> Void
     @State private var isLoading = true
     @State private var hasLoadedPage = false
     @State private var loadError: String?
     @State private var lastError: String?
     @State private var plan: ImportPlanner.Plan?
+    @State private var importedCount = 0
     @State private var extracting = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
     @State private var enablesRefresh = false
@@ -51,17 +54,30 @@ struct AcademicLoginView: View {
                     Button("提取课表") { extract() }
                         .disabled(isLoading || extracting || !hasLoadedPage)
                 }
-                ToolbarItem(placement: .bottomBar) {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button("返回上一页", systemImage: "chevron.backward") {
+                        webViewRef?.goBack()
+                    }
+                    .disabled(extracting || webViewRef?.canGoBack != true)
+                    Spacer()
                     Menu {
                         Picker("星期格式", selection: $numbering) {
                             ForEach(AcademicSystemProfile.WeekdayNumbering.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
                     } label: { Label("星期格式", systemImage: "calendar") }
+                    .disabled(extracting)
                 }
             }
-            .sheet(item: $plan) { plan in
+            .sheet(item: $plan, onDismiss: {
+                refreshCandidate = nil
+                if importedCount > 0 {
+                    onImported(importedCount)
+                    dismiss()
+                }
+            }) { plan in
                 ImportPreviewView(plan: plan) { confirmed in
-                    guard store.applyImport(confirmed) > 0 else { return false }
+                    let count = store.applyImport(confirmed)
+                    guard count > 0 else { return false }
                     if let candidate = refreshCandidate,
                        let term = store.terms.first(where: { $0.id == confirmed.targetTermID }) {
                         Task {
@@ -70,8 +86,8 @@ struct AcademicLoginView: View {
                                 baseline: candidate.baseline)
                         }
                     }
+                    importedCount = count
                     self.plan = nil
-                    dismiss()
                     return true
                 } onCancel: { self.plan = nil; refreshCandidate = nil }
             }
@@ -88,14 +104,19 @@ struct AcademicLoginView: View {
 
     private func webContent(_ url: URL) -> some View {
         VStack(spacing: 0) {
-            if isLoading {
-                ProgressView("正在加载…").frame(height: 2)
+            if isLoading || extracting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(extracting ? "正在提取课表…" : "正在加载…").font(.caption)
+                }
+                .padding(.vertical, 5)
             }
             ZStack {
                 WebViewHost(url: url, webViewRef: $webViewRef,
                             isLoading: $isLoading, hasLoadedPage: $hasLoadedPage,
                             loadError: $loadError)
                     .opacity(loadError == nil ? 1 : 0)
+                    .allowsHitTesting(loadError == nil && !extracting)
                 if let loadError {
                     ContentUnavailableView {
                         Label("教务页面未能打开", systemImage: "network.slash")
@@ -123,6 +144,7 @@ struct AcademicLoginView: View {
             if hasLoadedPage, let scope = refreshScope {
                 Toggle(scope.usesHTTP ? "允许通过 HTTP 自动检查" : "导入后自动检查变更", isOn: $enablesRefresh)
                     .font(.footnote).tint(DesignSystem.switchTint)
+                    .disabled(extracting)
                 if scope.usesHTTP {
                     Text("开启后会通过未加密的 HTTP 向学校发送登录会话。请仅在信任的网络环境中使用。")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -130,6 +152,9 @@ struct AcademicLoginView: View {
                 if enablesRefresh {
                     Text("课表页的登录会话只存本机钥匙串，最多复用 7 天。通过读取验证后启用，并替换本机已保存的教务连接。")
                         .font(.caption2).foregroundStyle(.secondary)
+                } else if reconnecting {
+                    Text("如需更新保存的登录会话，请先开启自动检查，再提取课表。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } else if hasLoadedPage && !store.isPreview {
                 Text("当前课表页不支持自动检查。")
@@ -165,11 +190,24 @@ struct AcademicLoginView: View {
         let wantsRefresh = enablesRefresh
         let scope = refreshScope
         let selectedNumbering = numbering
+        let termID = store.activeTermID
+        let weeks = store.totalWeeks
+        let source = webView.url
         Task { @MainActor in
             defer { extracting = false }
             do {
                 let html = try await WebContentCollector.collect(from: webView)
-                let outcome = AcademicSystemProfile.parsePage(html, totalWeeks: store.totalWeeks, numbering: selectedNumbering)
+                let outcome = await Task.detached(priority: .userInitiated) {
+                    AcademicSystemProfile.parsePage(html, totalWeeks: weeks, numbering: selectedNumbering)
+                }.value
+                guard termID == store.activeTermID, weeks == store.totalWeeks else {
+                    lastError = "学期已变化，请核对学期后重新提取。"
+                    return
+                }
+                guard source == webView.url, !webView.isLoading, hasLoadedPage else {
+                    lastError = "教务页面已变化，请确认进入课表页后重新提取。"
+                    return
+                }
                 guard !outcome.courses.isEmpty else {
                     throw NSError(domain: "AcademicImport", code: 1, userInfo: [NSLocalizedDescriptionKey: outcome.warnings.first ?? ImportFailure.noCourses.localizedDescription])
                 }
@@ -190,6 +228,8 @@ struct AcademicLoginView: View {
                 }
                 if wantsRefresh && refreshCandidate == nil {
                     proposal.warnings.append("该页无法建立自动检查，仍可手动导入。")
+                } else if reconnecting && !wantsRefresh {
+                    proposal.warnings.append("此次只导入课表，未更新自动检查的登录会话。")
                 }
                 plan = proposal
             } catch {

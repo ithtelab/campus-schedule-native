@@ -141,7 +141,7 @@ public enum TimetableTextParser {
 
         // 只在确实出现「周」或范围/单双周标记时才认为有周次信息，
         // 否则教室号里的数字会被误当成周次。
-        let mentionsWeeks = normalized.contains("周")
+        let mentionsWeeks = ["整学期", "全学期"].contains(normalized) || normalized.contains("周")
             || normalized.contains("单") || normalized.contains("双")
         guard mentionsWeeks else { return nil }
 
@@ -160,7 +160,7 @@ public enum TimetableTextParser {
             .replacingOccurrences(of: "单", with: "")
             .replacingOccurrences(of: "双", with: "")
 
-        if ["每", "全", "全部", "整学期"].contains(cleaned) {
+        if ["每", "全", "全部", "整学期", "全学期"].contains(cleaned) {
             return Set(1...upperBound)
         }
         if cleaned.isEmpty, isOddOnly != isEvenOnly {
@@ -316,22 +316,31 @@ public enum TimetableTextParser {
         var titleParts: [String] = []
         var remainder: [String] = []
 
-        // 先分离周次；周次片段可能同时包含节次信息（如「1-16周(单)」）。
-        for token in tokens {
-            if let parsed = parseWeeks(token, totalWeeks: totalWeeks) {
-                if !parsed.isEmpty {
-                    // 同一门课可能有多段周次（单双周分开写），合并而不是覆盖。
-                    if hasWeeks { weeks.formUnion(parsed) } else { weeks = parsed; hasWeeks = true }
-                }
-                continue
-            }
-            remainder.append(token)
-        }
-
-        for rawToken in remainder {
+        // 有些单元格把节次与周次连在一起，如「第1-2节1-16周(单)」。
+        for rawToken in tokens {
             let token = rawToken.replacingOccurrences(of: #"第?[0-9]{1,2}(?:[-–,][0-9]{1,2})?节"#,
                 with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
             if token.isEmpty { continue }
+            if let parsed = parseWeeks(token, totalWeeks: totalWeeks) {
+                if !parsed.isEmpty {
+                    // 同一门课可能有多段周次（单双周分开写），合并而不是覆盖。
+                    weeks.formUnion(parsed)
+                    hasWeeks = true
+                    continue
+                }
+                // 「周二」是列提示；「周老师」「单片机原理」是正文。只有明确的
+                // 无效周次才阻止整学期导入，避免丢掉合法的教师和课程名称。
+                if weekdayMarkers.contains(where: { $0.0 == token.lowercased() }) { continue }
+                if token.hasSuffix("周") || token.range(of: #"^第?[0-9].*(周|单|双)"#, options: .regularExpression) != nil {
+                    hasWeeks = true
+                    continue
+                }
+            }
+            remainder.append(token)
+        }
+        if hasWeeks && weeks.isEmpty { return nil }
+
+        for token in remainder {
             if room.isEmpty, looksLikeRoom(token) { room = token; continue }
             titleParts.append(token)
         }
@@ -365,16 +374,30 @@ public enum TimetableTextParser {
     }
 
     static func looksLikeRoom(_ text: String) -> Bool {
-        if text.contains("楼") || text.contains("室") || text.contains("馆") || text.contains("教室")
-            || text.contains("实验") || text.contains("机房") || text.contains("操场") {
+        // 「物理实验」「实验设计」是课程名；实验楼、实验室或「实验502」才表示地点。
+        if text.contains("楼") || text.contains("室") || text.contains("馆")
+            || text.contains("机房") || text.contains("操场") {
             return true
         }
         // 「A302」「B-205」「1-201」这类编号。
-        let pattern = "^[A-Za-z]?[-]?[0-9]{2,4}[A-Za-z]?$"
+        let pattern = #"^(?:实验[ ·-]*)?(?:[A-Za-z]-?|[0-9]-)?[0-9]{2,4}[A-Za-z]?$"#
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
     // MARK: - 表格式课表
+
+    /// 剪贴板里的空单元格依靠相邻的制表符占位，先 trim 或省略空列会导致课程前移。
+    public static func parseTSV(_ text: String, totalWeeks: Int = 20) -> ParseOutcome {
+        guard text.contains("\t") else { return .empty }
+        let rows = text.split(whereSeparator: \.isNewline).map { line in
+            line.split(separator: "\t", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        // 只有含星期表头的文本才按网格处理。逐行复制的「周一\t第1节\t数学」
+        // 也可能包含制表符，此时保留调用方的逐行解析回退路径。
+        guard rows.contains(where: { Set($0.compactMap(parseWeekday)).count >= 3 }) else { return .empty }
+        return parseGrid(rows, totalWeeks: totalWeeks)
+    }
 
     /// 从二维网格解析课表。
     ///
@@ -445,13 +468,9 @@ public enum TimetableTextParser {
 
     /// 同一门课可能出现在多个单元格（如单双周分开写），合并完全相同的条目。
     static func deduplicate(_ courses: [ParsedCourse]) -> [ParsedCourse] {
-        var seen = Set<String>()
-        var result: [ParsedCourse] = []
-        for course in courses {
-            let key = "\(course.title)|\(course.weekday)|\(course.startPeriod)|\(course.endPeriod)|\(course.room)|\(course.weeks.sorted())"
-            if seen.insert(key).inserted { result.append(course) }
-        }
-        return result
+        // 保留同一时段教师或教室不同的行，由 ImportPlanner 提示冲突。
+        var seen = Set<ParsedCourse>()
+        return courses.filter { seen.insert($0).inserted }
     }
 
     // MARK: - 自由文本

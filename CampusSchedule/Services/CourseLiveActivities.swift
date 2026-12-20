@@ -48,13 +48,15 @@ import os
     func start(_ item: CourseOccurrence, scheduledAt: Date? = nil, lead: Int = 10, termID: String? = nil,
                appearance: AppearancePreferences? = nil) throws {
         let now = Date()
-        guard item.end > now else { throw StartError.outsideWindow }
+        guard item.start < item.end, item.end > now,
+              scheduledAt.map({ $0 < item.end && $0 >= CourseLivePlan.earliestStart(for: item, lead: lead) }) ?? true
+        else { throw StartError.outsideWindow }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw StartError.notAllowed }
         guard !suppressed.contains(item.id) else { throw StartError.dismissed }
         if activities.contains(where: { $0.attributes.occurrenceID == item.id }) { return }
         let attributes = CourseActivityAttributes(occurrenceID: item.id, title: item.title, room: item.room, start: item.start,
                                                   teacher: item.teacher, courseID: item.courseID, termID: termID)
-        let appearance = appearance ?? SystemSnapshot.readPayload()?.appearance
+        let appearance = appearance ?? SystemSnapshot.readAppearance()
         let activity: CourseActivity
         if let scheduledAt, scheduledAt > now, #available(iOS 26.0, *) {
             let content = activityContent(for: item, appearance: appearance, scheduledAt: scheduledAt)
@@ -74,7 +76,8 @@ import os
     private func activityContent(for item: CourseOccurrence, appearance: AppearancePreferences?,
                                  scheduledAt: Date? = nil) -> ActivityContent<CourseActivityAttributes.ContentState> {
         ActivityContent(state: .init(end: item.end, nextTitle: item.nextTitle, nextRoom: item.nextRoom,
-                                     blueStickers: appearance.map { $0.theme == .blueStickers },
+                                     originalRoom: CourseLivePlan.changedFrom(item),
+                                     wasRescheduled: item.wasRescheduled, hasStarted: Date() >= item.start,
                                      decorationDensity: appearance?.density, persona: appearance?.persona,
                                      scheduledStart: scheduledAt), staleDate: item.end)
     }
@@ -91,8 +94,24 @@ import os
                 if Task.isCancelled { break }
                 if state == .dismissed { suppressed.insert(activity.attributes.occurrenceID); break }
                 if state == .ended { break }
+                // staleDate 不能移除系统卡片。进程仍然运行时立即收起，挂起时等下次唤醒。
+                if state == .stale, activity.content.state.end <= Date() {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                    break
+                }
+                if state == .active { await refreshPhase(of: activity) }
             }
         }
+    }
+
+    /// 预排的活动可能在 App 挂起期间开始。被唤醒后无需等下一次编辑课表。
+    private func refreshPhase(of activity: CourseActivity) async {
+        var state = activity.content.state
+        let now = Date()
+        guard activity.activityState == .active, !Task.isCancelled,
+              state.hasStarted != true, activity.attributes.start <= now, now < state.end else { return }
+        state.hasStarted = true
+        await activity.update(ActivityContent(state: state, staleDate: state.end))
     }
 
     private func updateCleanupSchedule(force: Bool = false) {
@@ -105,9 +124,13 @@ import os
     }
 
     func cleanUpAfterBackgroundWake() async {
-        for activity in activities where activity.content.state.end <= Date() {
+        for activity in activities {
             guard !Task.isCancelled else { return }
-            await finish(activity, suppress: false)
+            if activity.content.state.end <= Date() {
+                await finish(activity, suppress: false)
+            } else {
+                await refreshPhase(of: activity)
+            }
         }
         updateCleanupSchedule(force: true)
     }
@@ -118,7 +141,7 @@ import os
         revision += 1
         let currentRevision = revision
         boundaryTask?.cancel()
-        let appearance = appearance ?? SystemSnapshot.readPayload()?.appearance
+        let appearance = appearance ?? SystemSnapshot.readAppearance()
         let allowed = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
         let excluded = suppressed
         let planningTime = Date()
@@ -143,6 +166,12 @@ import os
                 await finish(activity, suppress: false)
                 continue
             }
+            // 缩短课前提前量后，旧活动不应继续占着锁屏；让新排程按修改后的时间呈现。
+            if activity.activityState == .active,
+               CourseLivePlan.earliestStart(for: item, lead: lead) > planningTime {
+                await finish(activity, suppress: false)
+                continue
+            }
             guard seen.insert(item.id).inserted else {
                 await finish(activity, suppress: false)
                 continue
@@ -163,7 +192,7 @@ import os
         }
         updateCleanupSchedule()
         let now = Date()
-        let nextBoundary = (plan.map(\.start) + activities.map(\.content.state.end)).filter { $0 > now }.min()
+        let nextBoundary = CourseLivePlan.nextBoundary(plan: plan, activityEnds: activities.map(\.content.state.end), now: now)
         guard active, let nextBoundary else { return }
         boundaryTask = Task { @MainActor in
             do {

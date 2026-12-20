@@ -1,9 +1,6 @@
 import Foundation
 
-/// 人物形象。
-///
-/// 只有已经绘制完整姿态的角色才可选用，其余标记为制作中，避免出现
-/// 「能选但画不出来」的空壳选项。
+/// 只展示拥有完整姿态的形象。保留历史原始值以便读取旧偏好和活动。
 public enum CampusPersona: String, Codable, Sendable, CaseIterable, Identifiable {
     case girl
     case boy
@@ -21,11 +18,10 @@ public enum CampusPersona: String, Codable, Sendable, CaseIterable, Identifiable
         }
     }
 
-    /// 当前版本是否已经具备完整姿态资源。
     public var isAvailable: Bool {
         switch self {
-        case .girl, .boy: true
-        case .teacher, .cat: false
+        case .girl, .boy, .cat: true
+        case .teacher: false
         }
     }
 
@@ -33,24 +29,20 @@ public enum CampusPersona: String, Codable, Sendable, CaseIterable, Identifiable
     public static var fallback: CampusPersona { .girl }
 }
 
-/// 视觉主题。
-///
-/// 主题与浅色／深色是两个独立选择：先选主题，再选跟随系统／浅色／深色。
+/// 墨间的纸面纹理与 App 的浅色、深色、跟随系统设置彼此独立。
 public enum CampusTheme: String, Codable, Sendable, CaseIterable, Identifiable {
     case paper
     case notebook
     case chalkboard
-    case blueStickers
 
     public var id: String { rawValue }
-    public var family: Self { self == .blueStickers ? .blueStickers : .paper }
+    public static let collectionName = "墨间"
 
     public var title: String {
         switch self {
-        case .paper: "黑白校园"
+        case .paper: "简洁纸面"
         case .notebook: "校园手账"
         case .chalkboard: "黑板笔记"
-        case .blueStickers: "蓝色贴贴"
         }
     }
 
@@ -100,22 +92,22 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
     public var theme: CampusTheme
     public var density: DecorationDensity
     public var effects: InteractionEffects
-    private var monochromeTexture: CampusTheme
-
-    var showsBlueStickers: Bool { theme == .blueStickers && density != .off }
     var allowsCharacterInteraction: Bool { density.showsCharacter && effects == .followSchedule }
 
-    mutating func selectTheme(_ selection: CampusTheme, isFamily: Bool) {
-        if theme.family == .paper { monochromeTexture = theme }
-        theme = isFamily && selection == .paper ? monochromeTexture : selection
-        if theme.family == .paper { monochromeTexture = theme }
+    #if targetEnvironment(simulator) || SWIFT_PACKAGE
+    static func preview(environment: [String: String]) -> Self {
+        .init(
+            persona: environment["CAMPUS_PREVIEW_PERSONA"].flatMap(CampusPersona.init(rawValue:)) ?? .fallback,
+            theme: environment["CAMPUS_PREVIEW_THEME"].flatMap(CampusTheme.init(rawValue:)) ?? .fallback,
+            density: environment["CAMPUS_PREVIEW_DENSITY"].flatMap(DecorationDensity.init(rawValue:)) ?? .light,
+            effects: environment["CAMPUS_PREVIEW_EFFECTS"].flatMap(InteractionEffects.init(rawValue:)) ?? .followSchedule
+        )
     }
+    #endif
 
     #if targetEnvironment(simulator)
     static var simulatorPreview: Self {
-        let environment = ProcessInfo.processInfo.environment
-        return .init(theme: environment["CAMPUS_PREVIEW_THEME"].flatMap(CampusTheme.init(rawValue:)) ?? .paper,
-                     density: environment["CAMPUS_PREVIEW_DENSITY"].flatMap(DecorationDensity.init(rawValue:)) ?? .light)
+        preview(environment: ProcessInfo.processInfo.environment)
     }
     #endif
 
@@ -123,24 +115,30 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
                 theme: CampusTheme = .fallback,
                 density: DecorationDensity = .light,
                 effects: InteractionEffects = .followSchedule) {
-        self.persona = persona
+        self.persona = persona.isAvailable ? persona : .fallback
         self.theme = theme
         self.density = density
         self.effects = effects
-        monochromeTexture = theme.family == .paper ? theme : .paper
     }
 
-    /// 逐字段容错解码：新增字段或未来枚举值不会让整套外观偏好失效，
-    /// 只会退回该字段的默认值。
+    private enum LegacyKeys: String, CodingKey { case monochromeTexture }
+
+    /// 只在迁移旧贴纸主题时读上次保存的纸面。再次编码仅保留四个当前字段。
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        persona = (try? container.decode(CampusPersona.self, forKey: .persona)) ?? .fallback
-        theme = (try? container.decode(CampusTheme.self, forKey: .theme)) ?? .fallback
-        density = (try? container.decode(DecorationDensity.self, forKey: .density)) ?? .light
-        effects = (try? container.decode(InteractionEffects.self, forKey: .effects)) ?? .followSchedule
-        let savedTexture = (try? container.decode(CampusTheme.self, forKey: .monochromeTexture)) ?? .paper
-        monochromeTexture = theme.family == .paper ? theme : (savedTexture.family == .paper ? savedTexture : .paper)
-        // 制作中的形象即使被写进文件也退回可用项。
-        if !persona.isAvailable { persona = .fallback }
+        let rawTheme = try? container.decode(String.self, forKey: .theme)
+        let texture: CampusTheme
+        if rawTheme == "blueStickers" {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            texture = (try? legacy.decode(CampusTheme.self, forKey: .monochromeTexture)) ?? .fallback
+        } else {
+            texture = rawTheme.flatMap(CampusTheme.init(rawValue:)) ?? .fallback
+        }
+        self.init(
+            persona: (try? container.decode(CampusPersona.self, forKey: .persona)) ?? .fallback,
+            theme: texture,
+            density: (try? container.decode(DecorationDensity.self, forKey: .density)) ?? .light,
+            effects: (try? container.decode(InteractionEffects.self, forKey: .effects)) ?? .followSchedule
+        )
     }
 }

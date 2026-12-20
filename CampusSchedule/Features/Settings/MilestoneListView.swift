@@ -1,39 +1,53 @@
 import SwiftUI
 
-/// 纪念事件列表：倒数日与累计日。
-///
-/// 完整列表只在这里出现，今日页最多展示三条置顶事件，避免挤占课程与考试信息。
+/// 纪念事件跨学期保存。分组后仍沿用今日页与组件的日期和排序规则。
 struct MilestoneListView: View {
     @Environment(PreviewStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing: Milestone?
     @State private var pendingDeletion: Milestone?
+    @State private var actionError: String?
 
-    private var ordered: [Milestone] { store.sortedMilestones }
+    // 置顶后事件会移到另一个分区。详情页只绑定稳定 ID，不依赖原来的行仍在列表中。
+    private struct Detail: Hashable { let id: String }
 
     var body: some View {
+        let ordered = store.sortedMilestones
+        let active = ordered.filter { !isArchived($0) }
+        let archived = ordered.filter { isArchived($0) }
         List {
             if ordered.isEmpty {
-                ContentUnavailableView("还没有纪念事件", systemImage: "flag",
-                                       description: Text("记下恋爱、生日或毕业的日期，把想常看的日子置顶。"))
-            } else {
-                ForEach(ordered) { item in
-                    NavigationLink {
-                        MilestoneDetailView(id: item.id)
-                    } label: { row(item) }
-                        .swipeActions {
-                            Button("删除", systemImage: "trash", role: .destructive) { pendingDeletion = item }
-                        }
+                ContentUnavailableView {
+                    if store.showsCharacter {
+                        InkScene(kind: .countdown, persona: store.appearance.persona, density: store.appearance.density)
+                            .frame(maxWidth: 320).frame(height: 100)
+                            .accessibilityHidden(true)
+                    }
+                    Text("还没有纪念事件")
+                } description: {
+                    Text("从生日到毕业，记下想期待或回望的日子。")
+                } actions: {
+                    Button("添加纪念事件") { newEvent() }.buttonStyle(.bordered)
+                        .disabled(store.storageReadOnly)
                 }
+                .listRowBackground(Color.clear)
+            } else {
+                milestoneSection("已置顶", items: active.filter(\.pinned))
+                milestoneSection("纪念日与倒数日", items: active.filter { !$0.pinned })
+                milestoneSection("已归档", items: archived)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DesignSystem.inkCanvas)
         .navigationTitle("纪念事件")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: Detail.self) { target in
+            MilestoneDetailView(id: target.id)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("自定义事件", systemImage: "calendar.badge.plus") {
-                        editing = Milestone(title: "", date: store.now)
-                    }
+                    Button("自定义事件", systemImage: "calendar.badge.plus") { newEvent() }
                     Button("恋爱日", systemImage: "heart.circle") {
                         editing = Milestone(title: "我们的恋爱日", date: store.now,
                                             direction: .countUp, category: .relationship)
@@ -43,34 +57,65 @@ struct MilestoneListView: View {
                     Label("添加", systemImage: "plus")
                 }
                 .accessibilityIdentifier("milestone.add")
+                .disabled(store.storageReadOnly)
             }
         }
         .sheet(item: $editing) { item in
-            MilestoneEditorView(milestone: item, isNew: true) { updated in
-                save(updated)
-                editing = nil
-            } onCancel: { editing = nil }
-            .id(item.id)
-            .environment(store)
+            MilestoneEditorView(milestone: item, isNew: true) { editing = nil }
+                .id(item.id)
+                .environment(store)
         }
         .confirmationDialog("删除这个纪念事件？", isPresented: .init(
             get: { pendingDeletion != nil },
             set: { if !$0 { pendingDeletion = nil } }
         ), presenting: pendingDeletion) { item in
             Button("删除", role: .destructive) {
-                store.milestones.removeAll { $0.id == item.id }
-                pendingDeletion = nil
+                if !store.milestones.contains(item) {
+                    actionError = "这条纪念事件已更新，请重新确认。"
+                } else if !store.updateMilestone(item, deleting: true) {
+                    actionError = store.errorMessage ?? "无法删除这个纪念事件。"
+                }
             }
-            Button("取消", role: .cancel) { pendingDeletion = nil }
+            Button("取消", role: .cancel) {}
         } message: { item in
             Text("「\(item.title)」及其提醒会一起移除。")
         }
+        .alert("未能删除", isPresented: .init(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) { Button("好") { actionError = nil } } message: { Text(actionError ?? "") }
         .task {
             if store.isPreview && ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] == "milestone-editor" {
-                editing = Milestone(title: "", date: store.now,
-                                    category: .graduation, reminderDaysBefore: 7,
-                                    repeatsAnnually: false)
-                return
+                editing = Milestone(title: "", date: store.now, category: .graduation, reminderDaysBefore: 7)
+            }
+        }
+    }
+
+    private func newEvent() {
+        editing = Milestone(title: "", date: store.now)
+    }
+
+    private func isArchived(_ item: Milestone) -> Bool {
+        MilestoneCounter.read(item, now: store.now).isHidden(expiry: item.expiry)
+    }
+
+    @ViewBuilder private func milestoneSection(_ title: String, items: [Milestone]) -> some View {
+        if !items.isEmpty {
+            Section {
+                ForEach(items) { item in
+                    NavigationLink(value: Detail(id: item.id)) { row(item) }
+                    .listRowBackground(DesignSystem.inkCard)
+                    .swipeActions(allowsFullSwipe: false) {
+                        if !store.storageReadOnly {
+                            Button("删除", systemImage: "trash", role: .destructive) { pendingDeletion = item }
+                        }
+                    }
+                }
+            } header: {
+                Text(title)
+            } footer: {
+                if items.count > 3, let first = items.first, first.pinned && !isArchived(first) {
+                    Text("今日页显示最接近今天的 3 个置顶事件。")
+                }
             }
         }
     }
@@ -78,47 +123,40 @@ struct MilestoneListView: View {
     private func row(_ item: Milestone) -> some View {
         let reading = MilestoneCounter.read(item, now: store.now)
         let hidden = reading.isHidden(expiry: item.expiry)
-        return HStack(spacing: 14) {
-            Image(systemName: item.category.symbol)
-                .font(.body.weight(.medium))
-                .frame(width: 36, height: 36)
-                .background(DesignSystem.surface, in: .rect(cornerRadius: 9))
-                .foregroundStyle(hidden ? Color.secondary : Color.primary)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(item.title.isEmpty ? "未命名" : item.title)
-                        .foregroundStyle(hidden ? .secondary : .primary)
-                        .lineLimit(1)
-                    if item.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.tertiary) }
-                    if item.repeatsAnnually { Image(systemName: "repeat").font(.caption2).foregroundStyle(.tertiary) }
-                }
-                Text(subtitle(item, reading: reading))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                InkBadge(symbol: .milestone(item), size: 32)
+                    .opacity(hidden ? 0.5 : 1).accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
-            Text(MilestoneFormat.primary(item, reading: reading))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(hidden ? .tertiary : .primary)
+            layout {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title.isEmpty ? "未命名" : item.title)
+                        .font(.headline)
+                        .foregroundStyle(hidden ? .secondary : .primary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    HStack(spacing: 5) {
+                        Text(MilestoneFormat.dateText(reading.effectiveDate, relativeTo: store.now))
+                        if item.repeatsAnnually {
+                            Image(systemName: "repeat").accessibilityLabel("每年重复")
+                        }
+                        if !hidden && item.reminderDaysBefore > 0 {
+                            Image(systemName: "bell").accessibilityLabel("提前 \(item.reminderDaysBefore) 天提醒")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(MilestoneFormat.primary(item, reading: reading))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(hidden ? .secondary : .primary)
+                    .layoutPriority(1)
+            }
         }
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
-    }
-
-    private func subtitle(_ item: Milestone, reading: MilestoneReading) -> String {
-        let date = MilestoneFormat.dateText(reading.effectiveDate)
-        if reading.isHidden(expiry: item.expiry) {
-            return "已归档 · \(date)"
-        }
-        var parts = [date]
-        if item.reminderDaysBefore > 0 { parts.append("提前 \(item.reminderDaysBefore) 天提醒") }
-        return parts.joined(separator: " · ")
-    }
-
-    private func save(_ item: Milestone) {
-        if let index = store.milestones.firstIndex(where: { $0.id == item.id }) {
-            store.milestones[index] = item
-        } else {
-            store.milestones.append(item)
-        }
     }
 }
 
@@ -126,55 +164,89 @@ struct MilestoneDetailView: View {
     let id: String
     @Environment(PreviewStore.self) private var store
     @State private var editing: Milestone?
+    @State private var actionError: String?
 
     var body: some View {
         Group {
             if let item = store.milestones.first(where: { $0.id == id }) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(spacing: 16) {
                         MilestoneDateCard(item: item, now: store.now, interactive: true)
-                        VStack(alignment: .leading, spacing: 12) {
-                            Label(item.repeatsAnnually ? "每年重复" : "单次事件", systemImage: "repeat")
-                            Label(item.reminderDaysBefore > 0 ? "提前 \(item.reminderDaysBefore) 天提醒" : "未设置提醒",
-                                  systemImage: "bell")
-                        }
-                        .font(.subheadline).foregroundStyle(.secondary)
-
-                        if !MilestoneCounter.read(item, now: store.now).isHidden(expiry: item.expiry) {
-                            Button {
-                                if let index = store.milestones.firstIndex(where: { $0.id == id }) {
-                                    store.milestones[index].pinned.toggle()
-                                }
-                            } label: {
-                                Label(item.pinned ? "取消置顶" : "置顶到今日页", systemImage: item.pinned ? "pin.slash" : "pin")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("milestone.pin")
-                            .sensoryFeedback(.selection, trigger: item.pinned)
-                        }
+                        details(item)
                     }
-                    .padding(20)
+                    .frame(maxWidth: 600)
+                    .padding(18)
+                    .frame(maxWidth: .infinity)
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("编辑") { editing = item }
+                        Button("编辑") { editing = item }.disabled(store.storageReadOnly)
                     }
                 }
             } else {
                 ContentUnavailableView("事件已移除", systemImage: "calendar.badge.exclamationmark")
             }
         }
+        .background(DesignSystem.inkCanvas)
         .navigationTitle("纪念事件")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { item in
-            MilestoneEditorView(milestone: item) { updated in
-                if let index = store.milestones.firstIndex(where: { $0.id == id }) {
-                    store.milestones[index] = updated
-                }
-                editing = nil
-            } onCancel: { editing = nil }
+            MilestoneEditorView(milestone: item, isNew: false) { editing = nil }
+                .environment(store)
         }
+        .alert("未能保存", isPresented: .init(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) { Button("好") { actionError = nil } } message: { Text(actionError ?? "") }
+    }
+
+    private func details(_ item: Milestone) -> some View {
+        let hidden = MilestoneCounter.read(item, now: store.now).isHidden(expiry: item.expiry)
+        return VStack(alignment: .leading, spacing: 16) {
+            if !hidden {
+                Button {
+                    guard store.milestones.contains(item) else {
+                        actionError = "这条纪念事件已更新，请重新确认。"
+                        return
+                    }
+                    var updated = item
+                    updated.pinned.toggle()
+                    if !store.updateMilestone(updated) {
+                        actionError = store.errorMessage ?? "无法更新置顶状态。"
+                    }
+                } label: {
+                    Label(item.pinned ? "取消置顶" : "置顶到今日页", systemImage: item.pinned ? "pin.slash" : "pin")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(DesignSystem.inkCard, in: .capsule)
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(CampusPressStyle())
+                .disabled(store.storageReadOnly)
+                .accessibilityIdentifier("milestone.pin")
+                .sensoryFeedback(.selection, trigger: item.pinned)
+                if item.pinned && !store.pinnedMilestones.contains(where: { $0.id == item.id }) {
+                    Text("已置顶。今日页当前显示离今天更近的 3 个事件。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                if hidden {
+                    Label("已归档", systemImage: "archivebox")
+                } else {
+                    Label(item.repeatsAnnually ? "每年重复" : "单次事件", systemImage: item.repeatsAnnually ? "repeat" : "calendar")
+                    if item.reminderDaysBefore > 0 {
+                        let alerts = MilestoneReminderPlan.make([item], now: store.now)
+                        Label(eventReminderSummary(alerts.map(\.date), now: store.now), systemImage: "bell")
+                    } else {
+                        Label("未设置提醒", systemImage: "bell.slash")
+                    }
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -182,66 +254,72 @@ private struct MilestoneDateCard: View {
     let item: Milestone
     let now: Date
     var interactive = false
+    @Environment(PreviewStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.campusSuppressMotion) private var suppressMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var numberSize = 56.0
+    @ScaledMetric(relativeTo: .largeTitle) private var numberSize = 50.0
     @State private var heartTaps = 0
+
+    private var scene: InkSceneKind {
+        switch item.category {
+        case .relationship: .love
+        case .birthday: .birthday
+        case .exam: .exam
+        case .graduation: .celebration
+        case .enrollment: .sunrise
+        case .personal, .custom: item.direction == .countUp ? .reading : .countdown
+        }
+    }
 
     var body: some View {
         let reading = MilestoneCounter.read(item, now: now)
-        VStack(alignment: .leading, spacing: 10) {
-            Label(item.category.title, systemImage: item.category.symbol)
-                .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+        VStack(spacing: 10) {
+            HStack {
+                InkBadge(symbol: .milestone(item), size: 23).accessibilityHidden(true)
+                Text(item.category.title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text(MilestoneFormat.dateText(reading.effectiveDate, relativeTo: now))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Text(item.title.isEmpty ? "未命名事件" : item.title)
-                .font(.title2.weight(.semibold))
+                .font(interactive ? .title2.weight(.semibold) : .headline)
+                .multilineTextAlignment(.center)
+                .lineLimit(interactive ? nil : 2)
             if let caption = MilestoneFormat.counterCaption(item, reading: reading) {
-                Text(caption).font(.subheadline.weight(.medium))
+                Text(caption).font(.subheadline).foregroundStyle(.secondary)
             }
-            HStack(spacing: 16) {
-                Text(MilestoneFormat.number(reading))
-                    .font(.system(size: min(numberSize, 92), weight: .bold, design: .monospaced))
-                    .lineLimit(1).minimumScaleFactor(0.45)
-                    .contentTransition(.numericText())
-                    .accessibilityIdentifier("milestone.counter")
-                Spacer(minLength: 0)
-                if item.category == .relationship && interactive {
-                    heartButton
-                } else if item.category == .relationship && !typeSize.isAccessibilitySize {
-                    heartStamp.accessibilityHidden(true)
-                } else if !typeSize.isAccessibilitySize {
-                    Image(systemName: item.category.symbol)
-                        .font(.system(size: 30, weight: .light))
-                        .frame(width: 64, height: 64)
-                        .overlay { Circle().strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [2, 3])) }
-                        .rotationEffect(.degrees(-12))
-                        .foregroundStyle(Color.primary.opacity(0.42))
-                        .accessibilityHidden(true)
-                }
+            Text(MilestoneFormat.number(reading))
+                .font(.system(size: min(numberSize, interactive ? 86 : 40), weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.45).monospacedDigit()
+                .contentTransition(reduceMotion || suppressMotion ? .identity : .numericText())
+                .accessibilityIdentifier("milestone.counter")
+            if interactive && store.showsCharacter && !typeSize.isAccessibilitySize {
+                InkScene(kind: scene, persona: store.appearance.persona, density: store.appearance.density,
+                         paper: DesignSystem.inkCard, response: !suppressMotion && !reduceMotion && heartTaps % 2 == 1)
+                    .frame(maxWidth: 400).frame(height: 110)
+                    .accessibilityHidden(true)
             }
-            Divider()
-            Text(MilestoneFormat.dateText(reading.effectiveDate, relativeTo: now))
-                .font(.footnote).foregroundStyle(.secondary)
             if let highlight = MilestoneFormat.relationshipHighlight(item, reading: reading) {
                 Label(highlight, systemImage: "sparkle")
-                    .font(.footnote.weight(.medium))
-                    .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(DesignSystem.surface, in: .rect(cornerRadius: 8))
+                    .font(.subheadline.weight(.medium))
             }
+            if interactive && item.category == .relationship { heartButton }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignSystem.paper, in: .rect(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(DesignSystem.rule) }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: reading.state)
+        .padding(interactive ? 20 : 16)
+        .frame(maxWidth: .infinity)
+        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 22))
+        .animation(reduceMotion || suppressMotion ? nil : .easeInOut(duration: 0.2), value: reading.state)
     }
 
     private var heartButton: some View {
         Button { heartTaps += 1 } label: {
-            VStack(spacing: 4) {
-                heartStamp
-                Text(heartTaps == 0 ? "比个心" : "收到啦")
-                    .font(.caption2.weight(.medium))
-            }
+            Label(heartTaps == 0 ? "比个心" : "收到啦", systemImage: heartTaps == 0 ? "heart" : "heart.fill")
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(.primary.opacity(0.07), in: .capsule)
+                .symbolEffect(.bounce, value: reduceMotion || suppressMotion ? 0 : heartTaps)
         }
         .buttonStyle(CampusPressStyle())
         .sensoryFeedback(.selection, trigger: heartTaps)
@@ -249,142 +327,97 @@ private struct MilestoneDateCard: View {
         .accessibilityValue(heartTaps == 0 ? "" : "收到啦")
         .accessibilityIdentifier("milestone.heart")
     }
-
-    private var heartStamp: some View {
-        ZStack {
-            Circle().strokeBorder(DesignSystem.rule, style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-            Image(systemName: "heart")
-                .font(.system(size: 23, weight: .medium))
-                .rotationEffect(.degrees(-16))
-                .offset(x: -9, y: 5)
-            Image(systemName: heartTaps == 0 ? "heart" : "heart.fill")
-                .font(.system(size: 17, weight: .medium))
-                .rotationEffect(.degrees(16))
-                .offset(x: 11, y: -9)
-                .symbolEffect(.bounce, value: reduceMotion ? 0 : heartTaps)
-        }
-        .frame(width: 58, height: 58)
-        .accessibilityHidden(true)
-    }
 }
 
-/// 纪念事件的展示文案统一放在 `Shared/MilestoneFormat.swift`：App 与组件共用同一套写法。
-
-/// 新增或编辑一个纪念事件。
-struct MilestoneEditorView: View {
+private struct MilestoneEditorView: View {
     @Environment(PreviewStore.self) private var store
     @State private var draft: Milestone
-    @State private var errorText: String?
-    @State private var checkingPermission = false
-    @State private var notificationUnavailable = false
-    private let isNew: Bool
-    let onSave: (Milestone) -> Void
-    let onCancel: () -> Void
+    let original: Milestone
+    let isNew: Bool
+    let close: () -> Void
 
-    init(milestone: Milestone, isNew: Bool = false, onSave: @escaping (Milestone) -> Void, onCancel: @escaping () -> Void) {
+    init(milestone: Milestone, isNew: Bool, close: @escaping () -> Void) {
         _draft = State(initialValue: milestone)
+        self.original = milestone
         self.isNew = isNew
-        self.onSave = onSave
-        self.onCancel = onCancel
+        self.close = close
     }
 
-    /// 提前提醒的可选天数。太长的提前量在纪念日上没有意义。
-    private static let reminderChoices = [0, 1, 3, 7, 14, 30]
+    /// 旧备份允许任意 0...365 天，编辑时保留当前值。
+    private var reminderChoices: [Int] {
+        let standard = [0, 1, 3, 7, 14, 30]
+        return standard.contains(original.reminderDaysBefore) ? standard : (standard + [original.reminderDaysBefore]).sorted()
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    MilestoneDateCard(item: draft, now: store.now)
-                        .listRowInsets(EdgeInsets())
-                }
-                Section {
-                    TextField("名称", text: $draft.title)
-                        .accessibilityIdentifier("milestone.title")
-                    DatePicker(draft.countsRelationshipDays ? "在一起的日期" : "日期", selection: $draft.date, displayedComponents: .date)
+        let alerts = MilestoneReminderPlan.make([draft], now: store.now)
+        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        EventEditorForm(title: isNew ? "添加纪念事件" : "编辑纪念事件",
+                        validationError: title.isEmpty ? "请输入名称。" : nil,
+                        requestsNotification: !alerts.isEmpty,
+                        onSave: save, onCancel: close) {
+            Section {
+                MilestoneDateCard(item: draft, now: store.now)
+                    .listRowInsets(EdgeInsets())
+            }
+            Section {
+                TextField("名称", text: $draft.title)
+                    .accessibilityIdentifier("milestone.title")
+                DatePicker(draft.countsRelationshipDays ? "在一起的日期" : "日期",
+                           selection: $draft.date, displayedComponents: .date)
+                if !draft.repeatsAnnually {
                     Picker("方向", selection: $draft.direction) {
                         ForEach(Milestone.Direction.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    Picker("分类", selection: $draft.category) {
-                        ForEach(Milestone.Category.allCases, id: \.self) { category in
-                            Label(category.title, systemImage: category.symbol).tag(category)
-                        }
+                }
+                Picker("分类", selection: $draft.category) {
+                    ForEach(Milestone.Category.allCases, id: \.self) { category in
+                        Label(category.title, systemImage: category.symbol).tag(category)
                     }
-                } header: { Text("基本信息") }
-                footer: { Text(countingHint) }
-
-                Section {
-                    Toggle("置顶到今日页", isOn: $draft.pinned).tint(DesignSystem.switchTint)
-                    Toggle("每年重复", isOn: $draft.repeatsAnnually).tint(DesignSystem.switchTint)
-                    Picker("提前提醒", selection: $draft.reminderDaysBefore) {
-                        ForEach(Self.reminderChoices, id: \.self) { days in
-                            Text(days == 0 ? "不提醒" : "提前 \(days) 天").tag(days)
-                        }
+                }
+            } header: { Text("基本信息") } footer: { Text(countingHint) }
+            Section {
+                Toggle("置顶到今日页", isOn: $draft.pinned).tint(DesignSystem.switchTint)
+                Toggle("每年重复", isOn: $draft.repeatsAnnually).tint(DesignSystem.switchTint)
+                Picker("提前提醒", selection: $draft.reminderDaysBefore) {
+                    ForEach(reminderChoices, id: \.self) { days in
+                        Text(days == 0 ? "不提醒" : "提前 \(days) 天").tag(days)
                     }
-                } header: { Text("提醒") }
-                footer: { Text("提醒在当天上午 9 点发出。每年重复的事件会自动指向下一次日期。") }
-
+                }
+            } header: { Text("展示与提醒") } footer: {
+                if draft.reminderDaysBefore > 0 {
+                    Text(eventReminderSummary(alerts.map(\.date), now: store.now))
+                }
+            }
+            if !draft.repeatsAnnually {
                 Section {
                     Picker("过期后", selection: $draft.expiry) {
                         ForEach(Milestone.Expiry.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                } header: { Text("过期处理") }
-                footer: { Text("归档只影响展示，事件仍保留在列表里可以编辑或删除。") }
-
-                if let errorText {
-                    Section { Label(errorText, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                } footer: {
+                    Text("归档后仍可在纪念事件列表里编辑或删除。")
                 }
-            }
-            .navigationTitle(isNew ? "添加纪念事件" : "编辑纪念事件")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("取消") { onCancel() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("保存") { Task { await attemptSave() } }
-                        .fontWeight(.semibold).disabled(checkingPermission)
-                }
-            }
-            .alert("通知权限未开启", isPresented: $notificationUnavailable) {
-                Button("仍然保存") { onSave(draft) }
-                Button("返回修改", role: .cancel) {}
-            } message: {
-                Text("允许「课间册」发送通知后，纪念事件提醒才会生效。")
             }
         }
     }
 
-    /// 计日说明。写清楚「今天算 0 天」，避免用户以为差一天。
     private var countingHint: String {
+        if draft.repeatsAnnually { return "按月日计算，显示距下一次还有几天。" }
         switch draft.direction {
-        case .countdown:
-            return "按日历日计算，不扣小时。当天显示「就是今天」。"
-        case .countUp:
-            return "从这一天开始累计，当天为第 0 天，第二天显示第 1 天。"
+        case .countdown: return "按日历日倒数。日期过后可继续计数或归档。"
+        case .countUp: return "从这一天开始累计，第二天记为 1 天。"
         }
     }
 
-    private func attemptSave() async {
-        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            errorText = "请输入名称。"
-            return
+    private func save() -> String? {
+        guard isNew || store.milestones.contains(original) else {
+            return "这条纪念事件已更新，请重新打开。"
         }
-        errorText = nil
-        draft.title = title
-        if draft.reminderDaysBefore > 0 && !store.isPreview {
-            checkingPermission = true
-            defer { checkingPermission = false }
-            do {
-                guard try await CourseNotifications.shared.authorize() else {
-                    notificationUnavailable = true
-                    return
-                }
-            } catch {
-                errorText = "无法检查通知权限：\(error.localizedDescription)"
-                return
-            }
-        }
-        onSave(draft)
+        var updated = draft
+        updated.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.updateMilestone(updated) else { return store.errorMessage ?? "无法保存纪念事件。" }
+        close()
+        return nil
     }
 }

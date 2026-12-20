@@ -37,6 +37,26 @@ public enum SyncDecision: Equatable, Sendable {
 }
 
 public enum CloudSyncPlan {
+    enum Recovery: Equatable {
+        case requireConsent
+        case retryOnForeground
+        case waitForChange
+    }
+
+    /// 只有已经启用的连接才可自动重试。首次连接失败、账户变化和删除副本都需要用户重新确认。
+    static func recovery(after error: any Error, enabling: Bool = false) -> Recovery {
+        guard !enabling else { return .requireConsent }
+        guard let cloudError = error as? CloudSyncError else { return .waitForChange }
+        switch cloudError {
+        case .accountChanged, .cloudCopyRemoved:
+            return .requireConsent
+        case .unavailable, .writeRejected:
+            return .retryOnForeground
+        case .decodeFailed, .payloadTooLarge:
+            return .waitForChange
+        }
+    }
+
     /// 导出时间、App 版本和数组顺序不是业务改动。旧同步载荷同样在比较时规范化。
     public static func canonicalPayload(_ data: Data) -> Data {
         guard var archive = try? ScheduleArchive.decoded(from: data) else { return data }

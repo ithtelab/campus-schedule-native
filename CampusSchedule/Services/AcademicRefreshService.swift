@@ -10,6 +10,7 @@ final class AcademicRefreshService {
     static let shared = AcademicRefreshService()
     nonisolated static let taskID = "com.ithtelab.campustimetable.academic-refresh"
     private static let interval: TimeInterval = 6 * 60 * 60
+    private static let changeNoticeID = "academic.refresh.changes"
 
     struct Connection: Codable {
         let id: UUID
@@ -51,16 +52,29 @@ final class AcademicRefreshService {
     }
 
     func restore() {
-        guard connection == nil, !busy else { return }
-        do { connection = try AcademicRefreshKeychain.read() }
-        catch { message = error.localizedDescription }
+        guard !busy else { return }
+        do {
+            if connection == nil { connection = try AcademicRefreshKeychain.read() }
+            // 学期变动会阻止下一次联网，因而不能只靠抓取失败来清理过期会话。
+            guard var active = connection, !active.cookies.isEmpty else { return }
+            let now = Date()
+            guard active.expires <= now || !active.cookies.contains(where: { $0.isUsable(in: active.scope, now: now) })
+            else { return }
+            active.cookies.removeAll()
+            active.needsLogin = true
+            try save(active)
+            message = nil
+        } catch { message = error.localizedDescription }
     }
 
     /// Enroll only if a fresh GET with the captured cookies reproduces the exact table the user reviewed.
     func connect(school: String, term: TermSummary, scope: AcademicRefreshScope,
                  numbering: AcademicSystemProfile.WeekdayNumbering, cookies: [AcademicRefreshCookie],
                  baseline: Set<ParsedCourse>) async {
-        guard !busy else { return }
+        guard !busy else {
+            message = "已有教务检查正在进行。这次课表已导入，自动检查连接未更新。"
+            return
+        }
         let now = Date()
         let candidate = Connection(id: UUID(), school: school, term: term.name, termID: term.id,
                                     termStart: term.startDate, scope: scope, totalWeeks: term.totalWeeks,
@@ -74,8 +88,14 @@ final class AcademicRefreshService {
         do {
             guard try await Self.fetch(candidate) == baseline else { throw RefreshError.notReplayable }
             try Task.checkCancellation()
-            guard revision == currentRevision, !requiresReconnect(candidate) else { return }
+            guard revision == currentRevision else { return }
+            guard !requiresReconnect(candidate) else {
+                message = "学期设置已变化，自动检查连接未更新。请重新提取课表。"
+                return
+            }
             try save(candidate)
+            lastAppliedReview = nil
+            clearChangeNotice()
         } catch is CancellationError {
         } catch {
             guard revision == currentRevision, !Task.isCancelled else { return }
@@ -112,6 +132,10 @@ final class AcademicRefreshService {
             active.latest = latest
             active.checkedAt = Date()
             try save(active)
+            if active.diff.isEmpty { clearChangeNotice() }
+            if force {
+                message = active.diff.isEmpty ? "已检查，未发现新变化。" : "有待核对的课表变更。"
+            }
             if changed { await alertIfAllowed(revision: currentRevision) }
         } catch is CancellationError {
         } catch {
@@ -140,6 +164,7 @@ final class AcademicRefreshService {
         do {
             try save(active)
             if applied { lastAppliedReview = (id, latest, changes) }
+            if active.diff.isEmpty { clearChangeNotice() }
             message = nil
             return true
         }
@@ -164,6 +189,7 @@ final class AcademicRefreshService {
             revision = UUID()
             connection = nil
             lastAppliedReview = nil
+            clearChangeNotice()
             message = nil
             scheduleNext()
         } catch { message = error.localizedDescription }
@@ -172,6 +198,10 @@ final class AcademicRefreshService {
     private func save(_ active: Connection) throws {
         try AcademicRefreshKeychain.write(active)
         connection = active
+    }
+
+    private func clearChangeNotice() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.changeNoticeID])
     }
 
     func scheduleNext() {
@@ -203,7 +233,7 @@ final class AcademicRefreshService {
         content.title = "教务课表有变化"
         content.body = "轻点核对新旧安排。"
         content.userInfo = [CourseNotifications.destinationKey: "campusschedule://import"]
-        try? await center.add(UNNotificationRequest(identifier: "academic.refresh.changes", content: content, trigger: nil))
+        try? await center.add(UNNotificationRequest(identifier: Self.changeNoticeID, content: content, trigger: nil))
     }
 
     private static func fetch(_ active: Connection) async throws -> Set<ParsedCourse> {

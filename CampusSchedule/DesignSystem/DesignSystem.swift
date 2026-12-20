@@ -10,6 +10,16 @@ enum DesignSystem {
     static let background = Color(uiColor: .systemBackground)
     static let surface = Color(uiColor: .secondarySystemBackground)
     static let paper = Color(uiColor: .systemBackground)
+    /// 墨间以灰阶分开画布、纸面和焦点卡。焦点卡在两种模式中都使用白字。
+    static let inkCanvas = monochrome(light: 0.947, dark: 0)
+    static let inkCard = monochrome(light: 1, dark: 0.106)
+    static let inkFocus = monochrome(light: 0.118, dark: 0.133)
+
+    private static func monochrome(light: CGFloat, dark: CGFloat) -> Color {
+        Color(uiColor: UIColor { traits in
+            UIColor(white: traits.userInterfaceStyle == .dark ? dark : light, alpha: 1)
+        })
+    }
     static let inverse = Color(uiColor: .systemBackground)
     static let rule = Color.primary.opacity(0.16)
     static let muted = Color.secondary
@@ -20,56 +30,67 @@ enum DesignSystem {
     }
 }
 
-/// The same surface is shown in the selector and on the two illustrated campus cards.
+/// 透明纹理层，深底上的线条可单独换成白色。
+struct CampusTexture: View {
+    let theme: CampusTheme
+    var ink: Color = .primary
+    var isSwatch = false
+
+    var body: some View {
+        if theme != .paper {
+            Canvas { context, size in
+                guard size.width >= 24, size.height >= 24 else { return }
+                var lines = Path()
+                switch theme {
+                case .paper:
+                    return
+                case .notebook:
+                    let step: CGFloat = isSwatch ? 7 : 22
+                    for y in stride(from: step, to: size.height, by: step) {
+                        lines.move(to: CGPoint(x: 0, y: y))
+                        lines.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    let margin: CGFloat = isSwatch ? 9 : 16
+                    lines.move(to: CGPoint(x: margin, y: 0))
+                    lines.addLine(to: CGPoint(x: margin, y: size.height))
+                case .chalkboard:
+                    let inset: CGFloat = isSwatch ? 4 : 7
+                    let radius: CGFloat = isSwatch ? 5 : 15
+                    lines.addRoundedRect(in: CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset),
+                                         cornerSize: CGSize(width: radius, height: radius))
+                    let y = size.height - inset - 4
+                    lines.move(to: CGPoint(x: size.width * 0.54, y: y))
+                    lines.addLine(to: CGPoint(x: size.width * 0.76, y: y))
+                }
+                context.stroke(lines, with: .color(ink), lineWidth: 0.85)
+            }
+            .opacity(isSwatch ? 0.48 : theme == .notebook ? 0.075 : 0.22)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 struct CampusThemeSurface: View {
-    @Environment(\.colorScheme) private var scheme
     let theme: CampusTheme
     var density: DecorationDensity = .light
     var isSwatch = false
 
-    private var base: Color {
-        guard isSwatch else { return DesignSystem.paper }
-        if theme == .blueStickers { return CampusStickerMark.blue }
-        if theme == .chalkboard { return Color(white: scheme == .dark ? 0.13 : 0.28) }
-        return Color(white: scheme == .dark ? 0.32 : 0.92)
-    }
-
-    private var lineColor: Color {
-        if isSwatch && theme == .chalkboard { return .white.opacity(0.72) }
-        if isSwatch { return Color.primary.opacity(0.42) }
-        return Color.primary.opacity(theme == .chalkboard ? 0.28 : 0.16)
-    }
-
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            base
-            Canvas { context, size in
-                var lines = Path()
-                switch theme {
-                case .paper, .blueStickers:
-                    break
-                case .notebook:
-                    for y in stride(from: isSwatch ? 9.0 : 21.0, to: size.height, by: isSwatch ? 8 : 18) {
-                        lines.move(to: CGPoint(x: 0, y: y))
-                        lines.addLine(to: CGPoint(x: size.width, y: y))
-                    }
-                    lines.move(to: CGPoint(x: 10, y: 0))
-                    lines.addLine(to: CGPoint(x: 10, y: size.height))
-                case .chalkboard:
-                    lines.addRoundedRect(in: CGRect(origin: .zero, size: size).insetBy(dx: 5, dy: 5),
-                                         cornerSize: CGSize(width: 8, height: 8))
-                    lines.move(to: CGPoint(x: 12, y: size.height - 9))
-                    lines.addLine(to: CGPoint(x: size.width - 12, y: size.height - 9))
-                }
-                context.stroke(lines, with: .color(lineColor), lineWidth: 1)
+        let darkSample = isSwatch && theme == .chalkboard
+        ZStack {
+            if isSwatch {
+                if darkSample { Color(white: 0.18) } else { Color(white: 0.96) }
+            } else {
+                DesignSystem.inkCard
+                if theme == .chalkboard { Color.primary.opacity(0.055) }
             }
-            .background(theme == .chalkboard && !isSwatch ? Color.primary.opacity(0.075) : .clear)
-            .opacity(isSwatch || density.showsCharacter ? 1 : 0)
-
-            if isSwatch && theme == .blueStickers {
-                CampusBlueStickers(compact: true, interactive: false)
-                    .scaleEffect(0.65)
-                    .frame(width: 48, height: 36)
+            CampusTexture(theme: theme, ink: isSwatch ? (darkSample ? .white : .black) : .primary,
+                          isSwatch: isSwatch)
+                .opacity(isSwatch || density.showsCharacter ? 1 : 0.65)
+            if isSwatch && theme == .paper {
+                InkBadge(symbol: .classroom, size: 22)
+                    .environment(\.colorScheme, .light)
             }
         }
         .allowsHitTesting(false)

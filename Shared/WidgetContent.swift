@@ -9,183 +9,449 @@ struct ScheduleEntry: TimelineEntry {
     var interaction: CampusWidgetInteraction? = nil
     var termID: String? = nil
     var appearance = AppearancePreferences()
+
+    var inkHighlightsChange: Bool {
+        guard let next = ScheduleRules.next(in: courses, now: date) else { return false }
+        return next.start > date && CourseLivePlan.changedFrom(next) != nil
+    }
 }
-struct ScheduleWidgetContent: View {
+
+// MARK: - 桌面与锁屏共用的排版
+
+extension WidgetFamily {
+    var isInkAccessory: Bool {
+        switch self {
+        case .accessoryInline, .accessoryCircular, .accessoryRectangular: true
+        default: false
+        }
+    }
+}
+
+/// 无边框桌面用白纸，临时换教室与即将开考用反白。锁屏、待机及着色模式保留系统底色。
+struct InkWidgetBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    let family: WidgetFamily
+    var featured = false
+
+    var body: some View {
+        if family.isInkAccessory {
+            Color.clear
+        } else if featured {
+            LinearGradient(colors: [Color(white: 0.075), Color(white: 0.17)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        } else {
+            scheme == .dark ? Color(white: 0.12) : Color.white
+        }
+    }
+}
+
+private struct InkWidgetContrast: ViewModifier {
+    @Environment(\.widgetRenderingMode) private var mode
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
+    @Environment(\.colorScheme) private var scheme
+    let featured: Bool
+    let family: WidgetFamily
+
+    private var inverted: Bool {
+        guard featured, !family.isInkAccessory, mode == .fullColor else { return false }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["CAMPUS_WIDGET_PREVIEW"] != nil { return true }
+        #endif
+        return showsBackground
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.colorScheme, inverted ? .dark : scheme)
+            .foregroundStyle(inverted ? Color.white : Color.primary)
+            .privacySensitive()
+    }
+}
+
+extension View {
+    func inkWidgetContrast(family: WidgetFamily, featured: Bool = false) -> some View {
+        modifier(InkWidgetContrast(featured: featured, family: family))
+    }
+}
+
+/// 每个场景先给出最重要的一句话，选填的座位号、教师、说明单独处理截断顺序。
+struct InkWidgetStory {
+    var status: String
+    var headline: String
+    var detail: String
+    var scene: InkSceneKind
+    var smallScene: InkSceneKind? = nil
+    var symbol: String? = nil
+    var seat: String? = nil
+    var time: String? = nil
+    var extra: String? = nil
+    var counter = false
+    var counterCaption: String? = nil
+    var spoken: String? = nil
+
+    var voice: String {
+        spoken ?? [status, headline, detail, seat ?? "", time ?? "", extra ?? ""].filter { !$0.isEmpty }.joined(separator: "，")
+    }
+}
+
+/// 横向空间紧张时保留座位号和教室末尾的房间号。
+private struct InkWidgetDetails: View {
+    let story: InkWidgetStory
+    var splitSeat = false
+
+    var body: some View {
+        let layout = splitSeat ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 5))
+        layout {
+            if !story.detail.isEmpty {
+                Text(story.detail).lineLimit(1).truncationMode(.middle)
+            }
+            if let time = story.time {
+                Text(time).lineLimit(1).monospacedDigit().layoutPriority(1)
+            }
+            if let seat = story.seat, !seat.isEmpty {
+                Text(seat).lineLimit(1).layoutPriority(1)
+            }
+        }
+        .minimumScaleFactor(0.76)
+    }
+}
+
+struct InkWidgetDial: View {
+    let label: String
+    let value: String
+    let voice: String
+    var badge: InkSymbol? = nil
+
+    var body: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+            ViewThatFits(in: .vertical) {
+                if let badge {
+                    VStack(spacing: 2) {
+                        InkBadge(symbol: badge, size: 12)
+                        words
+                    }
+                }
+                words
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(voice)
+    }
+
+    private var words: some View {
+        VStack(spacing: 1) {
+            Text(label).font(.system(size: 10, weight: .medium, design: .rounded))
+            Text(value).font(.system(size: 14, weight: .bold, design: .rounded)).monospacedDigit()
+        }
+        .lineLimit(1).minimumScaleFactor(0.62).padding(.horizontal, 4)
+    }
+}
+
+struct InkWidgetLockRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let story: InkWidgetStory
+    let appearance: AppearancePreferences
+
+    private var showsArt: Bool {
+        appearance.density.showsCharacter && typeSize <= .xLarge
+            && story.headline.count <= 7 && story.detail.count <= 10
+            && story.seat == nil && story.status.count <= 13
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(story.status)
+                    .font(.caption2.weight(.medium)).monospacedDigit().lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    if let caption = story.counterCaption {
+                        Text(caption).font(.caption2).lineLimit(1)
+                    }
+                    Text(story.headline)
+                        .font(.subheadline.weight(.bold)).lineLimit(1).layoutPriority(1)
+                }
+                .layoutPriority(1)
+                if !story.detail.isEmpty || story.seat != nil {
+                    InkWidgetDetails(story: story).font(.caption2)
+                }
+            }
+            .minimumScaleFactor(0.74)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showsArt {
+                InkScene(kind: story.scene, persona: appearance.persona, density: .light, compact: true)
+                    .frame(width: 40, height: 40)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(story.voice)
+    }
+}
+
+struct InkWidgetInteraction {
+    let responding: Bool
+    let actionName: String
+}
+
+/// 小号排成「短句 + 下沿」，中号留出右侧独立画面。正文及座位/时间先于插图分配高度。
+struct InkWidgetDesktop: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.widgetRenderingMode) private var renderingMode
-    var family: WidgetFamily
-    var entry: ScheduleEntry
+    var small: Bool
+    let story: InkWidgetStory
+    let appearance: AppearancePreferences
+    var interaction: InkWidgetInteraction? = nil
+
+    private var canDraw: Bool {
+        appearance.density.showsCharacter && !typeSize.isAccessibilitySize
+    }
+
+    var body: some View {
+        if small {
+            VStack(alignment: .leading, spacing: 0) {
+                copy
+                if canDraw && typeSize <= .xLarge && story.seat == nil {
+                    Spacer(minLength: 1)
+                    artwork.frame(maxWidth: .infinity)
+                        .frame(minHeight: 0, idealHeight: 48, maxHeight: 56, alignment: .bottom)
+                        .layoutPriority(-1)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .center, spacing: 8) {
+                copy.frame(maxWidth: .infinity, alignment: .leading)
+                if canDraw {
+                    artwork.frame(width: typeSize > .xLarge ? 80 : 112)
+                        .frame(maxHeight: 114)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+    }
+
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: small ? 4 : 6) {
+            HStack(spacing: 5) {
+                if let symbol = story.symbol {
+                    Image(systemName: symbol).accessibilityHidden(true)
+                }
+                Text(story.status).lineLimit(1)
+            }
+            .font(small ? .caption.weight(.medium) : .subheadline.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .minimumScaleFactor(0.74)
+            .layoutPriority(2)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if let caption = story.counterCaption {
+                    Text(caption).font(.caption.weight(.medium)).lineLimit(1)
+                        .minimumScaleFactor(0.74)
+                }
+                Text(story.headline)
+                    .font(headlineFont)
+                    .lineLimit(story.counter || typeSize.isAccessibilitySize ? 1 : 2)
+                    .truncationMode(story.time == nil ? .tail : .middle)
+                    .minimumScaleFactor(story.counter ? 0.62 : 0.78)
+                    .foregroundStyle(.primary)
+                    .layoutPriority(1)
+            }
+            .layoutPriority(1)
+            if !story.detail.isEmpty || story.seat != nil {
+                InkWidgetDetails(story: story, splitSeat: small && story.seat != nil)
+                    .font(small ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                    .foregroundStyle(story.counter ? .secondary : .primary)
+                    .layoutPriority(2)
+            }
+            if !small, let extra = story.extra, !extra.isEmpty, typeSize <= .xLarge {
+                Text(extra).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(story.voice)
+    }
+
+    private var headlineFont: Font {
+        if story.counter {
+            return .system(small ? .title : .largeTitle, design: .rounded, weight: .bold).monospacedDigit()
+        }
+        return small ? .headline.bold() : .title3.bold()
+    }
+
+    @ViewBuilder private var artwork: some View {
+        if let interaction, appearance.allowsCharacterInteraction {
+            Button(intent: RespondToCampusCharacterIntent()) {
+                ZStack {
+                    Color.clear
+                    scene(responding: interaction.responding)
+                        .id(interaction.responding)
+                        .transition(reduceMotion ? .identity : .opacity)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).invalidatableContent()
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: interaction.responding)
+            .accessibilityLabel("\(appearance.persona.title)，\(interaction.actionName)")
+            .accessibilityHint("轻点回应，不会修改课程")
+        } else {
+            scene(responding: false).accessibilityHidden(true)
+        }
+    }
+
+    private func scene(responding: Bool) -> some View {
+        let kind = small && !responding ? (story.smallScene ?? story.scene) : story.scene
+        return InkScene(kind: kind, persona: appearance.persona, density: appearance.density,
+                        response: responding, compact: !small)
+    }
+}
+
+// MARK: - 当前课程与下一节
+
+struct ScheduleWidgetContent: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let family: WidgetFamily
+    let entry: ScheduleEntry
     private var next: CourseOccurrence? { ScheduleRules.next(in: entry.courses, now: entry.date) }
-    private var usesBlueInk: Bool { entry.appearance.theme == .blueStickers && renderingMode == .fullColor }
-    private var characterContext: CampusScheduleContext {
-        CampusScheduleContext.make(items: entry.courses, now: entry.date, leadMinutes: entry.leadMinutes)
-    }
-    private var characterFrame: Int {
-        guard entry.appearance.allowsCharacterInteraction else { return 0 }
-        return CampusWidgetCharacterPlan.frame(context: characterContext, now: entry.date, interaction: entry.interaction)
-    }
-    private func dayLabel(_ date: Date) -> String {
-        let c = ScheduleRules.calendar
-        let days = c.dateComponents([.day], from: c.startOfDay(for: entry.date), to: c.startOfDay(for: date)).day ?? 0
-        return days == 0 ? "今天" : days == 1 ? "明天" : "\(c.component(.month, from: date))月\(c.component(.day, from: date))日"
-    }
-    private func stateLabel(_ course: CourseOccurrence) -> String {
-        course.start <= entry.date ? "正在上课" : "\(dayLabel(course.start)) · 下一节"
-    }
+
     var body: some View {
         Group {
             if let next {
-                switch family {
-                case .accessoryInline:
-                    let time = next.start <= entry.date ? "\(ScheduleRules.time(next.end)) 下课"
-                        : "\(dayLabel(next.start)) \(ScheduleRules.time(next.start))"
-                    let text = "\(time) \(next.title)"
-                    if entry.appearance.showsBlueStickers {
-                        Label(text, systemImage: "paperplane.fill")
-                    } else {
-                        Text(text)
-                    }
-                case .accessoryRectangular:
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(next.title).font(.headline).lineLimit(1)
-                            Text(next.room).font(.caption).lineLimit(1)
-                            Text(next.start <= entry.date ? "\(ScheduleRules.time(next.end)) 下课"
-                                 : "\(dayLabel(next.start)) \(ScheduleRules.time(next.start)) 上课")
-                                .font(.caption2.monospacedDigit()).lineLimit(1)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        accessoryArt
-                    }
-                case .systemMedium:
-                    HStack(spacing: 12) {
-                        primaryCourse(next, medium: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        interactiveFigure(width: 84, height: 128)
-                    }
-                default:
-                    primaryCourse(next, medium: false)
-                }
+                content(next)
             } else {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(entry.courses.isEmpty ? "课表还空着" : "暂时没有课").font(.headline)
-                        Text(entry.courses.isEmpty ? "添加第一门课程" : "把时间留给自己").font(.caption).foregroundStyle(.secondary)
-                        if entry.appearance.showsBlueStickers {
-                            CampusStickerMark(size: 16, fullColor: usesBlueInk).frame(width: 22, height: 24)
-                        } else if entry.appearance.density.showsCharacter {
-                            CampusBookMark().stroke(.primary, lineWidth: 1.8).frame(width: 22, height: 24)
-                        }
+                empty
+            }
+        }
+        .inkWidgetContrast(family: family, featured: entry.inkHighlightsChange)
+    }
+
+    private func day(_ date: Date) -> String {
+        SmartAgenda.dayLabel(date, now: entry.date, calendar: ScheduleRules.calendar)
+    }
+
+    private func change(_ course: CourseOccurrence) -> String? {
+        CourseLivePlan.changedFrom(course)
+    }
+
+    private func clock(_ course: CourseOccurrence) -> String {
+        if course.start <= entry.date { return "\(ScheduleRules.time(course.end)) 下课" }
+        return "\(day(course.start)) \(ScheduleRules.time(course.start))"
+    }
+
+    private var interaction: InkWidgetInteraction? {
+        guard entry.appearance.allowsCharacterInteraction, !entry.courses.isEmpty else { return nil }
+        let context = CampusScheduleContext.make(items: entry.courses, now: entry.date, leadMinutes: entry.leadMinutes)
+        let key = CampusWidgetCharacterPlan.key(context: context, now: entry.date)
+        let responding = entry.interaction?.contextKey == key && entry.interaction?.responding == true
+        return InkWidgetInteraction(responding: responding, actionName: responding ? "恢复当前姿势" : "轻点打招呼")
+    }
+
+    private func story(for course: CourseOccurrence) -> InkWidgetStory {
+        let active = course.start <= entry.date
+        let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
+        let teacher = course.teacher.isEmpty ? nil : course.teacher
+        let sameDay = ScheduleRules.calendar.isDate(course.start, inSameDayAs: entry.date)
+        if let old = change(course), !active {
+            return InkWidgetStory(status: "临时换教室", headline: "改到 \(room)",
+                                  detail: course.title, scene: .stairs,
+                                  symbol: "arrow.turn.up.right", time: clock(course),
+                                  extra: "原教室 \(NowStatus.shorten(old))",
+                                  spoken: "\(course.title)，\(clock(course))，本次从\(old)改到\(course.room)")
+        }
+        let state = course.wasRescheduled ? "本次调整 · " : ""
+        let status = active ? "正在上课 · \(clock(course))" : state + clock(course)
+        let kind: InkSceneKind = active ? .desk : (sameDay ? .corridor : .reading)
+        let place = change(course) == nil ? room : "本次改到 \(room)"
+        return InkWidgetStory(status: status, headline: course.title, detail: place, scene: kind,
+                              smallScene: sameDay ? nil : .sunrise, extra: teacher)
+    }
+
+    @ViewBuilder private func content(_ course: CourseOccurrence) -> some View {
+        let story = story(for: course)
+        switch family {
+        case .accessoryInline:
+            let label = change(course) == nil ? course.title : "改到 \(NowStatus.shorten(course.room))"
+            Text("\(clock(course)) · \(label)").accessibilityLabel(story.voice)
+        case .accessoryCircular:
+            let active = course.start <= entry.date
+            let label = active ? "下课" : day(course.start)
+            let badge: InkSymbol = change(course) == nil ? .course(course.title) : .moved
+            InkWidgetDial(label: label, value: ScheduleRules.time(active ? course.end : course.start),
+                          voice: story.voice, badge: entry.appearance.density.showsCharacter ? badge : nil)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: story, appearance: entry.appearance)
+        case .systemMedium, .systemLarge:
+            itinerary(course, story: story)
+        default:
+            InkWidgetDesktop(small: true, story: story, appearance: entry.appearance, interaction: interaction)
+        }
+    }
+
+    private func itinerary(_ course: CourseOccurrence, story: InkWidgetStory) -> some View {
+        let large = family == .systemLarge
+        let limit = large ? (typeSize > .xLarge ? 2 : 3) : (typeSize > .xLarge ? 0 : 1)
+        let following = entry.courses.filter { $0.id != course.id && $0.end > entry.date }
+            .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+            .prefix(limit)
+        return VStack(alignment: .leading, spacing: large ? 9 : 4) {
+            InkWidgetDesktop(small: false, story: story, appearance: entry.appearance, interaction: interaction)
+            ForEach(following) { item in
+                if let url = CourseDeepLink.url(courseID: item.courseID, termID: item.termID ?? entry.termID,
+                                               occurrenceID: item.id) {
+                    if large { Divider() }
+                    Link(destination: url) {
+                        followingRow(item, overlap: item.start < course.end, large: large)
                     }
-                    if family == .systemSmall || family == .systemMedium {
-                        interactiveFigure(width: family == .systemMedium ? 84 : 50,
-                                          height: family == .systemMedium ? 128 : 88)
-                    } else {
-                        accessoryArt
-                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .privacySensitive()
     }
-    private func primaryCourse(_ course: CourseOccurrence, medium: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(stateLabel(course)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-            HStack(alignment: .top, spacing: 4) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(course.title).font(medium ? .title3.weight(.bold) : .headline.weight(.bold)).lineLimit(2)
-                    Text(course.room).font(medium ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !medium { interactiveFigure(width: 46, height: 78) }
+
+    private func followingRow(_ item: CourseOccurrence, overlap: Bool, large: Bool) -> some View {
+        let room = NowStatus.shorten(item.room)
+        let time = "\(day(item.start)) \(ScheduleRules.time(item.start))"
+        let prefix = overlap ? "冲突" : change(item) != nil ? "改到" : ""
+        return HStack(spacing: 5) {
+            if large && entry.appearance.density.showsCharacter {
+                InkBadge(symbol: .course(item.title), size: 27, inverted: entry.inkHighlightsChange)
             }
+            Text(time).monospacedDigit().layoutPriority(1)
+            Text(item.title).fontWeight(.medium)
             Spacer(minLength: 0)
-            Text("\(ScheduleRules.time(course.start <= entry.date ? course.end : course.start)) \(course.start <= entry.date ? "下课" : "上课")")
-                .font(.subheadline.weight(.semibold).monospacedDigit()).lineLimit(1)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .foregroundStyle(usesBlueInk ? CampusStickerMark.ink : Color(uiColor: .systemBackground))
-                .background(usesBlueInk ? CampusStickerMark.blue : Color.primary, in: RoundedRectangle(cornerRadius: 6))
-            if medium, let following = entry.courses.filter({ $0.start >= course.end && $0.id != course.id }).min(by: { $0.start < $1.start }) {
-                Text("接着 · \(dayLabel(following.start)) \(ScheduleRules.time(following.start)) \(following.title)")
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            if !room.isEmpty || !prefix.isEmpty {
+                Text([prefix, room].filter { !$0.isEmpty }.joined(separator: " "))
+                    .truncationMode(.middle)
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    @ViewBuilder private var accessoryArt: some View {
-        if entry.appearance.density.showsCharacter {
-            Group {
-                if entry.appearance.showsBlueStickers {
-                    VStack(spacing: 5) {
-                        if entry.appearance.density.showsExtras {
-                            CampusProp(kind: .milk).frame(width: 10, height: 12)
-                        }
-                        CampusStickerMark(size: 16, fullColor: false)
-                    }
-                } else {
-                    CampusWidgetFigure(frame: characterFrame, persona: entry.appearance.persona)
-                        .overlay(alignment: .topTrailing) {
-                            if entry.appearance.density.showsExtras {
-                                CampusProp(kind: .libraryTicket).frame(width: 11, height: 12)
-                            }
-                        }
-                }
-            }
-            .frame(width: 30, height: 58)
+            Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
         }
+        .font(large ? .subheadline : .caption)
+        .foregroundStyle(large ? .primary : .secondary)
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, minHeight: large ? 40 : 21, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private func interactiveFigure(width: CGFloat, height: CGFloat) -> some View {
-        if entry.appearance.allowsCharacterInteraction {
-            Button(intent: RespondToCampusCharacterIntent()) {
-                figure(width: width, height: height)
-            }
-            .buttonStyle(.plain)
-            .invalidatableContent()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: characterFrame)
-            .accessibilityLabel("校园人物，\(characterContext.interactionTitle)")
-            .accessibilityHint("轻点回应，不会修改课程")
-        } else if entry.appearance.density.showsCharacter {
-            figure(width: width, height: height)
+    @ViewBuilder private var empty: some View {
+        let initial = entry.courses.isEmpty
+        let title = initial ? "课表还空着" : "暂时没有课"
+        let message = InkWidgetStory(status: "课间册", headline: title,
+                                     detail: initial ? "打开添加课程" : "把时间留给自己",
+                                     scene: initial ? .empty : .bench)
+        switch family {
+        case .accessoryInline:
+            Text(title)
+        case .accessoryCircular:
+            Image(systemName: initial ? "calendar.badge.plus" : "moon.stars")
+                .font(.headline).accessibilityLabel(title)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: message, appearance: entry.appearance)
+        default:
+            InkWidgetDesktop(small: family == .systemSmall, story: message,
+                             appearance: entry.appearance, interaction: interaction)
         }
-    }
-
-    private func figure(width: CGFloat, height: CGFloat) -> some View {
-        CampusWidgetFigure(frame: characterFrame, persona: entry.appearance.persona,
-                           usesStickers: entry.appearance.showsBlueStickers)
-                .id(characterFrame)
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
-                .frame(width: width, height: height, alignment: .bottom)
-                .background {
-                    if entry.appearance.showsBlueStickers && usesBlueInk {
-                        RoundedRectangle(cornerRadius: 11)
-                            .fill(CampusStickerMark.accent.opacity(0.11))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 11).strokeBorder(
-                                    CampusStickerMark.accent.opacity(0.42),
-                                    style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            }
-                            .rotationEffect(.degrees(-5))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 12)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if entry.appearance.showsBlueStickers {
-                        CampusStickerMark(size: 16, fullColor: usesBlueInk)
-                            .padding(4)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if entry.appearance.density.showsExtras {
-                        if entry.appearance.showsBlueStickers {
-                            CampusProp(kind: width > 50 ? .cassette : .milk, colorful: usesBlueInk)
-                                .frame(width: 19, height: 20)
-                                .rotationEffect(.degrees(-12))
-                        } else {
-                            CampusDeskDoodles(density: .rich, compact: true)
-                        }
-                    }
-                }
-                .contentShape(Rectangle())
     }
 }

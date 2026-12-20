@@ -48,6 +48,16 @@ struct NowStatusTests {
         #expect(NowStatus.title(phase) == "正在上")
     }
 
+    @Test func simultaneousCoursesMatchTheWidgetBeforeAndDuringClass() {
+        let b = occurrence("B", from: 8, to: 10)
+        let a = occurrence("A", from: 8, to: 10)
+        let invalid = occurrence("0", from: 7, to: 7)
+        for now in [at(6, 59), at(8, 0)] {
+            let state = NowStatus.phase(for: [invalid, b, a], now: now)
+            #expect(NowStatus.title(state) == a.title)
+        }
+    }
+
     // MARK: 下一节
 
     @Test func reportsNextClassWithMinutes() {
@@ -70,6 +80,9 @@ struct NowStatusTests {
     @Test func emptyRoomOmitsSeparator() {
         let phase = NowStatus.phase(for: [occurrence("课", room: "", from: 14, to: 16)], now: at(13, 40))
         #expect(NowStatus.detail(phase)?.hasPrefix("20 分钟后") == true)
+        #expect(NowStatus.shorten("  \n") == "")
+        #expect(NowStatus.shorten(" 教学楼 A · 302 ") == "A 302")
+        #expect(NowStatus.shorten("第二教学楼 301") == "第二教学楼 301")
     }
 
     // MARK: 结束与空

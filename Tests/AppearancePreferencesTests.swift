@@ -3,13 +3,40 @@ import Testing
 @testable import ScheduleCore
 
 struct AppearancePreferencesTests {
-    @Test func remembersMonochromeTextureAfterSwitchingThemesAndRelaunching() throws {
-        var preferences = AppearancePreferences(theme: .chalkboard, effects: .staticOnly)
-        preferences.selectTheme(.blueStickers, isFamily: true)
-        let data = try JSONEncoder().encode(preferences)
-        var restored = try JSONDecoder().decode(AppearancePreferences.self, from: data)
-        restored.selectTheme(.paper, isFamily: true)
-        #expect(restored.theme == .chalkboard)
+    @Test(arguments: CampusTheme.allCases)
+    func legacyStickerThemeRecoversTextureAndKeepsPreferences(_ texture: CampusTheme) throws {
+        let data = Data("""
+        {"persona":"boy","theme":"blueStickers","monochromeTexture":"\(texture.rawValue)","density":"rich","effects":"staticOnly"}
+        """.utf8)
+        let restored = try JSONDecoder().decode(AppearancePreferences.self, from: data)
+        #expect(restored == AppearancePreferences(persona: .boy, theme: texture, density: .rich, effects: .staticOnly))
+        let encoded = try JSONEncoder().encode(restored)
+        let fields = try JSONDecoder().decode([String: String].self, from: encoded)
+        #expect(fields["theme"] == texture.rawValue)
+        #expect(fields["monochromeTexture"] == nil)
+        let reloaded = try JSONDecoder().decode(AppearancePreferences.self, from: encoded)
+        #expect(reloaded == restored)
+    }
+
+    @Test(arguments: [
+        #"{"theme":"blueStickers","density":"off"}"#,
+        #"{"theme":"blueStickers","density":"off","monochromeTexture":"blueStickers"}"#,
+        #"{"theme":"blueStickers","density":"off","monochromeTexture":7}"#
+    ])
+    func incompleteLegacyPreferencesKeepIndependentChoices(_ input: String) throws {
+        let decoded = try JSONDecoder().decode(AppearancePreferences.self, from: Data(input.utf8))
+        #expect(decoded == AppearancePreferences(theme: .paper, density: .off))
+    }
+
+    @Test func explicitTextureWinsOverLegacyChoice() throws {
+        let json = #"{"persona":"cat","theme":"notebook","monochromeTexture":"chalkboard"}"#
+        let decoded = try JSONDecoder().decode(AppearancePreferences.self, from: Data(json.utf8))
+        #expect(decoded == AppearancePreferences(persona: .cat, theme: .notebook))
+        #expect(CampusTheme.allCases == [.paper, .notebook, .chalkboard])
+    }
+
+    @Test func interactionRespectsEffectsAndDensity() {
+        var restored = AppearancePreferences(effects: .staticOnly)
         #expect(!restored.allowsCharacterInteraction)
         restored.effects = .followSchedule
         #expect(restored.allowsCharacterInteraction)
@@ -49,10 +76,8 @@ struct AppearancePreferencesTests {
     }
 
     @Test func unavailablePersonaIsNormalized() throws {
-        // 即使有人手工把制作中的形象写进文件，也要退回可用形象，
-        // 否则界面会去取不存在的图集。
         let json = """
-        {"persona":"cat","theme":"paper","density":"light","effects":"followSchedule"}
+        {"persona":"teacher","theme":"paper","density":"light","effects":"followSchedule"}
         """
         let decoded = try JSONDecoder().decode(AppearancePreferences.self, from: Data(json.utf8))
         #expect(decoded.persona == .fallback)
@@ -62,7 +87,19 @@ struct AppearancePreferencesTests {
         #expect(CampusPersona.girl.isAvailable)
         #expect(CampusPersona.boy.isAvailable)
         #expect(!CampusPersona.teacher.isAvailable)
-        #expect(!CampusPersona.cat.isAvailable)
+        #expect(CampusPersona.cat.isAvailable)
+    }
+
+    @Test func simulatorPreviewsResolveAllFourSettings() {
+        let preview = AppearancePreferences.preview(environment: [
+            "CAMPUS_PREVIEW_PERSONA": "cat",
+            "CAMPUS_PREVIEW_THEME": "chalkboard",
+            "CAMPUS_PREVIEW_DENSITY": "rich",
+            "CAMPUS_PREVIEW_EFFECTS": "staticOnly"
+        ])
+        #expect(preview == AppearancePreferences(persona: .cat, theme: .chalkboard, density: .rich, effects: .staticOnly))
+        let unavailable = AppearancePreferences.preview(environment: ["CAMPUS_PREVIEW_PERSONA": "teacher"])
+        #expect(unavailable == AppearancePreferences())
     }
 
     @Test func densityOffHidesCharacterButKeepsContent() {

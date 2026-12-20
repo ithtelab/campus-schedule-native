@@ -28,8 +28,8 @@ public enum NowStatus {
     static func phase(for occurrences: [CourseOccurrence], now: Date) -> Phase {
         let calendar = ScheduleRules.calendar
         let today = occurrences
-            .filter { calendar.isDate($0.start, inSameDayAs: now) }
-            .sorted { $0.start < $1.start }
+            .filter { $0.end > $0.start && calendar.isDate($0.start, inSameDayAs: now) }
+            .sorted(by: ScheduleRules.chronological)
         guard !today.isEmpty else { return .none }
 
         // 正在上课：开始已到、结束未到。若有多节重叠，取最早开始的那节。
@@ -113,17 +113,19 @@ public enum NowStatus {
 
     /// 教室名缩写。课表卡片与状态条共用同一份规则，避免两处写法不一致。
     public static func shorten(_ room: String) -> String {
-        room.replacingOccurrences(of: "教学楼 ", with: "")
+        var text = room.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 只省略通用前缀，避免将「第二教学楼 301」错误拼成「第二301」。
+        let prefix = "教学楼 "
+        if text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
+        return text
             .replacingOccurrences(of: "实验楼 · ", with: "实验 ")
             .replacingOccurrences(of: "艺术楼 · ", with: "艺术 ")
             .replacingOccurrences(of: " · ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 当天课程的起始时间文案，状态条外也可能用到。
     public static func clock(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.timeZone = ScheduleRules.calendar.timeZone
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        ScheduleRules.time(date)
     }
 }

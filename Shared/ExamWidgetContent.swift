@@ -2,83 +2,64 @@ import SwiftUI
 import WidgetKit
 
 struct ExamWidgetContent: View {
-    @Environment(\.widgetRenderingMode) private var renderingMode
     let family: WidgetFamily
     let session: ExamSession?
     let date: Date
     let appearance: AppearancePreferences
 
-    private var blue: Bool { appearance.theme == .blueStickers && renderingMode == .fullColor }
+    var featured: Bool {
+        guard let session else { return false }
+        let remaining = session.start.timeIntervalSince(date)
+        return remaining > 0 && remaining <= SmartAgenda.examLead
+    }
 
     var body: some View {
         Group {
-            if family == .accessoryInline {
-                Label(session.map { "\($0.dateLabel(relativeTo: date)) \(ScheduleRules.time($0.start)) \($0.title)" } ?? "暂无考试安排",
-                      systemImage: "graduationcap")
-                    .privacySensitive()
-            } else if family == .accessoryRectangular {
-                lockCard
-            } else {
-                homeCard
-            }
+            if let session { content(session) }
+            else { empty }
         }
+        .inkWidgetContrast(family: family, featured: featured)
         .containerBackground(for: .widget) {
-            ZStack {
-                Color(uiColor: .secondarySystemBackground)
-                if blue { CampusStickerMark.accent.opacity(0.07) }
-            }
+            InkWidgetBackground(family: family, featured: featured)
         }
         .widgetURL(ExamDeepLink.url(examID: session?.id, termID: session?.termID))
     }
 
-    private var lockCard: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let session {
-                Text(session.title).font(.headline).lineLimit(1)
-                Text(when(session)).font(.caption.monospacedDigit()).lineLimit(1)
-                HStack(spacing: 4) {
-                    if !session.room.isEmpty { Text(session.room) }
-                    if !session.seat.isEmpty { Text("座位 \(session.seat)").layoutPriority(1) }
-                }
-                .font(.caption2).lineLimit(1).minimumScaleFactor(0.85)
-            } else {
-                Label("最近考试", systemImage: "graduationcap").font(.headline)
-                Text("暂无考试安排").font(.caption)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .privacySensitive()
-    }
-
-    private var homeCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("最近考试", systemImage: "graduationcap").font(.caption2.weight(.semibold))
-                    .foregroundStyle(blue ? CampusStickerMark.accent : Color.secondary)
-                if let session {
-                    Text(session.title).font(.headline).lineLimit(2)
-                    Text(when(session)).font(.caption.monospacedDigit().weight(.medium)).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if !session.room.isEmpty { Text(session.room).font(.caption.weight(.semibold)).lineLimit(1) }
-                    if !session.seat.isEmpty { Text("座位 \(session.seat)").font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-                } else {
-                    Spacer(minLength: 0)
-                    Text("暂无考试安排").font(.headline)
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .privacySensitive()
-
-            if family == .systemMedium && appearance.density.showsCharacter {
-                CampusWidgetFigure(persona: appearance.persona, usesStickers: blue)
-                    .frame(width: 52, height: 88)
-            }
+    @ViewBuilder private func content(_ exam: ExamSession) -> some View {
+        let active = exam.start <= date
+        let day = exam.dateLabel(relativeTo: date)
+        let time = ScheduleRules.time(active ? exam.end : exam.start)
+        let when = active ? "考试中 · \(time) 结束" : "\(day) \(time) 开考"
+        let voice = [when, exam.title, exam.location].filter { !$0.isEmpty }.joined(separator: "，")
+        let story = InkWidgetStory(
+            status: when, headline: exam.title, detail: NowStatus.shorten(exam.room),
+            scene: active ? .desk : .exam, symbol: "graduationcap",
+            seat: exam.seat.isEmpty ? nil : "座位 \(exam.seat)", spoken: voice
+        )
+        switch family {
+        case .accessoryInline:
+            Text("\(when) · \(exam.title)").accessibilityLabel(voice)
+        case .accessoryCircular:
+            InkWidgetDial(label: active ? "结束" : day == "今天" ? "开考" : day,
+                          value: time, voice: voice, badge: appearance.density.showsCharacter ? .exam : nil)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: story, appearance: appearance)
+        default:
+            InkWidgetDesktop(small: family == .systemSmall, story: story, appearance: appearance)
         }
     }
 
-    private func when(_ exam: ExamSession) -> String {
-        if exam.start <= date { return "考试中 · \(ScheduleRules.time(exam.end)) 结束" }
-        return "\(exam.dateLabel(relativeTo: date)) · \(ScheduleRules.time(exam.start))"
+    @ViewBuilder private var empty: some View {
+        let message = InkWidgetStory(status: "最近考试", headline: "暂无考试安排", detail: "轻点查看考试列表", scene: .empty)
+        switch family {
+        case .accessoryInline:
+            Text(message.headline)
+        case .accessoryCircular:
+            Image(systemName: "graduationcap").font(.headline).accessibilityLabel(message.headline)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: message, appearance: appearance)
+        default:
+            InkWidgetDesktop(small: family == .systemSmall, story: message, appearance: appearance)
+        }
     }
 }

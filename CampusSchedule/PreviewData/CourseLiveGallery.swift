@@ -1,56 +1,129 @@
 #if targetEnvironment(simulator)
 import SwiftUI
+import UIKit
 
+/// 直接复用扩展视图。这里的边框仅模拟系统容器，不代表真机锁屏的可用高度或实际刷新时间。
 struct CourseLiveGallery: View {
-    private let start = Date().addingTimeInterval(600)
-    private var end: Date { start.addingTimeInterval(5700) }
+    // 对齐截图脚本设置的状态栏时钟，避免 CI 当地时间导致板上时间互相矛盾。
+    private let now = ScheduleRules.date(day: Date(), time: "09:41") ?? Date()
     private let appearance = AppearancePreferences.simulatorPreview
-    private var blueStickers: Bool { appearance.theme == .blueStickers }
+    private let mode = ProcessInfo.processInfo.environment["CAMPUS_LIVE_PREVIEW"] ?? "1"
+
+    private enum Sample: String, CaseIterable {
+        case upcoming, inClass, changed, transfer, ended, stale, long
+    }
+
+    private func example(_ sample: Sample) -> CourseLiveDisplay {
+        let started = sample == .inClass || sample == .transfer
+        let start = now.addingTimeInterval(sample == .ended ? -6060 : started ? -3060 : 1140)
+        let adjusted = sample == .changed
+        let long = sample == .long
+        let course = CourseOccurrence(
+            id: "preview-\(sample.rawValue)", courseID: "preview-english",
+            title: long ? "大学英语视听说与学术交流" : "大学英语",
+            room: long ? "第二教学楼北区 1205" : adjusted ? "C406" : "B205",
+            teacher: long ? "李老师、周老师" : "李老师",
+            start: start, end: start.addingTimeInterval(5700),
+            nextTitle: sample == .transfer ? "设计基础" : nil,
+            nextRoom: sample == .transfer ? "艺术楼 401" : nil,
+            wasRescheduled: adjusted, originalRoom: adjusted ? "B205" : nil
+        )
+        var display = CourseLiveDisplay(course: course, appearance: appearance, now: now,
+                                        isStale: sample == .stale || sample == .ended)
+        display.previewDate = now
+        return display
+    }
+
+    private var samples: (Sample, Sample) {
+        switch mode {
+        case "change": (.changed, .transfer)
+        case "ended": (.ended, .stale)
+        default: (.upcoming, .inClass)
+        }
+    }
+
     var body: some View {
+        let first = example(samples.0)
+        let second = example(samples.1)
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("复用真实扩展内容 · 非系统锁屏截图").font(.caption).foregroundStyle(.secondary)
-                    Text("锁屏内容 · 课程名称优先").font(.headline)
-                    card(title: "大学英语", room: "B楼 508")
-                    Text("长课程名与教室").font(.headline)
-                    card(title: "大学英语视听说与学术交流", room: "第二教学楼北区 1205")
-                    Text("灵动岛紧凑区域 · 结束时刻").font(.headline)
-                    HStack {
-                        if blueStickers {
-                            Image(systemName: "paperplane.fill").font(.system(size: 13, weight: .semibold))
-                        } else {
-                            CampusBookMark().stroke(.white, lineWidth: 1.5).frame(width: 14, height: 17)
-                        }
-                        Spacer().frame(width: 76)
-                        Text(CourseLivePlan.compactTime(end: end)).font(.system(size: 11, weight: .semibold).monospacedDigit()).frame(width: 36)
-                    }.padding(10).foregroundStyle(.white).background(.black, in: Capsule())
-                    Text("灵动岛展开内容").font(.headline)
-                    CourseIslandExpanded(title: "大学英语", room: "B楼 508", start: start, end: end,
-                                         nextTitle: "高等数学", nextRoom: "A楼 302", blueStickers: blueStickers,
-                                         density: appearance.density)
-                        .padding(14).background(.black, in: RoundedRectangle(cornerRadius: 20)).environment(\.colorScheme, .dark)
-                }.padding(20)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("锁屏 · 浅色与深色").font(.headline)
+                    card(first, scheme: .light)
+                    card(second, scheme: .dark)
+                    Text("灵动岛 · 紧凑与最小").font(.headline)
+                    compact(first)
+                    compact(second)
+                    Text("长按展开").font(.headline)
+                    expanded(mode == "1" ? second : first)
+                    if mode == "ended" {
+                        Text("长课名与大字").font(.headline)
+                        card(example(.long), scheme: .light).environment(\.dynamicTypeSize, .accessibility1)
+                    }
+                    Text("复用扩展内容，系统容器为模拟示意。").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
             }
-            .navigationTitle("实时活动布局验证").navigationBarTitleDisplayMode(.inline)
-            .task { await verifyLayout() }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("实时活动").navigationBarTitleDisplayMode(.inline)
+            .task { if mode == "1" { verifyLayout() } }
         }
     }
-    private func card(title: String, room: String) -> some View {
-        CourseLiveCard(title: title, room: room, start: start, end: end, nextRoom: "A楼 302",
-                       blueStickers: blueStickers, density: appearance.density)
-            .background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 24)).environment(\.colorScheme, .dark)
+
+    private func card(_ display: CourseLiveDisplay, scheme: ColorScheme) -> some View {
+        CourseLiveCard(display: display)
+            .background(scheme == .dark ? Color(white: 0.09) : .white, in: .rect(cornerRadius: 24))
+            .environment(\.colorScheme, scheme)
+            .allowsHitTesting(false)
     }
-    @MainActor private func verifyLayout() async {
+
+    private func compact(_ display: CourseLiveDisplay) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                CourseIslandMark(display: display)
+                Spacer().frame(width: 88)
+                CourseIslandTrailing(display: display).frame(width: 36)
+            }
+            .padding(.horizontal, 12).frame(height: 36).background(.black, in: Capsule())
+            CourseIslandMark(display: display).frame(width: 36, height: 36).background(.black, in: Circle())
+            Text(display.timeLabel).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func expanded(_ display: CourseLiveDisplay) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                CourseIslandHeading(display: display)
+                Spacer()
+                CourseLiveRelativeTime(display: display)
+                    .font(.caption.weight(.semibold)).multilineTextAlignment(.trailing)
+                    .frame(width: 84, alignment: .trailing)
+            }
+            CourseIslandExpanded(display: display)
+        }
+        .padding(16)
+        .foregroundStyle(.white)
+        .background(.black, in: .rect(cornerRadius: 28))
+        .environment(\.colorScheme, .dark)
+        .allowsHitTesting(false)
+    }
+
+    @MainActor private func verifyLayout() {
         var results: [String] = []
-        for size in [DynamicTypeSize.large, .accessibility1] {
-            let view = CourseLiveCard(title: "大学英语视听说与学术交流", room: "第二教学楼北区 1205", start: start, end: end)
-                .environment(\.dynamicTypeSize, size)
-            let host = UIHostingController(rootView: view)
-            let measured = host.sizeThatFits(in: CGSize(width: 292, height: 1000))
-            results.append(measured.height <= 154 ? "PASS: live content height \(measured.height) at \(size)" : "FAIL: live content height \(measured.height) at \(size)")
+        for sample in Sample.allCases {
+            for size in [DynamicTypeSize.large, .accessibility1] {
+                let view = CourseLiveCard(display: example(sample)).environment(\.dynamicTypeSize, size)
+                let host = UIHostingController(rootView: view)
+                let measured = host.sizeThatFits(in: CGSize(width: 292, height: 1000))
+                let fits = measured.height > 0 && measured.height <= 154 && measured.width <= 293
+                results.append("\(fits ? "PASS" : "FAIL"): \(sample.rawValue) \(size), \(measured)")
+            }
         }
-        try? results.joined(separator: "\n").write(to: URL.documentsDirectory.appendingPathComponent("live-layout-smoke.txt"), atomically: true, encoding: .utf8)
+        try? results.joined(separator: "\n").write(
+            to: URL.documentsDirectory.appendingPathComponent("live-layout-smoke.txt"),
+            atomically: true, encoding: .utf8
+        )
     }
 }
 #endif

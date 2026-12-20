@@ -18,7 +18,7 @@ public struct SmartAgendaItem: Equatable, Sendable, Identifiable {
         case milestone(id: String)
     }
 
-    /// 从「多紧急」到「只是提醒」的强弱，仅用于配色，不参与排序。
+    /// 每种安排当前所处的时段。考试、课程等类别之间的优先级另行决定。
     public enum Urgency: Sendable {
         case happening   // 正在发生
         case imminent    // 一小时内 / 即将开始
@@ -34,6 +34,9 @@ public struct SmartAgendaItem: Equatable, Sendable, Identifiable {
     /// 次要信息：考场座位、教室、课程名。
     public var detail: String
     public var examSeat: String?
+    /// 确认临时换教室后，可把新地点提到主位。普通前后两节楼栋不同不会设置此值。
+    public var changedRoom: String?
+    public var milestoneCategory: Milestone.Category?
     /// 右侧主数值：时刻或天数。
     public var value: String
     /// 数值单位。纪念事件的天数与单位一起显示，其他类型为空。
@@ -45,13 +48,16 @@ public struct SmartAgendaItem: Equatable, Sendable, Identifiable {
 
     public init(id: String, kind: Kind, status: String, title: String, detail: String,
                 value: String, unit: String = "", urgency: Urgency, target: Target,
-                changesAt: Date? = nil, examSeat: String? = nil) {
+                changesAt: Date? = nil, examSeat: String? = nil,
+                changedRoom: String? = nil, milestoneCategory: Milestone.Category? = nil) {
         self.id = id
         self.kind = kind
         self.status = status
         self.title = title
         self.detail = detail
         self.examSeat = examSeat
+        self.changedRoom = changedRoom
+        self.milestoneCategory = milestoneCategory
         self.value = value
         self.unit = unit
         self.urgency = urgency
@@ -183,11 +189,12 @@ public enum SmartAgenda {
                             horizonHours: Int = 48,
                             limit: Int = 20,
                             calendar: Calendar = ScheduleRules.calendar) -> [Date] {
+        guard limit > 0 else { return [] }
         let horizon = now.addingTimeInterval(Double(horizonHours) * 3600)
         var dates: Set<Date> = [now]
 
-        for course in courses {
-            let lead = course.start.addingTimeInterval(-Double(max(0, leadMinutes)) * 60)
+        for course in courses where course.end > now && course.start < course.end {
+            let lead = CourseLivePlan.earliestStart(for: course, lead: leadMinutes)
             for date in [course.start, course.end, lead] where date > now && date < horizon {
                 dates.insert(date)
             }
@@ -232,7 +239,6 @@ public enum SmartAgenda {
         var result: [Candidate] = []
 
         // 1. 考试进行中或一小时内开考。
-        let leadSeconds = Double(max(0, leadMinutes)) * 60
         let endOfTomorrow = calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: now)) ?? now
         for exam in exams {
             guard exam.end > now else { continue }
@@ -244,21 +250,15 @@ public enum SmartAgenda {
                 tier: imminent ? 1 : 6, moment: exam.start))
         }
 
-        // 2. 正在上课，或下一节进入课前提醒时段。
-        let sorted = courses.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
-        let upcoming = sorted.first { $0.start > now }
-        if let current = sorted.first(where: { $0.start <= now && $0.end > now }) {
-            let following = sorted.first { $0.start >= current.end && calendar.isDate($0.start, inSameDayAs: current.start) }
-            result.append(Candidate(item: courseItem(current, now: now, inProgress: true,
-                                                     next: following, calendar: calendar, termID: courseTermID),
-                                    tier: 2, moment: current.start))
-        } else if let next = upcoming {
-            // 只有进入提醒时段才占第 2 档；更远的课留到第 5 档兜底。
-            if next.start.timeIntervalSince(now) <= leadSeconds {
-                result.append(Candidate(item: courseItem(next, now: now, inProgress: false,
-                                                         calendar: calendar, termID: courseTermID),
-                                        tier: 2, moment: next.start))
-            }
+        // 第 2 档和第 5 档只需同一门课，课前阈值同时决定优先级与展示状态。
+        if let course = ScheduleRules.next(in: courses, now: now) {
+            let active = course.start <= now
+            let following = active ? courses.lazy.filter {
+                $0.start >= course.end && $0.start < $0.end && calendar.isDate($0.start, inSameDayAs: course.start)
+            }.min(by: ScheduleRules.chronological) : nil
+            let item = courseItem(course, now: now, inProgress: active, next: following,
+                                  calendar: calendar, termID: courseTermID, leadMinutes: leadMinutes)
+            result.append(Candidate(item: item, tier: item.urgency == .upcoming ? 5 : 2, moment: course.start))
         }
 
         // 3. 两小时内有待办截止。已逾期的由底部提示承担，不抢主位。
@@ -294,12 +294,6 @@ public enum SmartAgenda {
             }
         }
 
-        // 5. 兜底：下一节课。没有任何紧急事项时，用户最想知道的还是下节课在哪。
-        if let next = upcoming {
-            result.append(Candidate(item: courseItem(next, now: now, inProgress: false,
-                                                     calendar: calendar, termID: courseTermID),
-                                    tier: 5, moment: next.start))
-        }
         return result
     }
 
@@ -340,16 +334,20 @@ public enum SmartAgenda {
             value: ScheduleRules.time(inProgress ? exam.end : exam.start),
             urgency: inProgress ? .happening : imminent ? .imminent : .upcoming,
             target: .exam(id: exam.id, termID: exam.termID),
-            changesAt: inProgress ? exam.end : exam.start,
+            changesAt: inProgress ? exam.end : nextChange(at: exam.start, lead: exam.start.addingTimeInterval(-examLead),
+                                                           now: now, calendar: calendar),
             examSeat: exam.seat.isEmpty ? nil : "\(exam.seat) 号座")
     }
 
     static func courseItem(_ course: CourseOccurrence, now: Date, inProgress: Bool,
-                            next: CourseOccurrence? = nil, calendar: Calendar, termID: String?) -> SmartAgendaItem {
-        let room = NowStatus.shorten(course.room)
-        var detail = room.isEmpty ? "地点待确认" : room
-        if inProgress, let next, ScheduleRules.needsMove(from: course.room, to: next.room) == true {
-            detail += " · 下节去 \(NowStatus.shorten(next.room))"
+                            next: CourseOccurrence? = nil, calendar: Calendar, termID: String?,
+                            leadMinutes: Int = 0) -> SmartAgendaItem {
+        let lead = CourseLivePlan.earliestStart(for: course, lead: leadMinutes)
+        let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
+        let changedRoom = CourseLivePlan.changedFrom(course) == nil ? nil : room
+        var detail = changedRoom == nil ? room : "改到 \(room)"
+        if inProgress, let next, let handoff = CourseLivePlan.handoff(room: course.room, nextRoom: next.room, nextTitle: nil) {
+            detail += " · \(handoff)"
         }
         return SmartAgendaItem(
             id: "course:" + course.id,
@@ -359,9 +357,10 @@ public enum SmartAgenda {
             title: course.title,
             detail: detail,
             value: ScheduleRules.time(inProgress ? course.end : course.start),
-            urgency: inProgress ? .happening : .upcoming,
+            urgency: inProgress ? .happening : now >= lead ? .imminent : .upcoming,
             target: .course(courseID: course.courseID, termID: course.termID ?? termID, occurrenceID: course.id),
-            changesAt: inProgress ? course.end : course.start)
+            changesAt: inProgress ? course.end : nextChange(at: course.start, lead: lead, now: now, calendar: calendar),
+            changedRoom: changedRoom)
     }
 
     static func taskItem(_ task: AgendaTask, now: Date, imminent: Bool, calendar: Calendar) -> SmartAgendaItem {
@@ -369,7 +368,7 @@ public enum SmartAgenda {
         let status = calendar.isDate(task.due, inSameDayAs: now) && imminent ? "\(time) 截止"
             : "\(dayLabel(task.due, now: now, calendar: calendar)) \(time) 截止"
         return SmartAgendaItem(
-            id: "task:" + task.id,
+            id: task.termID.map { "task:\($0.utf8.count):\($0).\(task.id)" } ?? "task:" + task.id,
             kind: .task,
             status: status,
             title: task.title,
@@ -377,7 +376,7 @@ public enum SmartAgenda {
             value: ScheduleRules.time(task.due),
             urgency: imminent ? .imminent : .upcoming,
             target: .task(courseID: task.courseID, termID: task.termID),
-            changesAt: task.due)
+            changesAt: nextChange(at: task.due, lead: task.due.addingTimeInterval(-taskLead), now: now, calendar: calendar))
     }
 
     static func milestoneItem(_ milestone: Milestone, reading: MilestoneReading,
@@ -403,7 +402,19 @@ public enum SmartAgenda {
             unit: unit,
             urgency: reading.state == .today ? .happening : .distant,
             target: .milestone(id: milestone.id),
-            changesAt: reading.effectiveDate)
+            changesAt: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)),
+            milestoneCategory: milestone.category)
+    }
+
+    /// 「明天」到「今天」以及进入提醒时段，都会早于事项本身改变显示。
+    private static func nextChange(at date: Date, lead: Date, now: Date, calendar: Calendar) -> Date {
+        let boundary = lead > now ? lead : date
+        let day = calendar.startOfDay(for: date)
+        guard day > now else { return boundary }
+        if let previous = calendar.date(byAdding: .day, value: -1, to: day), previous > now {
+            return min(previous, boundary)
+        }
+        return min(day, boundary)
     }
 
     static func dayLabel(_ date: Date, now: Date, calendar: Calendar) -> String {

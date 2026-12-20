@@ -18,6 +18,84 @@ import Testing
     @Test func compactClockHasBoundedWidth() {
         #expect(CourseLivePlan.compactTime(end: course().end).count == 5)
     }
+    @Test func scheduleRefreshesAtLeadClassStartAndEnd() {
+        let item = course()
+        let lead = item.start.addingTimeInterval(-600)
+        let before = lead.addingTimeInterval(-60)
+        let plan = CourseLivePlan.schedule(items: [item], now: before, lead: 10)
+        #expect(CourseLivePlan.nextBoundary(plan: plan, activityEnds: [], now: before) == lead)
+        #expect(CourseLivePlan.nextBoundary(plan: plan, activityEnds: [], now: lead) == item.start)
+        #expect(CourseLivePlan.nextBoundary(plan: plan, activityEnds: [], now: item.start) == item.end)
+        #expect(CourseLivePlan.nextBoundary(plan: plan, activityEnds: [item.end], now: item.end) == nil)
+        #expect(CourseLivePlan.nextBoundary(plan: [], activityEnds: [item.end], now: item.start) == item.end)
+    }
+    @Test func islandUsesFullRoomCodeThenFixedEndAndStopsAtBoundary() {
+        let item = course()
+        let before = CourseLivePresentation(course: item, now: start.addingTimeInterval(-30))
+        #expect(before.phase == .upcoming)
+        #expect(before.compactValue == .room("A302"))
+        let active = CourseLivePresentation(course: item, now: start)
+        #expect(active.phase == .inClass)
+        #expect(active.compactValue == .endsAt(ScheduleRules.time(item.end)))
+        let ended = CourseLivePresentation(course: item, now: item.end)
+        #expect(ended.phase == .ended)
+        #expect(ended.compactValue == .ended)
+        #expect(ended.note == nil)
+        #expect(CourseLivePresentation(course: item, now: item.end, isStale: true).phase == .ended)
+        #expect(CourseLivePresentation(course: item, now: item.start, isStale: true).phase == .needsUpdate)
+    }
+    @Test func longCodeIsNeverTruncatedIntoDifferentRoom() {
+        var item = course()
+        item.room = "第二教学楼北区 1205"
+        let before = CourseLivePresentation(course: item, now: start.addingTimeInterval(-300))
+        #expect(before.compactValue == .endsAt(ScheduleRules.time(item.end)))
+        #expect(before.detail == item.room)
+        item.room = "B · 205"
+        #expect(CourseLivePresentation(course: item, now: start.addingTimeInterval(-5)).compactValue == .room("B205"))
+        item.room = "B 楼 · 508"
+        #expect(CourseLivePresentation(course: item, now: start.addingTimeInterval(-5)).compactValue == .room("B508"))
+        item.room = "实验楼 · 508"
+        #expect(CourseLivePresentation(course: item, now: start.addingTimeInterval(-5)).compactValue == .endsAt(ScheduleRules.time(item.end)))
+        item.room = "   "
+        #expect(CourseLivePresentation(course: item, now: start).detail == "地点待确认")
+    }
+    @Test func changedRoomAndMovingToNextClassAreDistinct() {
+        var item = course()
+        item.nextTitle = "物理实验"
+        item.nextRoom = "C203"
+        let before = start.addingTimeInterval(-120)
+        let ordinary = CourseLivePresentation(course: item, now: before)
+        #expect(ordinary.headline == item.title)
+        #expect(ordinary.note == nil)
+        #expect(CourseLivePresentation(course: item, now: start).note == "下节去 C203")
+        item.originalRoom = "B205"
+        #expect(CourseLivePlan.changedFrom(item) == nil)
+        item.wasRescheduled = true
+        let changed = CourseLivePresentation(course: item, now: before)
+        #expect(changed.headline == "改到 A302")
+        #expect(changed.detail == item.title)
+        #expect(changed.note == "原 B205")
+        let ongoing = CourseLivePresentation(course: item, now: start)
+        #expect(ongoing.detail == "已改到 A302")
+        #expect(ongoing.note == "下节去 C203")
+        item.originalRoom = " a · 302 "
+        #expect(CourseLivePlan.changedFrom(item) == nil)
+        #expect(CourseLivePresentation(course: item, now: before).note == "本次已调整")
+        item.originalRoom = "地点待确认"
+        #expect(CourseLivePlan.changedFrom(item) == nil)
+        item.originalRoom = "A305"
+        item.room = "地点待定"
+        #expect(CourseLivePlan.changedFrom(item) == nil)
+        #expect(CourseLivePresentation(course: item, now: start).note == "下节 物理实验")
+    }
+    @Test func ignoresInvalidIntervalsForManualAndScheduledActivities() {
+        var item = course()
+        item.end = item.start
+        let before = start.addingTimeInterval(-1)
+        #expect(!CourseLivePlan.canStartManually(item, now: before, lead: 10))
+        #expect(CourseLivePlan.schedule(items: [item], now: before, lead: 10).isEmpty)
+        #expect(CourseLivePresentation(course: item, now: before).phase == .needsUpdate)
+    }
     @Test func nextRoomHandoffWaitsForCurrentLessonToEnd() {
         let current = course()
         let next = CourseOccurrence(id: "b", courseID: "b", title: "实验", room: "B205",

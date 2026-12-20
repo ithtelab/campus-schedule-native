@@ -9,7 +9,7 @@ on:
       focus:
         description: 'Select the native screens and interactions to validate'
         type: choice
-        options: [full, course-links, campus-style, release-check, appearance-check, blue-stickers, exam-tasks, smart-agenda]
+        options: [full, ink, course-links, campus-style, release-check, appearance-check, exam-tasks, smart-agenda]
         default: full
 
 permissions:
@@ -32,10 +32,18 @@ jobs:
           node scripts/check-preview-config.mjs
       - name: Test shared rules and compile app with widgets
         run: bash scripts/build-native-simulator.sh 2>&1 | tee native-build.log
-      - name: Capture native UI and verify pinned course header
+      - name: Capture native UI and verify interactions
         env:
           CAMPUS_UI_FOCUS: ${{ inputs.focus }}
         run: bash scripts/github-screenshots.sh 2>&1 | tee native-ui.log
+      - name: Save lightweight Ink review images
+        if: always() && inputs.focus == 'ink'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ink-review
+          path: screenshots/*.png
+          retention-days: 3
+          if-no-files-found: warn
       - name: Save screenshots, proofs and simulator app
         if: always()
         uses: actions/upload-artifact@v7

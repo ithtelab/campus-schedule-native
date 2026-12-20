@@ -32,7 +32,9 @@ private struct CampusWindowContent: View {
     var body: some View {
         Group {
             #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["CAMPUS_LIVE_PREVIEW"] != nil {
+            if ProcessInfo.processInfo.environment["CAMPUS_INK_GALLERY"] != nil {
+                InkSymbolGallery()
+            } else if ProcessInfo.processInfo.environment["CAMPUS_LIVE_PREVIEW"] != nil {
                 CourseLiveGallery()
             } else if ProcessInfo.processInfo.environment["CAMPUS_CHARACTER_PREVIEW"] != nil {
                 CampusCharacterGallery()
@@ -154,7 +156,7 @@ struct RootView: View {
                 tabLayout
             }
         }
-        .tint(store.appearance.theme == .blueStickers ? CampusStickerMark.accent : DesignSystem.accent)
+        .tint(DesignSystem.accent)
         .safeAreaInset(edge: .top) {
             if store.storageReadOnly {
                 Button { closeLinkedCourse(); selectedScreen = .settings } label: {
@@ -205,8 +207,9 @@ struct RootView: View {
         .onChange(of: phase) { _, value in
             guard value == .active else { return }
             openPendingNotification()
-            if !(ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] ?? "").hasPrefix("live") {
+            if !store.isPreview && !(ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] ?? "").hasPrefix("live") {
                 store.clockDate = Date()
+                store.resumeCloudSyncIfNeeded()
                 store.synchronize()
             }
         }
@@ -260,7 +263,7 @@ struct RootView: View {
 
     /// iPad：侧边栏常驻，内容区随选择切换。
     private var splitLayout: some View {
-        let accent = store.appearance.theme == .blueStickers ? CampusStickerMark.accent : DesignSystem.accent
+        let accent = DesignSystem.accent
         return NavigationSplitView {
             List(Screen.allCases) { screen in
                 Button {
@@ -288,7 +291,7 @@ struct RootView: View {
                 }
             }
         }
-        .tint(store.appearance.theme == .blueStickers ? CampusStickerMark.accent : DesignSystem.accent)
+        .tint(DesignSystem.accent)
     }
 
     @ViewBuilder private func screenView(_ screen: Screen) -> some View {
@@ -368,7 +371,9 @@ struct RootView: View {
             #endif
             while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .seconds(30))
+                    // A classroom change or end of class should take effect at the minute boundary.
+                    let delay = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+                    try await Task.sleep(for: .seconds(delay + 0.05))
                     let previous = store.clockDate
                     store.clockDate = Date()
                     if phase == .active && store.systemTermID(at: previous) != store.systemTermID(at: store.clockDate) {

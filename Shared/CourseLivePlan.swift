@@ -1,14 +1,79 @@
 import Foundation
 
 enum CourseLivePlan {
+    enum Phase: Equatable, Sendable {
+        case upcoming, inClass, ended, needsUpdate
+    }
+
+    enum CompactValue: Equatable, Sendable {
+        case room(String), endsAt(String), ended, needsUpdate
+    }
+
+    /// staleDate 只标记内容过期。遇到时钟回拨或旧版本快照，按实际结束时刻判断是否下课。
+    static func phase(start: Date, end: Date, now: Date, isStale: Bool) -> Phase {
+        if now >= end { return .ended }
+        if isStale || end <= start { return .needsUpdate }
+        return now < start ? .upcoming : .inClass
+    }
+
+    /// 调整了这一次的教室，和前后两节本来就在不同教室，是两种不同的提醒。
+    static func changedFrom(_ course: CourseOccurrence) -> String? {
+        guard course.wasRescheduled,
+              let original = knownRoom(course.originalRoom), let current = knownRoom(course.room),
+              ScheduleRules.needsMove(from: original, to: current) == true else { return nil }
+        return original
+    }
+
+    static func knownRoom(_ value: String?) -> String? {
+        guard let room = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !["", "地点待定", "地点待确认", "待定", "待确认", "未设置"].contains(room) else { return nil }
+        return room
+    }
+
+    /// 课前可直接找教室；不截取长地点的末尾，以免丢掉教学楼。
+    /// 如果系统稍后才刷新卡片，课前的教室和下课时刻仍然有效。
+    static func compactValue(phase: Phase, room: String, end: Date) -> CompactValue {
+        switch phase {
+        case .upcoming:
+            if let known = knownRoom(room) {
+                var code = NowStatus.shorten(known).filter { !$0.isWhitespace && $0 != "·" }
+                // B 楼 · 508 可以完整写作 B508，第二教学楼北区 1205 则不能只保留 1205。
+                let parts = code.split(separator: "楼", omittingEmptySubsequences: false)
+                if parts.count == 2, parts[0].count == 1, parts[0].first?.isLetter == true,
+                   parts[1].allSatisfy(\.isNumber) {
+                    code = String(parts[0]) + String(parts[1])
+                }
+                if (1...5).contains(code.count), code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+                   code.contains(where: \.isNumber) {
+                    return .room(code)
+                }
+            }
+            return .endsAt(compactTime(end: end))
+        case .inClass: return .endsAt(compactTime(end: end))
+        case .ended: return .ended
+        case .needsUpdate: return .needsUpdate
+        }
+    }
+
+    /// 为同一天下一节给出信息，不把普通转场写成临时调课。
+    static func handoff(room: String, nextRoom: String?, nextTitle: String?) -> String? {
+        let title = nextTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let destination = knownRoom(nextRoom), let current = knownRoom(room),
+           ScheduleRules.needsMove(from: current, to: destination) == true {
+            return "下节去 \(NowStatus.shorten(destination))"
+        }
+        guard let title, !title.isEmpty else { return nil }
+        return "下节 \(title)"
+    }
+
     static func earliestStart(for course: CourseOccurrence, lead: Int) -> Date {
         course.start.addingTimeInterval(-Double(min(120, max(0, lead))) * 60)
     }
     static func canStartManually(_ course: CourseOccurrence, now: Date, lead: Int) -> Bool {
-        now >= earliestStart(for: course, lead: lead) && now < course.end
+        course.start < course.end && now >= earliestStart(for: course, lead: lead) && now < course.end
     }
     static func schedule(items: [CourseOccurrence], now: Date, lead: Int) -> [(course: CourseOccurrence, start: Date)] {
-        let upcoming = items.filter { $0.end > now }.sorted {
+        let upcoming = items.filter { $0.end > now && $0.start < $0.end }.sorted {
             $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
         }
         guard let first = upcoming.first else { return [] }
@@ -24,6 +89,70 @@ enum CourseLivePlan {
         }
         return plan
     }
+    /// 提前量的边界与真正的上课边界都需要更新，避免整节课保留课前版式。
+    static func nextBoundary(plan: [(course: CourseOccurrence, start: Date)], activityEnds: [Date], now: Date) -> Date? {
+        (plan.flatMap { [$0.start, $0.course.start, $0.course.end] } + activityEnds).filter { $0 > now }.min()
+    }
+
     // Compact island displays a stable clock time, never a multi-hour truncated timer.
     static func compactTime(end: Date) -> String { ScheduleRules.time(end) }
+}
+
+/// 锁屏、各尺寸的灵动岛以及模拟器预览都读取同一个时间点的内容。
+struct CourseLivePresentation: Equatable, Sendable {
+    let course: CourseOccurrence
+    let phase: CourseLivePlan.Phase
+
+    init(course: CourseOccurrence, now: Date, isStale: Bool = false) {
+        self.course = course
+        phase = CourseLivePlan.phase(start: course.start, end: course.end, now: now, isStale: isStale)
+    }
+
+    var originalRoom: String? { CourseLivePlan.changedFrom(course) }
+    var room: String { CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认" }
+    var title: String {
+        let value = course.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? "本次课程" : value
+    }
+    var timeRange: String { "\(ScheduleRules.time(course.start))–\(ScheduleRules.time(course.end))" }
+    var compactValue: CourseLivePlan.CompactValue {
+        CourseLivePlan.compactValue(phase: phase, room: course.room, end: course.end)
+    }
+
+    /// 标题顺序随任务变化。调课后赶路先找教室，落座后恢复课名。
+    var headline: String {
+        phase == .upcoming && originalRoom != nil ? "改到 \(room)" : title
+    }
+
+    var detail: String {
+        switch phase {
+        case .ended: return "\(ScheduleRules.time(course.end)) 下课"
+        case .needsUpdate: return "打开课间册核对课表"
+        case .upcoming: return originalRoom == nil ? room : title
+        case .inClass: return originalRoom == nil ? room : "已改到 \(room)"
+        }
+    }
+
+    var note: String? {
+        switch phase {
+        case .upcoming:
+            if let originalRoom { return "原 \(NowStatus.shorten(originalRoom))" }
+            return course.wasRescheduled ? "本次已调整" : nil
+        case .inClass:
+            return CourseLivePlan.handoff(room: course.room, nextRoom: course.nextRoom, nextTitle: course.nextTitle)
+        case .needsUpdate, .ended:
+            return nil
+        }
+    }
+
+    var accessibilitySummary: String {
+        var fragments = [headline, detail]
+        switch phase {
+        case .upcoming, .inClass:
+            fragments.append(contentsOf: [course.teacher, timeRange, note ?? ""])
+        case .ended: fragments.append("已下课")
+        case .needsUpdate: fragments.append("信息待更新")
+        }
+        return fragments.filter { !$0.isEmpty }.joined(separator: "，")
+    }
 }

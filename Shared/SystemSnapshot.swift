@@ -54,6 +54,17 @@ enum SystemSnapshot {
               let payload = try? JSONDecoder().decode(Payload.self, from: data), payload.version == 1 else { return nil }
         return payload
     }
+    /// 排程之后仍可能切换形象。实时活动只需要外观，避免每次展开灵动岛都解出一学期的课次。
+    private struct AppearanceSnapshot: Decodable {
+        let version: Int?
+        let appearance: AppearancePreferences?
+    }
+    static func readAppearance() -> AppearancePreferences? {
+        guard let url, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let snapshot = try? JSONDecoder().decode(AppearanceSnapshot.self, from: data),
+              (snapshot.version ?? 1) == 1 else { return nil }
+        return snapshot.appearance
+    }
     static func read() -> [CourseOccurrence] { readPayload()?.courses ?? [] }
     static func readMilestones() -> [Milestone] { readPayload()?.milestones ?? [] }
     static func write(_ courses: [CourseOccurrence], leadMinutes: Int = 10, termID: String? = nil,
@@ -85,7 +96,10 @@ struct CourseActivityAttributes: ActivityAttributes {
         var end: Date
         var nextTitle: String?
         var nextRoom: String?
-        var blueStickers: Bool? = nil
+        // 旧活动没有以下三个字段，保持可解码。旧主题字段由 Codable 自动忽略。
+        var originalRoom: String? = nil
+        var wasRescheduled: Bool? = nil
+        var hasStarted: Bool? = nil
         var decorationDensity: DecorationDensity? = nil
         var persona: CampusPersona? = nil
         var scheduledStart: Date? = nil
@@ -94,7 +108,7 @@ struct CourseActivityAttributes: ActivityAttributes {
     var title: String
     var room: String
     var start: Date
-    /// 教师。收起态灵动岛在课前只放得下课程名，教师用于展开态与锁屏卡片。
+    /// 教师只用于展开态与锁屏卡片，紧凑态为门牌或下课时刻保留空间。
     var teacher: String = ""
     var courseID: String? = nil
     var termID: String? = nil

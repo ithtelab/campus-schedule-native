@@ -11,9 +11,11 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == exam-tasks ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testNewTermSetupOpensEmptyTermWithImportActions
   )
-elif [[ "${CAMPUS_UI_FOCUS:-full}" == blue-stickers ]]; then
+elif [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
+  # Run the entire suite, including widget destinations, ordinary course editing,
+  # exam reminders, term creation, privacy and appearance regressions.
   xcrun simctl ui booted appearance light
-  tests=(-only-testing:CampusCourseLinkUITests/CourseLinkUITests/testBlueStickersPreserveTodayLayout)
+  tests=(-only-testing:CampusCourseLinkUITests/CourseLinkUITests)
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == appearance-check ]]; then
   xcrun simctl ui booted appearance light
   tests=(-only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceSwitchesAndDarkImport)
@@ -31,7 +33,7 @@ else
   )
 fi
 
-if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|course-links|exam-tasks)$ ]]; then
+if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|ink|course-links|exam-tasks)$ ]]; then
   SIMCTL_CHILD_CAMPUS_SMOKE_TEST=data-reliability xcrun simctl launch --terminate-running-process booted "$bundle_id"
   sleep 3
   data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
@@ -56,7 +58,7 @@ xcodebuild -project ios/CampusSchedule.xcodeproj -scheme CampusCourseLinks -conf
 if [[ "${CAMPUS_UI_FOCUS:-full}" == smart-agenda ]]; then
   for appearance in light dark; do
     xcrun simctl ui "$simulator_id" appearance "$appearance"
-    SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=smart-agenda SIMCTL_CHILD_CAMPUS_PREVIEW_THEME=blueStickers \
+    SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=smart-agenda SIMCTL_CHILD_CAMPUS_PREVIEW_PERSONA=boy \
       xcrun simctl launch --terminate-running-process "$simulator_id" "$bundle_id"
     sleep 3
     xcrun simctl io "$simulator_id" screenshot "screenshots/smart-agenda-$appearance.png"
@@ -72,23 +74,4 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == appearance-check ]]; then
     sleep 3
     xcrun simctl io "$simulator_id" screenshot "screenshots/appearance-system-$appearance.png"
   done
-elif [[ "${CAMPUS_UI_FOCUS:-full}" == blue-stickers ]]; then
-  for theme in paper blueStickers; do
-    for density in off light rich; do
-      SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=today SIMCTL_CHILD_CAMPUS_PREVIEW_THEME="$theme" SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY="$density" \
-        xcrun simctl launch --terminate-running-process "$simulator_id" "$bundle_id"
-      sleep 2
-      xcrun simctl io "$simulator_id" screenshot "screenshots/decoration-$theme-$density.png"
-    done
-  done
-  for gallery in desktop lock; do
-    SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW="$gallery" SIMCTL_CHILD_CAMPUS_PREVIEW_THEME=blueStickers SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY=rich \
-      xcrun simctl launch --terminate-running-process "$simulator_id" "$bundle_id"
-    sleep 3
-    xcrun simctl io "$simulator_id" screenshot "screenshots/blue-stickers-widget-$gallery.png"
-  done
-  SIMCTL_CHILD_CAMPUS_LIVE_PREVIEW=1 SIMCTL_CHILD_CAMPUS_PREVIEW_THEME=blueStickers SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY=rich \
-    xcrun simctl launch --terminate-running-process "$simulator_id" "$bundle_id"
-  sleep 3
-  xcrun simctl io "$simulator_id" screenshot screenshots/blue-stickers-live-activity.png
 fi

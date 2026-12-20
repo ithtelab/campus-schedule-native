@@ -107,6 +107,7 @@ public enum AcademicSystemProfile {
         }
 
         let scheduleObjects = objects.filter { first($0, titleKeys) is String && first($0, startKeys) != nil }
+        guard !scheduleObjects.isEmpty else { return nil }
         let days = scheduleObjects.compactMap { ShareCodeParser.intValue(first($0, dayKeys)) }
         let resolved: WeekdayNumbering
         if numbering != .automatic { resolved = numbering }
@@ -115,51 +116,37 @@ public enum AcademicSystemProfile {
         }
         else if days.contains(0) && !days.contains(7) { resolved = .mondayZero }
         else if days.contains(7) && !days.contains(0) { resolved = .mondayOne }
-        else if !scheduleObjects.isEmpty && scheduleObjects.allSatisfy({ $0["xqj"] != nil }) { resolved = .mondayOne }
+        else if scheduleObjects.allSatisfy({ $0["xqj"] != nil }) { resolved = .mondayOne }
         else {
             return ParseOutcome(courses: [], warnings: ["无法确定课表的星期格式，请在「星期格式」中选择周一对应 0 还是 1，再重新提取。"])
         }
 
         var courses: [ParsedCourse] = []
         var skipped = 0
-        for object in objects {
-            guard let titleValue = first(object, titleKeys) as? String, !titleValue.isEmpty,
-                  let dayValue = ShareCodeParser.intValue(first(object, dayKeys)),
-                  let startValue = ShareCodeParser.intValue(first(object, startKeys)) else { continue }
-            // 没有节次结束信息时按两节处理，这是最常见的课时长度。
-            let endValue = ShareCodeParser.intValue(first(object, endKeys)) ?? (startValue + 1)
-            // 正方等系统星期可能是 1…7（周一 = 1），也可能是 0…6。
-            let weekday = resolved == .mondayZero ? dayValue : dayValue - 1
-            guard (0...6).contains(weekday), startValue >= 1, endValue >= startValue else {
+        let monday = resolved == .mondayZero ? 0 : 1
+        for object in scheduleObjects {
+            // 限定范围后再进行偏移计算。仅缺失结束节次时默认两节课，非法字段不作推断。
+            guard let titleValue = (first(object, titleKeys) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !titleValue.isEmpty,
+                  let dayValue = ShareCodeParser.intValue(first(object, dayKeys)), (monday...(monday + 6)).contains(dayValue),
+                  let startValue = ShareCodeParser.intValue(first(object, startKeys)), (1...20).contains(startValue),
+                  let endValue = ShareCodeParser.intValue(first(object, endKeys) ?? (startValue + 1)),
+                  (startValue...20).contains(endValue),
+                  let weeks = ShareCodeParser.parseShareWeeks(first(object, weekKeys), totalWeeks: totalWeeks) else {
                 skipped += 1; continue
-            }
-            let weeks: Set<Int>
-            if let raw = first(object, weekKeys) {
-                let parsed: [Int]
-                if let array = raw as? [Any] { parsed = array.compactMap { ShareCodeParser.intValue($0) } }
-                else {
-                    let text = String(describing: raw)
-                    if let weeks = TimetableTextParser.parseWeeks(text, totalWeeks: totalWeeks) { parsed = Array(weeks) }
-                    else { parsed = ShareCodeParser.parseBareWeekList(text) }
-                }
-                weeks = Set(parsed.filter { $0 >= 1 && $0 <= totalWeeks })
-                if weeks.isEmpty { skipped += 1; continue }
-            } else {
-                weeks = []
             }
             courses.append(ParsedCourse(
                 title: titleValue,
                 teacher: (first(object, teacherKeys) as? String) ?? "",
                 room: (first(object, roomKeys) as? String) ?? "",
-                weekday: weekday,
+                weekday: dayValue - monday,
                 startPeriod: startValue,
                 endPeriod: endValue,
                 weeks: weeks
             ))
         }
-        guard !courses.isEmpty else { return nil }
         var warnings: [String] = []
-        if skipped > 0 { warnings.append("有 \(skipped) 条课程数据不完整，已跳过。") }
+        if skipped > 0 { warnings.append("有 \(skipped) 条课程信息不完整或超出范围，已跳过。请核对课程名、星期、节次和周次。") }
         return ParseOutcome(courses: TimetableTextParser.deduplicate(courses), warnings: warnings)
     }
 

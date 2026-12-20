@@ -38,7 +38,7 @@ actor CourseNotifications {
 
     func sendTestReminder() async throws {
         let content = UNMutableNotificationContent()
-        content.title = "课间册测试提醒"
+        content.title = "课间册提醒"
         content.body = "通知可正常送达。"
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)

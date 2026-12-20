@@ -16,6 +16,70 @@ fi
 xcrun simctl install booted "$app_path"
 xcrun simctl status_bar booted override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
 
+# Render actual SwiftUI views before XCTest. Even a test crash leaves the preview set
+# available for inspection. The app's simulator fixtures never load personal data.
+capture_ink() {
+  local name="$1" persona="$2" density="$3" clock="$4"
+  shift 4
+  xcrun simctl status_bar booted override --time "$clock"
+  env SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=today SIMCTL_CHILD_CAMPUS_PREVIEW_PERSONA="$persona" \
+    SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY="$density" "$@" \
+    xcrun simctl launch --terminate-running-process booted "$bundle_id"
+  sleep 2
+  xcrun simctl io booted screenshot "screenshots/ink-$name.png"
+  # The gallery writes a new layout report for each persona. Keep all three.
+  if [[ "$name" == live-1-* || "$name" == live-cat ]]; then
+    local report="screenshots/ink-$name-layout.txt"
+    if [[ "$name" == live-cat ]]; then report=screenshots/live-layout-test.txt; fi
+    cp "$ink_data_path/Documents/live-layout-smoke.txt" "$report" || echo 'FAIL: missing layout report' > "$report"
+  fi
+}
+
+if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
+  ink_data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
+  for appearance in light dark; do
+    xcrun simctl ui booted appearance "$appearance"
+    if [[ "$appearance" == light ]]; then
+      hero=girl
+      alternate=boy
+    else
+      hero=boy
+      alternate=girl
+    fi
+    capture_ink "01-next-$appearance-$hero" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular
+    capture_ink "02-moved-$appearance-$alternate" "$alternate" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=moved
+    capture_ink "03-class-$appearance-$hero" "$hero" rich 10:42 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=active
+    capture_ink "04-task-$appearance-cat" cat rich 14:36 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=tasks
+    capture_ink "05-done-$appearance-$alternate" "$alternate" rich 19:46 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=done
+    capture_ink "06-empty-$appearance" "$hero" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=empty
+    capture_ink "07-settings-$appearance-$alternate" "$alternate" rich 9:41 \
+      SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=appearance
+    capture_ink "08-icons-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_INK_GALLERY=1
+    for gallery in home lock large smart-agenda exam milestone accented; do
+      capture_ink "widget-$gallery-$appearance-$hero" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW="$gallery"
+    done
+    # Live and accessory screenshots are layout previews, not system-hosted activities.
+    for mode in 1 change ended; do
+      capture_ink "live-$mode-$appearance-$alternate" "$alternate" rich 9:41 SIMCTL_CHILD_CAMPUS_LIVE_PREVIEW="$mode"
+    done
+  done
+  xcrun simctl ui booted appearance light
+  capture_ink today-off boy off 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular
+  capture_ink today-static girl light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular SIMCTL_CHILD_CAMPUS_PREVIEW_EFFECTS=staticOnly
+  capture_ink today-large-type boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=focus-long SIMCTL_CHILD_CAMPUS_PREVIEW_ACCESSIBILITY=1
+  capture_ink today-long cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=focus-long
+  capture_ink widget-long cat rich 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=long
+  capture_ink widget-empty cat light 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=empty
+  capture_ink widget-off boy off 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=home
+  capture_ink live-cat cat light 9:41 SIMCTL_CHILD_CAMPUS_LIVE_PREVIEW=1
+  for report in screenshots/ink-live-1-*-layout.txt screenshots/live-layout-test.txt; do
+    if ! grep -q '^PASS' "$report" || grep -q '^FAIL' "$report"; then
+      echo "Live Activity layout verification failed in $report" >&2
+      exit 1
+    fi
+  done
+fi
+
 if [[ "${CAMPUS_UI_FOCUS:-full}" != full ]]; then
   bash scripts/capture-course-links.sh "$bundle_id"
   exit

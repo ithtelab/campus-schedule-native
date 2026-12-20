@@ -19,6 +19,28 @@ struct CloudSyncPlanTests {
         #expect(CloudSyncPlan.decide(local: stamped("a"), remote: nil, lastSyncedPayload: nil) == .pushLocal)
     }
 
+    @Test func transientFailureOnlyRetriesPreviouslyEnabledSync() {
+        for failure in [CloudSyncError.unavailable, .writeRejected] {
+            #expect(CloudSyncPlan.recovery(after: failure) == .retryOnForeground)
+            #expect(CloudSyncPlan.recovery(after: failure, enabling: true) == .requireConsent)
+        }
+    }
+
+    @Test func changeOfAccountOrDeletionNeverRetriesAutomatically() {
+        for failure in [CloudSyncError.accountChanged, .cloudCopyRemoved] {
+            #expect(CloudSyncPlan.recovery(after: failure) == .requireConsent)
+            #expect(CloudSyncPlan.recovery(after: failure, enabling: true) == .requireConsent)
+        }
+    }
+
+    @Test func invalidArchivesWaitForManualActionOrNewData() {
+        for failure in [CloudSyncError.decodeFailed, .payloadTooLarge(900_001, 900_000)] {
+            #expect(CloudSyncPlan.recovery(after: failure) == .waitForChange)
+            #expect(CloudSyncPlan.recovery(after: failure, enabling: true) == .requireConsent)
+        }
+        #expect(CloudSyncPlan.recovery(after: CocoaError(.fileWriteUnknown)) == .waitForChange)
+    }
+
     @Test func remoteOnlyApplies() {
         #expect(CloudSyncPlan.decide(local: nil, remote: stamped("a"), lastSyncedPayload: nil) == .applyRemote)
         // 即使云端内容很旧，本地空表也该接受它。

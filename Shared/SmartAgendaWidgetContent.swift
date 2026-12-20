@@ -2,124 +2,147 @@ import SwiftUI
 import WidgetKit
 
 struct SmartAgendaWidgetContent: View {
-    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.dynamicTypeSize) private var typeSize
     let family: WidgetFamily
     let selection: SmartAgendaSelection
     let appearance: AppearancePreferences
 
-    private var blue: Bool { appearance.theme == .blueStickers && renderingMode == .fullColor }
+    var featured: Bool {
+        guard let item = selection.primary else { return false }
+        return (item.changedRoom != nil && item.urgency != .happening) || (item.kind == .exam && item.urgency == .imminent)
+    }
 
     var body: some View {
         Group {
-            switch family {
-            case .accessoryInline:
-                Label(selection.primary.map { "\($0.statusWithQuantity) · \($0.title)" } ?? "暂无紧急安排",
-                      systemImage: selection.primary.map { symbol($0.kind) } ?? "checkmark.circle")
-            case .accessoryCircular:
-                circular
-            case .accessoryRectangular:
-                lockRectangular
-            default:
-                desktop
+            if let item = selection.primary {
+                content(item)
+            } else {
+                empty
             }
         }
-        .privacySensitive()
+        .inkWidgetContrast(family: family, featured: featured)
         .containerBackground(for: .widget) {
-            ZStack {
-                Color(uiColor: .secondarySystemBackground)
-                if blue { CampusStickerMark.accent.opacity(0.07) }
-            }
+            InkWidgetBackground(family: family, featured: featured)
         }
-        .widgetURL(selection.primary.flatMap { deepLink($0.target) })
+        .widgetURL(selection.primary.flatMap { deepLink($0.target) } ?? CourseDeepLink.url(courseID: nil, termID: nil))
     }
 
-    private var circular: some View {
-        VStack(spacing: 0) {
-            if let item = selection.primary {
-                Image(systemName: symbol(item.kind)).font(.caption2)
-                Text(item.quantity).font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.55)
-            } else {
-                Image(systemName: "checkmark.circle").font(.body)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(selection.primary?.accessibilityText ?? "暂无紧急安排")
-    }
-
-    private var lockRectangular: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let item = selection.primary {
-                Text(item.statusWithQuantity).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.85)
-                Text(item.title).font(.headline).lineLimit(1).minimumScaleFactor(0.85)
-                if !item.detail.isEmpty || item.examSeat != nil {
-                    HStack(spacing: 4) {
-                        if !item.detail.isEmpty { Text(item.detail) }
-                        if let seat = item.examSeat { Text(seat).layoutPriority(1) }
-                    }
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                }
-            } else {
-                Label("暂无紧急安排", systemImage: "checkmark.circle").font(.headline)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(selection.primary?.accessibilityText ?? "暂无紧急安排")
-    }
-
-    private var desktop: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let item = selection.primary { mainCard(item) }
-                else { Label("暂无紧急安排", systemImage: "checkmark.circle").font(.headline) }
-                if family == .systemMedium {
-                    Spacer(minLength: 4)
-                    footer
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            if family == .systemMedium && appearance.density.showsCharacter {
-                CampusWidgetFigure(persona: appearance.persona, usesStickers: blue)
-                    .frame(width: 52, height: 88)
-            }
+    @ViewBuilder private func content(_ item: SmartAgendaItem) -> some View {
+        switch family {
+        case .accessoryInline:
+            let title = item.changedRoom.map { "改到 \($0)" } ?? item.title
+            Text("\(item.statusWithQuantity) · \(title)").accessibilityLabel(item.accessibilityText)
+        case .accessoryCircular:
+            InkWidgetDial(label: dialLabel(item), value: item.quantity, voice: item.accessibilityText,
+                          badge: appearance.density.showsCharacter ? dialSymbol(item) : nil)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: story(item), appearance: appearance)
+        default:
+            desktop(story(item))
         }
     }
 
-    private func mainCard(_ item: SmartAgendaItem) -> some View {
+    private func dialSymbol(_ item: SmartAgendaItem) -> InkSymbol {
+        switch item.kind {
+        case .course: item.changedRoom == nil ? .course(item.title) : .moved
+        case .exam: .exam
+        case .task: .task
+        case .milestone: item.milestoneCategory == .relationship ? .love : .milestone
+        }
+    }
+
+    private func dialLabel(_ item: SmartAgendaItem) -> String {
+        switch item.kind {
+        case .course: item.urgency == .happening ? "下课" : dayOr("上课", item: item)
+        case .exam: item.urgency == .happening ? "结束" : dayOr("开考", item: item)
+        case .task: dayOr("截止", item: item)
+        case .milestone: item.unit.isEmpty ? (item.milestoneCategory?.title ?? "纪念日") : item.status
+        }
+    }
+
+    private func dayOr(_ action: String, item: SmartAgendaItem) -> String {
+        guard let time = item.status.range(of: item.value) else { return action }
+        let label = item.status[..<time.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty || label == "今天" ? action : label
+    }
+
+    private func story(_ item: SmartAgendaItem) -> InkWidgetStory {
+        switch item.kind {
+        case .exam:
+            return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
+                                  scene: .exam, symbol: "graduationcap", seat: item.examSeat,
+                                  spoken: item.accessibilityText)
+        case .course:
+            if let room = item.changedRoom, item.urgency != .happening {
+                return InkWidgetStory(status: "临时换教室", headline: "改到 \(room)", detail: item.title,
+                                      scene: .stairs, symbol: "arrow.turn.up.right",
+                                      time: item.status,
+                                      spoken: item.accessibilityText)
+            }
+            let active = item.urgency == .happening
+            return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
+                                  scene: active ? .desk : .corridor,
+                                  smallScene: item.urgency == .upcoming ? .sunrise : nil,
+                                  spoken: item.accessibilityText)
+        case .task:
+            return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
+                                  scene: .homework, smallScene: .books, symbol: "checklist",
+                                  spoken: item.accessibilityText)
+        case .milestone:
+            return InkWidgetStory.event(title: item.title, date: item.detail, category: item.milestoneCategory,
+                                        number: item.quantity, caption: item.unit.isEmpty ? nil : item.status,
+                                        spoken: item.accessibilityText)
+        }
+    }
+
+    @ViewBuilder private var empty: some View {
+        let message = selection.overdueCount > 0 ? "有 \(selection.overdueCount) 项待办已逾期" : "暂无紧急安排"
+        switch family {
+        case .accessoryInline:
+            Text(message)
+        case .accessoryCircular:
+            Image(systemName: selection.overdueCount > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                .font(.headline).accessibilityLabel(message)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: InkWidgetStory(status: "智能课间", headline: message, detail: "", scene: .bench),
+                             appearance: appearance)
+        default:
+            let overdue = selection.overdueCount > 0
+            desktop(InkWidgetStory(status: "智能课间", headline: message, detail: "",
+                                   scene: overdue ? .homework : .bench))
+        }
+    }
+
+    private func desktop(_ story: InkWidgetStory) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(item.statusWithQuantity, systemImage: symbol(item.kind))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(blue ? CampusStickerMark.accent : Color.primary)
-                .lineLimit(item.kind == .milestone ? 1 : 2).minimumScaleFactor(0.8)
-            Text(item.title).font(.headline).lineLimit(2).minimumScaleFactor(0.85)
-            if family == .systemSmall, let seat = item.examSeat {
-                VStack(alignment: .leading, spacing: 2) {
-                    if !item.detail.isEmpty { Text(item.detail).lineLimit(2) }
-                    Text(seat).lineLimit(1)
-                }
-                .font(.caption.weight(.medium)).foregroundStyle(.secondary).minimumScaleFactor(0.85)
-            } else if !item.detailWithSeat.isEmpty {
-                Text(item.detailWithSeat).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    .lineLimit(2).minimumScaleFactor(0.85)
+            InkWidgetDesktop(small: family == .systemSmall, story: story, appearance: appearance)
+            if family == .systemMedium && !typeSize.isAccessibilitySize {
+                footer
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.accessibilityText)
     }
 
     @ViewBuilder private var footer: some View {
         if let item = selection.secondary, let url = deepLink(item.target) {
             Link(destination: url) {
-                Label("\(item.statusWithQuantity) · \(item.title)", systemImage: symbol(item.kind))
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
-                    .accessibilityLabel(item.accessibilityText)
+                HStack(spacing: 4) {
+                    Image(systemName: symbol(item.kind))
+                    Text(item.statusWithQuantity).monospacedDigit().layoutPriority(1)
+                    Text(item.changedRoom.map { "改到 \($0)" } ?? item.title)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(item.accessibilityText)
             }
             .buttonStyle(.plain)
-        } else if selection.overdueCount > 0 {
+        } else if selection.primary != nil && selection.overdueCount > 0 {
             Label("还有 \(selection.overdueCount) 项待办已逾期", systemImage: "exclamationmark.circle")
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 
@@ -139,6 +162,84 @@ struct SmartAgendaWidgetContent: View {
             CourseDeepLink.url(courseID: courseID, termID: termID, occurrenceID: occurrenceID)
         case .task(let courseID, let termID): CourseDeepLink.tasksURL(courseID: courseID, termID: termID)
         case .milestone(let id): MilestoneDeepLink.url(milestoneID: id)
+        }
+    }
+}
+
+// MARK: - 独立纪念组件和智能课间使用同一组天数、单位和插画
+
+private extension InkWidgetStory {
+    static func event(title: String, date: String, category: Milestone.Category?, number: String,
+                      caption: String?, spoken: String, highlight: String? = nil) -> Self {
+        let kind: InkSceneKind
+        switch category {
+        case .relationship: kind = .love
+        case .birthday: kind = .birthday
+        case .exam: kind = .exam
+        case .enrollment: kind = .sunrise
+        case .graduation: kind = .celebration
+        case .personal, .custom, nil: kind = number == "今天" ? .celebration : .countdown
+        }
+        return InkWidgetStory(status: title, headline: number, detail: date, scene: kind,
+                              symbol: category?.symbol ?? "flag", extra: highlight,
+                              counter: true, counterCaption: caption, spoken: spoken)
+    }
+}
+
+struct InkMilestoneWidgetContent: View {
+    let family: WidgetFamily
+    let item: Milestone?
+    let date: Date
+    let wasSelected: Bool
+    let appearance: AppearancePreferences
+
+    var body: some View {
+        Group {
+            if let item {
+                content(item, reading: MilestoneCounter.read(item, now: date))
+            } else {
+                empty
+            }
+        }
+        .inkWidgetContrast(family: family)
+        .containerBackground(for: .widget) { InkWidgetBackground(family: family) }
+        .widgetURL(MilestoneDeepLink.url(milestoneID: item?.id))
+    }
+
+    @ViewBuilder private func content(_ event: Milestone, reading: MilestoneReading) -> some View {
+        let title = event.title.isEmpty ? event.category.title : event.title
+        let number = MilestoneFormat.number(reading)
+        let voice = MilestoneFormat.sentence(event, reading: reading)
+        let caption = MilestoneFormat.counterCaption(event, reading: reading)
+        let story = InkWidgetStory.event(title: title, date: MilestoneFormat.dateText(reading.effectiveDate, relativeTo: date),
+                                         category: event.category, number: number, caption: caption, spoken: voice,
+                                         highlight: MilestoneFormat.relationshipHighlight(event, reading: reading))
+        switch family {
+        case .accessoryInline:
+            Text(voice)
+        case .accessoryCircular:
+            InkWidgetDial(label: caption ?? event.category.title, value: number, voice: voice,
+                          badge: appearance.density.showsCharacter ? .milestone(event) : nil)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: story, appearance: appearance)
+        default:
+            InkWidgetDesktop(small: family == .systemSmall, story: story, appearance: appearance)
+        }
+    }
+
+    @ViewBuilder private var empty: some View {
+        let title = wasSelected ? "事件已归档或移除" : "添加纪念事件"
+        let info = wasSelected ? "长按组件重新选择" : "记录值得记住的日子"
+        let story = InkWidgetStory(status: "纪念日", headline: title, detail: info, scene: .countdown)
+        switch family {
+        case .accessoryInline:
+            Text(title)
+        case .accessoryCircular:
+            Image(systemName: "calendar.badge.plus").font(.headline).accessibilityLabel(title)
+        case .accessoryRectangular:
+            InkWidgetLockRow(story: story, appearance: appearance)
+        default:
+            InkWidgetDesktop(small: family == .systemSmall, story: story, appearance: appearance)
         }
     }
 }

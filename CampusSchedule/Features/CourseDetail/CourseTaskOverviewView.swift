@@ -4,6 +4,8 @@ struct CourseTaskOverviewView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var editing: Row?
+    @State private var adding = false
+    @State private var addingCourse = false
     @State private var showingCourse: Row?
     @State private var actionError: String?
 
@@ -45,9 +47,11 @@ struct CourseTaskOverviewView: View {
     }
 
     var body: some View {
+        let hasCourses = store.termContents.values.contains { !$0.courses.isEmpty }
+        let allRows = rows
         NavigationStack {
             List {
-                let grouped = Dictionary(grouping: rows, by: { Group(task: $0.task, now: store.now) })
+                let grouped = Dictionary(grouping: allRows, by: { Group(task: $0.task, now: store.now) })
                 ForEach(Group.allCases, id: \.self) { group in
                     if let entries = grouped[group] {
                         Section(group.rawValue) {
@@ -56,18 +60,37 @@ struct CourseTaskOverviewView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
             .overlay {
-                if rows.isEmpty {
-                    ContentUnavailableView("还没有课程待办", systemImage: "checklist", description: Text("打开一门课，记下作业、截止时间或需要带的东西。"))
+                if allRows.isEmpty {
+                    ContentUnavailableView {
+                        Label("还没有课程待办", systemImage: "checklist")
+                    } description: {
+                        Text(hasCourses ? "记下作业、截止时间或需要带的东西。" : "请先添加课程，再为它安排待办。")
+                    } actions: {
+                        Button(hasCourses ? "添加待办" : "添加课程") {
+                            if hasCourses { adding = true } else { addingCourse = true }
+                        }
+                        .buttonStyle(.bordered).disabled(store.storageReadOnly)
+                    }
                 }
             }
             .navigationTitle("待办总览")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .sheet(item: $editing) { row in
-                CourseTaskEditor(task: row.task, now: store.now) { updated in
-                    store.updateCourseTask(updated, termID: row.term.id) ? nil : saveError
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                if hasCourses {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("添加待办", systemImage: "plus") { adding = true }
+                            .disabled(store.storageReadOnly).accessibilityIdentifier("course-task.overview.add")
+                    }
                 }
+            }
+            .sheet(isPresented: $adding) { CourseTaskEditor(now: store.now) }
+            .sheet(isPresented: $addingCourse) { CourseEditorView(targetTermID: store.todayTermID) }
+            .sheet(item: $editing) { row in
+                CourseTaskEditor(task: row.task, termID: row.term.id, now: store.now)
             }
             .sheet(item: $showingCourse) { row in
                 CourseDetailView(course: row.course, linkedTermID: row.term.id)
@@ -92,6 +115,7 @@ struct CourseTaskOverviewView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.task.isCompleted ? "将\(row.task.title)标为未完成" : "完成\(row.task.title)")
+            .disabled(store.storageReadOnly)
             Button { editing = row } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.task.title).strikethrough(row.task.isCompleted)
@@ -107,9 +131,14 @@ struct CourseTaskOverviewView: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("编辑待办")
+            .accessibilityIdentifier("course-task.overview.edit.\(row.term.id).\(row.course.id).\(row.task.title)")
         }
-        .swipeActions {
+        .swipeActions(allowsFullSwipe: false) {
             Button("查看课程", systemImage: "book") { showingCourse = row }
+            Button("删除待办", systemImage: "trash", role: .destructive) {
+                if !store.updateCourseTask(row.task, termID: row.term.id, deleting: true) { actionError = saveError }
+            }
+            .disabled(store.storageReadOnly)
         }
         .contextMenu {
             Button("查看课程", systemImage: "book") { showingCourse = row }

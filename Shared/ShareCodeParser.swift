@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// 第三方课表 App 导出的分享码。
 ///
@@ -10,23 +11,26 @@ public enum ShareCodeParser {
     public static func parse(_ raw: String, totalWeeks: Int = 20) -> ParseOutcome? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        // 分享码可能是纯 JSON，也可能包在 URL 或前缀里，截取第一个 { 到最后一个 }。
-        guard let start = trimmed.firstIndex(of: "{"),
-              let end = trimmed.lastIndex(of: "}"), start < end else { return nil }
-        let json = String(trimmed[start...end])
-        guard let data = json.data(using: .utf8) else { return nil }
-
-        if let outcome = parseChaoxing(data, totalWeeks: totalWeeks) { return outcome }
-        if let outcome = parseWakeUp(data, totalWeeks: totalWeeks) { return outcome }
-        return nil
+        // 不要剥去根数组的方括号，否则两条以上的课程会变成无效 JSON。
+        let json: String
+        if trimmed.first == "[", trimmed.last == "]" {
+            json = trimmed
+        } else if let start = trimmed.firstIndex(of: "{"),
+                  let end = trimmed.lastIndex(of: "}"), start < end {
+            json = String(trimmed[start...end])
+        } else { return nil }
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let objects = collectObjects(root)
+        let chaoxing = parseChaoxing(objects, totalWeeks: totalWeeks)
+        if let chaoxing, !chaoxing.courses.isEmpty { return chaoxing }
+        return parseWakeUp(objects, totalWeeks: totalWeeks) ?? chaoxing
     }
 
     // MARK: 超星
 
     /// 超星分享课表：每门课是 `{name, teacherName, location, dayOfWeek, beginNumber, length, weeks}`。
-    private static func parseChaoxing(_ data: Data, totalWeeks: Int) -> ParseOutcome? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        let objects = collectObjects(root)
+    private static func parseChaoxing(_ objects: [[String: Any]], totalWeeks: Int) -> ParseOutcome? {
         // 先按「看起来像课程」筛选出候选，再逐条校验：这样缺字段的行能被计入警告，
         // 而不是在过滤阶段悄悄消失。
         let candidates = objects.filter { $0["name"] != nil && $0["dayOfWeek"] != nil }
@@ -35,21 +39,21 @@ public enum ShareCodeParser {
         var courses: [ParsedCourse] = []
         var skipped = 0
         for row in candidates {
-            guard let name = row["name"] as? String, !name.isEmpty,
-                  let day = intValue(row["dayOfWeek"]),
-                  let begin = intValue(row["beginNumber"]),
-                  let length = intValue(row["length"]), length >= 1 else {
+            // 先限制各项输入，再计算从 0 开始的星期和最后一节，避免加减溢出。
+            guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+                  let day = intValue(row["dayOfWeek"]), (1...7).contains(day),
+                  let begin = intValue(row["beginNumber"]), (1...20).contains(begin),
+                  let length = intValue(row["length"]), (1...(21 - begin)).contains(length),
+                  let weeks = parseShareWeeks(row["weeks"], totalWeeks: totalWeeks) else {
                 skipped += 1
                 continue
             }
             // 超星里星期是 1…7（周一 = 1），内部用 0 起。
             let weekday = day - 1
-            guard (0...6).contains(weekday), begin >= 1 else { skipped += 1; continue }
 
             let teacher = (row["teacherName"] as? String) ?? ""
             let room = ((row["location"] as? String) ?? "")
                 + ((row["onlineLocation"] as? String) ?? "")
-            let weeks = parseShareWeeks(row["weeks"], totalWeeks: totalWeeks)
 
             courses.append(ParsedCourse(
                 title: name, teacher: teacher, room: room,
@@ -57,35 +61,23 @@ public enum ShareCodeParser {
                 weeks: weeks
             ))
         }
-        guard !courses.isEmpty else { return nil }
-        var warnings: [String] = []
-        if skipped > 0 { warnings.append("有 \(skipped) 门课程字段缺失，已跳过。") }
-        return ParseOutcome(courses: TimetableTextParser.deduplicate(courses), warnings: warnings)
+        return outcome(courses, skipped: skipped)
     }
 
-    /// 超星的 `weeks` 字段可能是「1-16」这样的字符串，也可能是数组。
-    ///
-    /// 这里不能直接用 `TimetableTextParser.parseWeeks`：那个函数要求文本里出现
-    /// 「周」字才认为有周次，而分享码里就是裸的「1-16」。字段本身已经声明是周次，
-    /// 因此直接按数值解析。
-    private static func parseShareWeeks(_ value: Any?, totalWeeks: Int) -> Set<Int> {
-        if let array = value as? [Int] {
-            return Set(array.filter { $0 >= 1 && $0 <= totalWeeks })
-        }
+    /// 分享码和内嵌教务 JSON 的周次可以是数字、数组、裸范围或带单双周的文本。
+    /// 仅字段缺失时返回代表整学期的空集合。显式周次全部无效时返回 nil，跳过这门课。
+    static func parseShareWeeks(_ value: Any?, totalWeeks: Int) -> Set<Int>? {
+        guard let value else { return [] }
+        let weeks: Set<Int>
         if let numbers = value as? [Any] {
-            return Set(numbers.compactMap(intValue).filter { $0 >= 1 && $0 <= totalWeeks })
-        }
-        if let text = value as? String {
-            // 允许带「周」和单双周标记，也允许裸范围。
-            if let parsed = TimetableTextParser.parseWeeks(text, totalWeeks: totalWeeks), !parsed.isEmpty {
-                return parsed
-            }
-            return Set(parseBareWeekList(text).filter { $0 >= 1 && $0 <= totalWeeks })
-        }
-        if let number = intValue(value) {
-            return number >= 1 && number <= totalWeeks ? [number] : []
-        }
-        return []
+            weeks = Set(numbers.compactMap(intValue))
+        } else if let text = value as? String {
+            weeks = TimetableTextParser.parseWeeks(text, totalWeeks: totalWeeks) ?? Set(parseBareWeekList(text))
+        } else if let number = intValue(value) {
+            weeks = [number]
+        } else { return nil }
+        let valid = weeks.filter { $0 >= 1 && $0 <= totalWeeks }
+        return valid.isEmpty ? nil : valid
     }
 
     /// 解析「1-16」「1,3,5」「1-8,10-16」这类不含「周」字的周次列表。
@@ -114,38 +106,38 @@ public enum ShareCodeParser {
 
     /// WakeUp 备份片段：课程含 `courseName`、`day`（1=周一）、
     /// `startNode`（0 起）与 `step`。
-    private static func parseWakeUp(_ data: Data, totalWeeks: Int) -> ParseOutcome? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        let objects = collectObjects(root)
+    private static func parseWakeUp(_ objects: [[String: Any]], totalWeeks: Int) -> ParseOutcome? {
         let rows = objects.filter { $0["courseName"] != nil && $0["day"] != nil && $0["startNode"] != nil }
         guard !rows.isEmpty else { return nil }
         var courses: [ParsedCourse] = []
         var skipped = 0
         for row in rows {
-            guard let name = row["courseName"] as? String, !name.isEmpty,
-                  let day = intValue(row["day"]),
-                  let startNode = intValue(row["startNode"]) else {
+            guard let name = (row["courseName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+                  let day = intValue(row["day"]), (1...7).contains(day),
+                  let startNode = intValue(row["startNode"]), (0..<20).contains(startNode),
+                  let step = intValue(row["step"] ?? 2), (1...(20 - startNode)).contains(step),
+                  let weeks = parseShareWeeks(row["week"] ?? row["weeks"], totalWeeks: totalWeeks) else {
                 skipped += 1; continue
             }
-            let step = intValue(row["step"]) ?? 2
             // WakeUp 的 day 是 1…7 且周一为 1，与内部 0 起不同。
             let weekday = day - 1
-            guard (0...6).contains(weekday), startNode >= 0 else { skipped += 1; continue }
 
-            let weeks = parseShareWeeks(row["week"] ?? row["weeks"], totalWeeks: totalWeeks)
             courses.append(ParsedCourse(
                 title: name,
                 teacher: (row["teacher"] as? String) ?? "",
                 room: (row["room"] as? String) ?? "",
                 weekday: weekday,
                 startPeriod: startNode + 1,   // 内部节次从 1 开始
-                endPeriod: startNode + max(1, step),
+                endPeriod: startNode + step,
                 weeks: weeks
             ))
         }
-        guard !courses.isEmpty else { return nil }
+        return outcome(courses, skipped: skipped)
+    }
+
+    private static func outcome(_ courses: [ParsedCourse], skipped: Int) -> ParseOutcome {
         var warnings: [String] = []
-        if skipped > 0 { warnings.append("有 \(skipped) 门课程字段缺失，已跳过。") }
+        if skipped > 0 { warnings.append("有 \(skipped) 条课程信息不完整或超出范围，已跳过。请核对课程名、星期、节次和周次。") }
         return ParseOutcome(courses: TimetableTextParser.deduplicate(courses), warnings: warnings)
     }
 
@@ -163,13 +155,10 @@ public enum ShareCodeParser {
         return result
     }
 
-    /// JSON 数字可能解码成 Int、Double 或 String，统一取整数。
+    /// JSON 的布尔值也会桥接成 NSNumber。小数和越界值不能截断后当作有效节次。
     static func intValue(_ value: Any?) -> Int? {
-        switch value {
-        case let number as Int: number
-        case let number as Double: Int(number)
-        case let text as String: Int(text)
-        default: nil
-        }
+        if let text = value as? String { return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return Int(exactly: number)
     }
 }

@@ -6,7 +6,9 @@ struct ImportPreviewView: View {
     let onConfirm: (ImportPlanner.Plan) -> Bool
     let onCancel: () -> Void
     @Environment(PreviewStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var writeError: String?
+    @State private var previewChanged = false
 
     private var grouped: [(weekday: Int, courses: [ParsedCourse])] {
         Dictionary(grouping: plan.courses, by: \.weekday)
@@ -28,8 +30,11 @@ struct ImportPreviewView: View {
                     }
                 } header: { Text("将导入「\(store.terms.first { $0.id == plan.targetTermID }?.name ?? store.semesterName)」") }
 
-                ForEach(plan.warnings, id: \.self) { warning in
-                    Section { Label(warning, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary) }
+                ForEach(plan.warnings.indices, id: \.self) { index in
+                    Section { Label(plan.warnings[index], systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary) }
+                }
+                if previewChanged || plan.targetTermID != store.activeTermID {
+                    Section { Label("学期或课程已变化，请退出预览后重新解析。", systemImage: "arrow.clockwise").font(.footnote) }
                 }
                 if let writeError { Section { Text(writeError).font(.footnote) } }
 
@@ -64,22 +69,30 @@ struct ImportPreviewView: View {
                         if !onConfirm(plan) { writeError = store.errorMessage ?? "导入未完成，请核对当前学期后重试。" }
                     }
                         .fontWeight(.semibold)
-                        .disabled(!plan.isApplicable)
+                        .disabled(!plan.isApplicable || store.storageReadOnly || previewChanged || plan.targetTermID != store.activeTermID)
                 }
             }
+            // 即使冲突数量不变，预览期间同步的教室、教师或作息也不能被旧预览覆盖。
+            .onChange(of: store.courses) { _, _ in previewChanged = true }
+            .onChange(of: store.periods) { _, _ in previewChanged = true }
+            .onChange(of: store.semesterStart) { _, _ in previewChanged = true }
+            .onChange(of: store.totalWeeks) { _, _ in previewChanged = true }
         }
     }
 
     private func row(_ course: ParsedCourse) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(course.title).lineLimit(1)
-            HStack(spacing: 8) {
-                Text("第\(course.startPeriod)-\(course.endPeriod)节")
-                if !course.room.isEmpty { Text(course.room).lineLimit(1) }
-                if !course.teacher.isEmpty { Text(course.teacher).lineLimit(1) }
+        let details = ["第\(course.startPeriod)–\(course.endPeriod)节", course.room, course.teacher]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize, store.appearance.density.showsCharacter {
+                InkBadge(symbol: .course(course.title), size: 28)
             }
-            .font(.caption).foregroundStyle(.secondary)
-            Text(weeksText(course.weeks)).font(.caption2).foregroundStyle(.tertiary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(course.title).font(.body.weight(.medium))
+                Text(details).font(.subheadline).foregroundStyle(.secondary)
+                Text(weeksText(course.weeks)).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -156,7 +169,7 @@ struct AcademicChangesView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<AcademicRefreshChange> = []
-    @State private var removalConfirmation: (connectionID: UUID, changes: [AcademicRefreshChange])?
+    @State private var removalConfirmation: (connectionID: UUID, latest: Set<ParsedCourse>, changes: [AcademicRefreshChange])?
     @State private var confirmingRemoval = false
     @State private var feedback: String?
 
@@ -203,11 +216,17 @@ struct AcademicChangesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
             .onChange(of: changes) { _, current in selection.formIntersection(current) }
+            .onChange(of: refresh.connection?.id) { _, _ in
+                selection.removeAll()
+                removalConfirmation = nil
+                feedback = nil
+            }
             .confirmationDialog("应用选中的教务变更？", isPresented: $confirmingRemoval, titleVisibility: .visible) {
                 Button("应用并移除缺少的课程", role: .destructive) {
-                    if let removalConfirmation, let connection = refresh.connection, connection.id == removalConfirmation.connectionID {
+                    if let removalConfirmation, let connection = refresh.connection,
+                       connection.id == removalConfirmation.connectionID, connection.latest == removalConfirmation.latest {
                         apply(removalConfirmation.changes, to: connection)
-                    } else { feedback = "教务连接已变更，请重新选择。" }
+                    } else { feedback = "教务结果已更新，请重新选择。" }
                 }
             } message: { Text("选中的移除会从本地课表删除对应安排。请先对照学校通知。") }
         }
@@ -224,7 +243,7 @@ struct AcademicChangesView: View {
         Section {
             Button("应用所选到课表", systemImage: "checkmark.circle") {
                 if selectedChanges.contains(where: { $0.after == nil }) {
-                    removalConfirmation = (connection.id, selectedChanges)
+                    removalConfirmation = (connection.id, connection.latest, selectedChanges)
                     confirmingRemoval = true
                 } else { apply(selectedChanges, to: connection) }
             }

@@ -19,8 +19,12 @@ private struct ExamProvider: TimelineProvider {
         let now = Date()
         let calendar = ScheduleRules.calendar
         let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(3600)
-        let examDates = (payload?.exams ?? []).flatMap { [$0.start, $0.end] }
-        let dates = Set([now, midnight] + examDates.filter { $0 > now && $0 < midnight }).sorted()
+        let horizon = calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight
+        // 提前排入考前一小时、开考、交卷和次日边界，午夜无需依赖准点联网或重载。
+        let examDates = (payload?.exams ?? []).flatMap {
+            [$0.start.addingTimeInterval(-SmartAgenda.examLead), $0.start, $0.end]
+        }
+        let dates = Set([now, midnight, horizon] + examDates.filter { $0 > now && $0 < horizon }).sorted().prefix(24)
         completion(Timeline(entries: dates.map { entry(at: $0, payload: payload) }, policy: .atEnd))
     }
 
@@ -36,7 +40,7 @@ struct UpcomingExamWidget: Widget {
         }
         .configurationDisplayName("最近考试")
         .description("查看最近一场考试的时间、考场与座位。")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline, .accessoryCircular])
     }
 }
 

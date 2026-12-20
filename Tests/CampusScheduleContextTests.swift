@@ -27,8 +27,27 @@ import Testing
         #expect(CampusScheduleContext.make(items: sameRoom, now: time("09:50"), leadMinutes: 10).phase == .preparing)
     }
     @Test func unknownRoomDoesNotInventMovement() {
-        let context = CampusScheduleContext.make(items: [course("a", "08:00", "09:35"), course("b", "10:00", "11:35", "地点待定")], now: time("09:55"), leadMinutes: 10)
+        for room in ["地点待定", " 地点待确认 ", " ", "未设置"] {
+            let context = CampusScheduleContext.make(items: [course("a", "08:00", "09:35"), course("b", "10:00", "11:35", room)], now: time("09:55"), leadMinutes: 10)
+            #expect(context.phase == .preparing)
+        }
+    }
+    @Test func overlappingCoursesUseMostRecentEndForHandoff() {
+        let long = course("a", "08:00", "09:55", "A302")
+        let short = course("b", "08:30", "09:20", "B205")
+        let same = course("c", "10:00", "11:35", "A302")
+        let context = CampusScheduleContext.make(items: [short, same, long], now: time("09:55"), leadMinutes: 10)
         #expect(context.phase == .preparing)
+        let finished = CampusScheduleContext.make(items: [short, long], now: time("09:55"), leadMinutes: 10)
+        #expect(finished.occurrenceID == long.id)
+    }
+    @Test func simultaneousCoursesFollowWidgetOrder() {
+        let first = course("a", "08:00", "09:35")
+        let second = course("b", "08:00", "09:35", "B205")
+        for moment in ["07:50", "08:00", "09:35"] {
+            let context = CampusScheduleContext.make(items: [second, first], now: time(moment), leadMinutes: 10)
+            #expect(context.occurrenceID == first.id)
+        }
     }
     @Test func currentLessonWinsOverNextLeadWindow() {
         let context = CampusScheduleContext.make(items: [course("a", "10:00", "10:45"), course("b", "10:50", "11:35", "B205")], now: time("10:40"), leadMinutes: 15)

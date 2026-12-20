@@ -72,148 +72,34 @@ struct MilestoneProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: MilestoneWidgetConfiguration, in context: Context) async -> MilestoneEntry {
-        entry(for: configuration)
+        entry(at: Date(), id: configuration.milestone?.id, payload: SystemSnapshot.readPayload())
     }
 
     func timeline(for configuration: MilestoneWidgetConfiguration, in context: Context) async -> Timeline<MilestoneEntry> {
-        let entry = entry(for: configuration)
-        // 天数按日历日变化，下一个零点刷新一次即可，不必每小时重建。
-        let calendar = MilestoneCounter.calendar
-        let nextMidnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: entry.date))
-            ?? entry.date.addingTimeInterval(3600)
-        return Timeline(entries: [entry], policy: .after(nextMidnight))
-    }
-
-    private func entry(for configuration: MilestoneWidgetConfiguration) -> MilestoneEntry {
         let now = Date()
         let payload = SystemSnapshot.readPayload()
-        let all = payload?.milestones ?? []
-        return MilestoneEntry(date: now,
-                              milestone: MilestoneWidgetSelection.pick(from: all, id: configuration.milestone?.id, now: now),
-                              configuredID: configuration.milestone?.id,
+        let calendar = MilestoneCounter.calendar
+        let today = calendar.startOfDay(for: now)
+        // 预排七天，日期翻转和到期归档都按切换后的当天重新选取。
+        let dates = [now] + (1...7).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        let entries = dates.map { entry(at: $0, id: configuration.milestone?.id, payload: payload) }
+        return Timeline(entries: entries, policy: .atEnd)
+    }
+
+    private func entry(at date: Date, id: String?, payload: SystemSnapshot.Payload?) -> MilestoneEntry {
+        let event = MilestoneWidgetSelection.pick(from: payload?.milestones ?? [], id: id, now: date)
+        return MilestoneEntry(date: date, milestone: event, configuredID: id,
                               appearance: payload?.appearance ?? .init())
     }
 }
 
 struct MilestoneWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    @Environment(\.widgetRenderingMode) private var renderingMode
     var entry: MilestoneEntry
-    private var usesBlueInk: Bool { entry.appearance.showsBlueStickers && renderingMode == .fullColor }
-    private var hasAccessoryDecor: Bool { entry.appearance.showsBlueStickers || entry.appearance.density.showsExtras }
 
     var body: some View {
-        Group {
-            if let item = entry.milestone {
-                let reading = MilestoneCounter.read(item, now: entry.date)
-                switch family {
-                case .accessoryInline:
-                    if entry.appearance.showsBlueStickers {
-                        Label(MilestoneFormat.sentence(item, reading: reading), systemImage: "paperplane.fill")
-                    } else {
-                        Text(MilestoneFormat.sentence(item, reading: reading))
-                    }
-                case .accessoryCircular:
-                    VStack(spacing: 0) {
-                        if entry.appearance.showsBlueStickers {
-                            CampusStickerMark(symbol: item.category.symbol, size: 11, fullColor: false)
-                        } else {
-                            Image(systemName: item.category.symbol).font(.caption2)
-                        }
-                        Text(MilestoneFormat.number(reading))
-                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                            .lineLimit(1).minimumScaleFactor(0.6)
-                    }
-                    .accessibilityLabel(MilestoneFormat.sentence(item, reading: reading))
-                case .accessoryRectangular:
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title).font(.caption.weight(.semibold)).lineLimit(1)
-                        if let caption = MilestoneFormat.counterCaption(item, reading: reading) {
-                            Text(caption).font(.caption2).lineLimit(1)
-                        }
-                        Text(MilestoneFormat.number(reading))
-                            .font(.system(size: 20, weight: .bold).monospacedDigit())
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, hasAccessoryDecor ? 19 : 0)
-                    .overlay(alignment: .trailing) {
-                        if entry.appearance.density.showsExtras {
-                            CampusProp(kind: entry.appearance.showsBlueStickers ? .cassette : .libraryTicket)
-                                .frame(width: 17, height: 18)
-                        } else if entry.appearance.showsBlueStickers {
-                            CampusStickerMark(size: 14, fullColor: false)
-                        }
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(MilestoneFormat.sentence(item, reading: reading))
-                default:
-                    desktop(item, reading: reading)
-                }
-            } else {
-                empty
-            }
-        }
-        .privacySensitive()
-        .widgetURL(MilestoneDeepLink.url(milestoneID: entry.milestone?.id))
-    }
-
-    /// 中号以分类邮戳呼应 App 的日期卡，小号留给名称、数字和日期。
-    private func desktop(_ item: Milestone, reading: MilestoneReading) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    if entry.appearance.showsBlueStickers {
-                        CampusStickerMark(symbol: item.category.symbol, size: 11, fullColor: usesBlueInk)
-                    } else {
-                        Image(systemName: item.category.symbol).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Text(item.title).font(.caption.weight(.medium)).lineLimit(1)
-                }
-                if let caption = MilestoneFormat.counterCaption(item, reading: reading) {
-                    Text(caption).font(.caption.weight(.medium)).lineLimit(1)
-                }
-                Text(MilestoneFormat.number(reading))
-                    .font(.system(size: family == .systemMedium ? 40 : 32, weight: .bold).monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.5)
-                Text(MilestoneFormat.dateText(reading.effectiveDate, relativeTo: entry.date))
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if family == .systemMedium && entry.appearance.density.showsCharacter {
-                Image(systemName: item.category.symbol)
-                    .font(.system(size: 32, weight: .light))
-                    .frame(width: 76, height: 76)
-                    .overlay { Circle().strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [2, 3])) }
-                    .foregroundStyle(usesBlueInk ? CampusStickerMark.accent : .secondary)
-                    .rotationEffect(.degrees(-12))
-                    .overlay(alignment: .topTrailing) {
-                        if entry.appearance.density.showsExtras {
-                            CampusProp(kind: entry.appearance.showsBlueStickers ? .cassette : .libraryTicket, colorful: usesBlueInk)
-                                .frame(width: 23, height: 24)
-                                .rotationEffect(.degrees(12))
-                        }
-                    }
-                    .accessibilityHidden(true)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(MilestoneFormat.sentence(item, reading: reading))
-    }
-
-    private var empty: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if entry.appearance.showsBlueStickers {
-                CampusStickerMark(size: 13, fullColor: usesBlueInk)
-            } else if entry.appearance.density.showsCharacter {
-                Image(systemName: "flag").font(.caption).foregroundStyle(.secondary)
-            }
-            Text(entry.configuredID == nil ? "添加纪念事件" : "事件已归档或移除")
-                .font(.caption.weight(.medium)).lineLimit(2)
-            Text(entry.configuredID == nil ? "在设置里记录毕业、生日这类日期。" : "长按组件重新选择事件。")
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        InkMilestoneWidgetContent(family: family, item: entry.milestone, date: entry.date,
+                                  wasSelected: entry.configuredID != nil, appearance: entry.appearance)
     }
 }
 
@@ -223,7 +109,6 @@ struct MilestoneWidget: Widget {
         AppIntentConfiguration(kind: kind, intent: MilestoneWidgetConfiguration.self,
                                provider: MilestoneProvider()) { entry in
             MilestoneWidgetView(entry: entry)
-                .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("纪念事件")
         .description("倒数日或累计日，独立于课程组件")

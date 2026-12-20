@@ -33,7 +33,7 @@ public enum TermSelection {
     /// 按开学日期从新到旧排序，界面列表使用这个顺序。
     public static func sorted(_ terms: [TermSummary]) -> [TermSummary] {
         terms.sorted { lhs, rhs in
-            if lhs.startDate == rhs.startDate { return lhs.name < rhs.name }
+            if lhs.startDate == rhs.startDate { return lhs.name == rhs.name ? lhs.id < rhs.id : lhs.name < rhs.name }
             return lhs.startDate > rhs.startDate
         }
     }
@@ -44,7 +44,7 @@ public enum TermSelection {
     /// 因为学生通常刚切换到新学期，旧学期数据不该抢占当前视图。
     public static func current(in terms: [TermSummary], on date: Date) -> TermSummary? {
         terms.filter { $0.contains(date) }
-            .max { $0.startDate < $1.startDate }
+            .max { $0.startDate == $1.startDate ? $0.id > $1.id : $0.startDate < $1.startDate }
     }
 
     /// 没有进行中的学期时应当显示哪个：优先最近的未来学期，其次最近的过去学期。
