@@ -1,12 +1,22 @@
 # Windows → GitHub macOS 原生验证
 
-私有仓库：[ithtelab/campus-schedule-native](https://github.com/ithtelab/campus-schedule-native)。当前默认分支 `master`，后续新功能分支使用 `codex/` 前缀。
+工程仓库 [ithtelab/campus-schedule-native](https://github.com/ithtelab/campus-schedule-native) 使用 `master` 作为默认分支。验证只使用模拟器样例，不在日志、截图或附件中放入个人课表、账号和凭证。
 
 ## 使用方式
 
-源码、工程或构建脚本推送到 `master` / `codex/**` 后自动运行；只修改文档不会触发。也可在 GitHub Actions 中手动运行 **Native iOS UI validation**。
+在 GitHub Actions 中手动运行 [Native iOS UI validation](https://github.com/ithtelab/campus-schedule-native/actions/workflows/native-ui.yml)，选择待验证的分支和范围。常规推送不触发这项验证。
 
-工作流为 `.github/workflows/native-ui.yml`：
+| 验证范围 | 用途 |
+| --- | --- |
+| `ink` | 两台模拟器并行执行。一个任务导出墨间深浅色页面、人物与组件布局，另一个执行内存数据检查和全部交互用例。 |
+| `week-ink` | 15 种周课表布局，并检查切周、五天与七天、单日加课、冲突、搜索、设置分类、取消删除课程、待办、新建学期、首启与深浅色切换。 |
+| `release-check` | 检查浅色空课表「导入课表」与「手动添加」入口、个人数据模式首启、iCloud 开关和隐私政策。 |
+| `course-links` | 从外部链接打开本次课程，核对多个冲突课程能否分别访问。 |
+| `campus-style`、`appearance-check` | 检查人物互动、静态模式、纪念日置顶、深浅色切换及导入。 |
+| `exam-tasks`、`smart-agenda` | 分别验证考试和课程待办流程、跨学期待办跳转。 |
+| `full` | 运行完整的传统截图流程。墨间专项验收另选 `ink`。 |
+
+工作流定义见 [native-ui.yml](../.github/workflows/native-ui.yml)。主要步骤如下。
 
 1. 用 Node 生成并检查 Xcode 工程。
 2. `swift test` 验证共享规则。
@@ -14,24 +24,23 @@
 4. 启动已安装的 iOS 27+ iPhone 模拟器，执行 `capture-ui.sh`。
 5. 上传模拟器 APP、截图、检查结果和日志，产物保留三天。
 
-使用 GitHub 官方 `xcode-27` 预览镜像，运行开始时记录实际 Xcode 与模拟器版本；如果环境缺失要求的 SDK/运行时则明确失败，不退回旧 SDK。每次作业最长 20 分钟，不配置额外付费预算，不自动购买任何订阅。账号额度或平台限制仍可能阻止执行。
+工作流使用 `xcode-27` 镜像，运行时记录实际 Xcode 与模拟器版本。墨间截图和首启检查会在启动模拟器前编译画面检查工具。每个作业最多 55 分钟，其中截图、交互和导出附件共用 45 分钟。
 
-## 本轮切换原因
+## 早期环境记录
 
 2026-10-30，EAS 上传后提示当前账号本月免费 iOS 构建额度用尽，因此本次没有创建可编译的 EAS 构建。它与 Apple Developer Program 会员无关。未购买 Expo 订阅；改用用户已登录的 GitHub 账号和私有仓库。
 
 连接器支持读写仓库与读取构建结果，但当前没有创建仓库或手动启动工作流的接口。这些必要操作通过已登录的 GitHub CLI 完成，令牌未写入工程或工作流。
 
-## 新增原生验收证据
+## 墨间验收结果
 
-- `campus-assets-test.txt`：实际从 APP 包读取人物图集，并由 UIKit 找到注册的手写字体。
-- `today-scrolled-*.png`：今日页滚动到底部后的排版（课程卡片已改为随页滚动，不再吸顶）。
-
-- 大字体、长文本、进行中、今日结束、空课表等截图仅证明对应页面的渲染；不能替代完整交互与真机测试。
+- `ink-review` 包含 SwiftUI 截图及三份实时活动布局测量记录。检查长课名、辅助大字和三种角色时要同时查看测量结果与画面。
+- `ink-interaction-images` 包含交互截图、附件索引、测试汇总及内存数据检查结果。需要诊断失败时再下载 `ink-interaction-proof` 的完整结果包。
+- `native-ios-ui-proof` 包含模拟器 App、构建与运行日志及对应任务的截图。首次使用请核对浅色和深色空课表中两个入口的实际行为。
 
 ## 交付边界
 
-当前工作流不上传 TestFlight，不发布 App Store，不生成可直接安装到 iPhone 的签名 IPA。应用标识和 App Group 仍是占位值，正式签名需后续配置。无签名模拟器的 App Group 限制和实时活动后台生命周期仍按原验证记录保留，不由本次 UI 验收替代。
+这项工作流仅生成无签名的模拟器产物。真机架构编译与签名上传由独立的 [TestFlight 工作流](../.github/workflows/testflight.yml) 执行。系统组件与灵动岛截图复用扩展视图，在模拟容器里排版。真实系统托管、App Group 共享、iCloud 跨设备和后台结束时机需按[真机内测清单](真机内测清单.md)另行验收。
 
 ## 官方来源
 
