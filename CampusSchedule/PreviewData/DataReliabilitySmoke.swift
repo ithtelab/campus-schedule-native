@@ -72,6 +72,53 @@ import Foundation
         check(!store.courses.contains { $0.id == late.id }, "new period boundary")
         check(!store.exceptions.contains { $0.courseID == late.id }, "removed course exceptions")
         check(store.courses.allSatisfy { $0.weeks.allSatisfy { (1...16).contains($0) } }, "clamped weeks")
+        // A completion alert may outlive a later edit or delete on another screen.
+        check(store.setTaskCompletion(true, matching: pending, termID: sourceTerm), "mark task complete")
+        var checked = pending
+        checked.isCompleted = true
+        var renamed = checked
+        renamed.title = "修订后再提交"
+        check(store.updateCourseTask(renamed, termID: sourceTerm), "update completed task")
+        check(!store.setTaskCompletion(false, matching: checked, termID: sourceTerm)
+              && store.courseTasks.contains(renamed), "stale undo cannot overwrite a later edit")
+        check(store.updateCourseTask(renamed, termID: sourceTerm, deleting: true)
+              && !store.setTaskCompletion(false, matching: renamed, termID: sourceTerm)
+              && !store.courseTasks.contains(where: { $0.id == renamed.id }), "undo cannot restore a deleted task")
+
+        let calendarStore = PreviewStore(testingInMemory: true)
+        let term = calendarStore.activeTermID
+        let day = calendarStore.date(week: 15, day: course.weekday)
+        let target = calendarStore.date(week: 18, day: 5)
+        let originalID = "\(course.id):\(Int(day.timeIntervalSince1970))"
+        if let item = calendarStore.occurrences.first(where: { $0.id == originalID }),
+           let movedStart = ScheduleRules.date(day: target, time: "08:15"),
+           let movedEnd = ScheduleRules.date(day: target, time: "09:50") {
+            let same = CourseException(courseID: course.id, day: day, start: item.start, end: item.end, room: item.room)
+            check(calendarStore.updateCourseException(same, termID: term)
+                  && calendarStore.occurrences.first(where: { $0.id == originalID })?.wasRescheduled == false,
+                  "unchanged session keeps normal presentation")
+            let move = CourseException(courseID: course.id, day: day, start: movedStart, end: movedEnd, room: "C406")
+            check(calendarStore.updateCourseException(move, termID: term), "move session to a later week")
+            let projection = calendarStore.occurrences.first(where: { $0.id == originalID })
+                .flatMap { calendarStore.displayCourse($0, in: term) }
+            check(projection?.sourceID == course.id && projection?.wasRescheduled == true
+                  && projection?.room == "C406" && projection?.originalRoom == item.room
+                  && projection?.weekday == 5 && projection?.startTime == "08:15",
+                  "new room, time and original session link agree")
+            var shortened = course
+            shortened.weeks.remove(15)
+            check(!calendarStore.saveCourse(shortened, replacingExisting: true, termID: term),
+                  "editing source weeks preserves adjustment")
+            check(!calendarStore.applyAcademicSettings(termID: term, name: calendarStore.semesterName,
+                  start: calendarStore.semesterStart, weeks: 16, periods: calendarStore.periods)
+                  && calendarStore.totalWeeks == 20 && calendarStore.exceptions.contains(move),
+                  "shorter term must not silently drop a moved session")
+        } else { check(false, "session for rescheduling exists") }
+        let overlap = calendarStore.date(week: 8)
+        let placeholder = calendarStore.addTerm(name: "我的学期", start: overlap)
+        check(placeholder != term && calendarStore.systemTermID(at: overlap) == term
+              && calendarStore.systemReminderOccurrences(at: overlap).contains { $0.termID == term },
+              "empty initial term cannot shadow the real timetable")
         let original = Data("unreadable-original".utf8)
         let damaged = PreviewStore(testingInMemory: true, recoveryTestData: original)
         damaged.courses.append(course)

@@ -29,11 +29,14 @@ struct CourseRoomChange: View {
                 .accessibilityAddTraits(.isHeader)
             if shortLabels && typeSize <= .xLarge && appearance.density.showsCharacter {
                 ViewThatFits(in: .horizontal) {
-                    doors.frame(minWidth: 248)
+                    VStack(spacing: 10) {
+                        doors.frame(minWidth: 248)
+                        if current != code(current) {
+                            Text(current).font(.headline).textSelection(.enabled)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     addressLines
-                }
-                if current != code(current) {
-                    Text(current).font(.headline).textSelection(.enabled)
                 }
             } else {
                 addressLines
@@ -57,7 +60,7 @@ struct CourseRoomChange: View {
                 .accessibilityLabel("新教室 \(voiceLabel(current))")
                 .textSelection(.enabled)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("原教室")
+                Text("原教室").accessibilityHidden(true)
                 Text(previous).strikethrough().accessibilityIdentifier("course.now.originalRoom")
                     .accessibilityLabel("原教室 \(voiceLabel(previous))")
             }
@@ -95,6 +98,7 @@ struct CourseRoomChange: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("走向新教室")
+                            .accessibilityIdentifier("course.now.character")
                             .sensoryFeedback(.selection, trigger: stepping) { _, moving in moving }
                         } else {
                             student(height: height)

@@ -56,7 +56,8 @@ struct CourseEditorView: View {
             }), change.cancelled || (change.start != nil && change.end != nil) { continue }
             guard let start = ScheduleRules.date(day: day, time: selectedPeriods.start.start),
                   let end = ScheduleRules.date(day: day, time: selectedPeriods.end.end) else { continue }
-            for other in others where other.courseID != editing?.id && other.start < end && other.end > start {
+            let editingID = editing.map { "\($0.id):\(Int(day.timeIntervalSince1970))" }
+            for other in others where other.id != editingID && other.start < end && other.end > start {
                 if let editing, editing.weekday == weekday, editing.weeks.contains(week),
                    let oldStart = ScheduleRules.date(day: day, time: editing.startTime),
                    let oldEnd = ScheduleRules.date(day: day, time: editing.endTime),
@@ -88,7 +89,7 @@ struct CourseEditorView: View {
                     TextField("任课教师（选填）", text: $teacher)
                 } header: { Text("课程信息") }
 
-                Section("上课时间") {
+                Section {
                     if template != nil, let term {
                         let date = Binding(get: { min(term.endDate, max(term.startDate, makeupDate)) },
                                            set: { makeupDate = $0 })
@@ -112,6 +113,9 @@ struct CourseEditorView: View {
                         LabeledContent("对应时间", value: "\(selectedPeriods.start.start)–\(selectedPeriods.end.end)")
                             .foregroundStyle(.secondary)
                     }
+                } header: { Text("上课时间") }
+                footer: {
+                    if let overlap { Label(overlap, systemImage: "exclamationmark.circle").foregroundStyle(.primary) }
                 }
 
                 Section {
@@ -147,9 +151,6 @@ struct CourseEditorView: View {
                     footer: { Text("已选择 \(weeks.count) 个教学周。指定周次适合短学期课程或集中授课。") }
                 }
 
-                if let overlap {
-                    Section { Label(overlap, systemImage: "exclamationmark.circle").foregroundStyle(.primary) }
-                }
             }
             .navigationTitle(template != nil ? "添加一次补课" : editing == nil ? "添加课程" : "编辑课程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -187,7 +188,8 @@ struct CourseEditorView: View {
                     customWeeks = [min(totalWeeks, max(1, ScheduleRules.week(on: store.now, semesterStart: term.startDate)))]
                 }
                 #if targetEnvironment(simulator)
-                if store.isPreview && ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] == "course" {
+                if editing == nil && template == nil && store.isPreview &&
+                    ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] == "course" {
                     title = "线性代数"; room = "教学楼 A · 206"; teacher = "李老师"; frequency = "双周"
                 }
                 #endif

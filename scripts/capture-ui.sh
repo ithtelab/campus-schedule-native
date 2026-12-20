@@ -73,6 +73,8 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
   capture_ink widget-off boy off 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW=home
   capture_ink live-cat cat light 9:41 SIMCTL_CHILD_CAMPUS_LIVE_PREVIEW=1
   for report in screenshots/ink-live-1-*-layout.txt screenshots/live-layout-test.txt; do
+    cat "$report"
+    echo
     if ! grep -q '^PASS' "$report" || grep -q '^FAIL' "$report"; then
       echo "Live Activity layout verification failed in $report" >&2
       exit 1

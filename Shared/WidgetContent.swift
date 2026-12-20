@@ -215,7 +215,7 @@ struct InkWidgetDesktop: View {
                 if canDraw && typeSize <= .xLarge && story.seat == nil {
                     Spacer(minLength: 1)
                     artwork.frame(maxWidth: .infinity)
-                        .frame(minHeight: 0, idealHeight: 48, maxHeight: 56, alignment: .bottom)
+                        .frame(minHeight: interaction == nil ? 0 : 44, idealHeight: 48, maxHeight: 56, alignment: .bottom)
                         .layoutPriority(-1)
                 }
             }
@@ -262,7 +262,7 @@ struct InkWidgetDesktop: View {
             if !story.detail.isEmpty || story.seat != nil {
                 InkWidgetDetails(story: story, splitSeat: small && story.seat != nil)
                     .font(small ? .caption.weight(.medium) : .subheadline.weight(.medium))
-                    .foregroundStyle(story.counter ? .secondary : .primary)
+                    .foregroundStyle(story.counter ? HierarchicalShapeStyle.secondary : .primary)
                     .layoutPriority(2)
             }
             if !small, let extra = story.extra, !extra.isEmpty, typeSize <= .xLarge {
@@ -362,7 +362,7 @@ struct ScheduleWidgetContent: View {
         }
         let state = course.wasRescheduled ? "本次调整 · " : ""
         let status = active ? "正在上课 · \(clock(course))" : state + clock(course)
-        let kind: InkSceneKind = active ? .desk : (sameDay ? .corridor : .reading)
+        let kind = InkSceneKind.course(course, now: entry.date)
         let place = change(course) == nil ? room : "本次改到 \(room)"
         return InkWidgetStory(status: status, headline: course.title, detail: place, scene: kind,
                               smallScene: sameDay ? nil : .sunrise, extra: teacher)
@@ -416,7 +416,7 @@ struct ScheduleWidgetContent: View {
         let prefix = overlap ? "冲突" : change(item) != nil ? "改到" : ""
         return HStack(spacing: 5) {
             if large && entry.appearance.density.showsCharacter {
-                InkBadge(symbol: .course(item.title), size: 27, inverted: entry.inkHighlightsChange)
+                InkBadge(symbol: .course(item.title), size: 27)
             }
             Text(time).monospacedDigit().layoutPriority(1)
             Text(item.title).fontWeight(.medium)
@@ -428,7 +428,7 @@ struct ScheduleWidgetContent: View {
             Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
         }
         .font(large ? .subheadline : .caption)
-        .foregroundStyle(large ? .primary : .secondary)
+        .foregroundStyle(large ? HierarchicalShapeStyle.primary : .secondary)
         .lineLimit(1).minimumScaleFactor(0.8)
         .frame(maxWidth: .infinity, minHeight: large ? 40 : 21, alignment: .leading)
         .contentShape(Rectangle())
@@ -439,7 +439,7 @@ struct ScheduleWidgetContent: View {
         let initial = entry.courses.isEmpty
         let title = initial ? "课表还空着" : "暂时没有课"
         let message = InkWidgetStory(status: "课间册", headline: title,
-                                     detail: initial ? "打开添加课程" : "把时间留给自己",
+                                     detail: initial ? "从今日页添加课程" : "把时间留给自己",
                                      scene: initial ? .empty : .bench)
         switch family {
         case .accessoryInline:

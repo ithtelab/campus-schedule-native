@@ -45,9 +45,11 @@ struct CourseTaskSection: View {
     private func taskRow(_ task: CourseTask) -> some View {
         HStack(spacing: 6) {
             Button {
-                var updated = task
-                updated.isCompleted.toggle()
-                save(updated)
+                if store.setTaskCompletion(!task.isCompleted, matching: task, termID: termID) {
+                    feedback += 1
+                } else {
+                    actionError = store.errorMessage ?? "待办已更新或移除，请确认后重试。"
+                }
             } label: {
                 Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
@@ -82,16 +84,12 @@ struct CourseTaskSection: View {
         }
         .disabled(store.storageReadOnly)
         .swipeActions(allowsFullSwipe: false) {
-            Button("删除待办", systemImage: "trash", role: .destructive) { save(task, deleting: true) }
+            Button("删除待办", systemImage: "trash", role: .destructive) {
+                if !store.updateCourseTask(task, termID: termID, deleting: true) {
+                    actionError = store.errorMessage ?? "请确认课程仍在原学期。"
+                }
+            }
                 .disabled(store.storageReadOnly)
-        }
-    }
-
-    private func save(_ task: CourseTask, deleting: Bool = false) {
-        if store.updateCourseTask(task, termID: termID, deleting: deleting) {
-            feedback += 1
-        } else {
-            actionError = store.errorMessage ?? "请确认课程仍在原学期。"
         }
     }
 }

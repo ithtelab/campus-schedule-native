@@ -51,10 +51,13 @@ enum MilestoneWidgetSelection {
     /// 未指定事件时取最近的一个；指定的事件已被删除时返回 nil，
     /// 让组件显示空状态，而不是继续展示一个打不开的旧链接。
     static func pick(from milestones: [Milestone], id: String?, now: Date) -> Milestone? {
-        let visible = MilestoneCounter.sorted(milestones, now: now)
-            .filter { !MilestoneCounter.read($0, now: now).isHidden(expiry: $0.expiry) }
-        if let id { return visible.first { $0.id == id } }
-        return visible.first
+        if let id {
+            guard let event = milestones.first(where: { $0.id == id }),
+                  !MilestoneCounter.read(event, now: now).isHidden(expiry: event.expiry) else { return nil }
+            return event
+        }
+        return MilestoneCounter.sorted(milestones, now: now)
+            .first { !MilestoneCounter.read($0, now: now).isHidden(expiry: $0.expiry) }
     }
 }
 

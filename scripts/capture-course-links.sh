@@ -38,6 +38,8 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|ink|course-links|exam-tasks)$ ]]; the
   sleep 3
   data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
   cp "$data_path/Documents/data-reliability-smoke.txt" screenshots/data-reliability-smoke.txt
+  cat screenshots/data-reliability-smoke.txt
+  echo
   grep -q '^PASS' screenshots/data-reliability-smoke.txt
   xcrun simctl terminate booted "$bundle_id"
 fi

@@ -47,7 +47,15 @@ struct SmartAgendaWidgetContent: View {
         case .course: item.changedRoom == nil ? .course(item.title) : .moved
         case .exam: .exam
         case .task: .task
-        case .milestone: item.milestoneCategory == .relationship ? .love : .milestone
+        case .milestone:
+            switch item.milestoneCategory {
+            case .relationship: .love
+            case .birthday: .birthday
+            case .graduation: .graduation
+            case .enrollment: .enrollment
+            case .exam: .exam
+            case .personal, .custom, nil: .milestone
+            }
         }
     }
 
@@ -81,7 +89,7 @@ struct SmartAgendaWidgetContent: View {
             }
             let active = item.urgency == .happening
             return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
-                                  scene: active ? .desk : .corridor,
+                                  scene: active ? .desk : (item.urgency == .imminent ? .corridor : .reading),
                                   smallScene: item.urgency == .upcoming ? .sunrise : nil,
                                   spoken: item.accessibilityText)
         case .task:

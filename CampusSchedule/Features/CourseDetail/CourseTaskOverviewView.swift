@@ -8,6 +8,7 @@ struct CourseTaskOverviewView: View {
     @State private var addingCourse = false
     @State private var showingCourse: Row?
     @State private var actionError: String?
+    @State private var feedback = 0
 
     private struct Row: Identifiable {
         let term: TermSummary
@@ -78,6 +79,7 @@ struct CourseTaskOverviewView: View {
             }
             .navigationTitle("待办总览")
             .navigationBarTitleDisplayMode(.inline)
+            .sensoryFeedback(.selection, trigger: feedback)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
                 if hasCourses {
@@ -106,12 +108,12 @@ struct CourseTaskOverviewView: View {
     private func taskRow(_ row: Row) -> some View {
         HStack(spacing: 8) {
             Button {
-                var task = row.task
-                task.isCompleted.toggle()
-                if !store.updateCourseTask(task, termID: row.term.id) { actionError = saveError }
+                if store.setTaskCompletion(!row.task.isCompleted, matching: row.task, termID: row.term.id) {
+                    feedback += 1
+                } else { actionError = saveError }
             } label: {
                 Image(systemName: row.task.isCompleted ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).frame(width: 44, height: 44)
+                    .font(.title3).frame(width: 44, height: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.task.isCompleted ? "将\(row.task.title)标为未完成" : "完成\(row.task.title)")
@@ -130,6 +132,7 @@ struct CourseTaskOverviewView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .disabled(store.storageReadOnly)
             .accessibilityHint("编辑待办")
             .accessibilityIdentifier("course-task.overview.edit.\(row.term.id).\(row.course.id).\(row.task.title)")
         }
@@ -143,6 +146,7 @@ struct CourseTaskOverviewView: View {
         .contextMenu {
             Button("查看课程", systemImage: "book") { showingCourse = row }
             Button("编辑待办", systemImage: "pencil") { editing = row }
+                .disabled(store.storageReadOnly)
         }
     }
 }

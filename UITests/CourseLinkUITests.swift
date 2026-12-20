@@ -224,7 +224,9 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "ink-search-rescheduled-room")
         changed.tap()
         XCTAssertTrue(app.navigationBars["课程详情"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["程序设计"].waitForExistence(timeout: 5))
+        let title = app.staticTexts["course.now.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "程序设计")
     }
 
     @MainActor func testAppearanceSwitchesAndDarkImport() {
@@ -336,6 +338,7 @@ final class CourseLinkUITests: XCTestCase {
         app.launch()
         let monday = app.buttons["today.day.0"]
         XCTAssertTrue(monday.waitForExistence(timeout: 12))
+        XCTAssertTrue(monday.isSelected)
         for index in 0..<7 {
             XCTAssertTrue(app.buttons["today.day.\(index)"].isHittable)
         }
@@ -343,12 +346,18 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(focus.exists)
         let back = app.buttons["today.return"]
         XCTAssertFalse(back.exists)
-        app.buttons["today.day.1"].tap()
+        let tuesday = app.buttons["today.day.1"]
+        tuesday.tap()
         XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(tuesday.isSelected)
+        XCTAssertFalse(focus.exists)
+        let course = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "程序设计")).firstMatch
+        XCTAssertTrue(course.waitForExistence(timeout: 5))
         capture(app, name: "ink-day-preview")
         back.tap()
         XCTAssertTrue(back.wait(for: \.exists, toEqual: false, timeout: 5))
         XCTAssertTrue(focus.waitForExistence(timeout: 5))
+        XCTAssertTrue(monday.isSelected)
         let finished = app.buttons["today.finished"]
         reveal(finished, in: app)
         finished.tap()
@@ -479,10 +488,12 @@ final class CourseLinkUITests: XCTestCase {
         reveal(boy, in: app)
         boy.tap()
         XCTAssertTrue(boy.isSelected)
-        let notebook = app.buttons["appearance.theme.notebook"]
-        reveal(notebook, in: app)
-        notebook.tap()
-        XCTAssertTrue(notebook.isSelected)
+        for id in ["appearance.theme.chalkboard", "appearance.texture.paper", "appearance.theme.notebook"] {
+            let texture = app.buttons[id]
+            reveal(texture, in: app, towardTop: id == "appearance.texture.paper")
+            texture.tap()
+            XCTAssertTrue(texture.isSelected)
+        }
         reveal(theme, in: app, towardTop: true)
         XCTAssertEqual(theme.label, "墨间")
         capture(app, name: "appearance-notebook-light")

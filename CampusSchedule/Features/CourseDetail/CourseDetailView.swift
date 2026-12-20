@@ -2,7 +2,6 @@ import SwiftUI
 
 struct CourseDetailView: View {
     let course: DemoCourse
-    var character: CampusCharacterPlayer? = nil
     var tasksOnly = false
     var onClose: (() -> Void)? = nil
     var linkedTermID: String? = nil

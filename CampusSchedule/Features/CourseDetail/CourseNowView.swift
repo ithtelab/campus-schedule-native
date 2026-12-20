@@ -19,7 +19,6 @@ struct CourseSessionHeader: View {
     let original: DemoCourse
     let termID: String
     @Environment(PreviewStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var previousRoom: String? {
         guard item.wasRescheduled, let previous = item.originalRoom,
@@ -95,12 +94,8 @@ struct CourseSessionHeader: View {
             if let previousRoom {
                 CourseRoomChange(previous: previousRoom, current: item.room, appearance: store.appearance)
             } else {
-                if store.appearance.density.showsCharacter && !typeSize.isAccessibilitySize {
-                    InkScene(kind: scene(now: now), persona: store.appearance.persona, density: store.appearance.density,
-                             ink: .primary, paper: DesignSystem.inkCard)
-                        .frame(height: 86)
-                        .accessibilityHidden(true)
-                }
+                let kind = InkSceneKind.course(item, now: now)
+                TodayInkScene(kind: kind, height: 86, identifier: "course.now.character").id(kind)
                 Text(item.room.isEmpty ? "地点待确认" : item.room)
                     .font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("course.now.room")
@@ -128,12 +123,6 @@ struct CourseSessionHeader: View {
         .padding(18)
         .frame(maxWidth: .infinity)
         .background(DesignSystem.inkCard, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-    }
-
-    private func scene(now: Date) -> InkSceneKind {
-        if now >= item.end { return .bench }
-        if now >= item.start { return .desk }
-        return ScheduleRules.calendar.isDate(now, inSameDayAs: item.start) ? .corridor : .sunrise
     }
 
     private func timingNote(now: Date) -> String {
