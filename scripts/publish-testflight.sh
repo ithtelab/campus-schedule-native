@@ -84,6 +84,13 @@ for bundle, identifier in [(app, config['ios']['bundleIdentifier']), (app / 'Plu
         assert (bundle / 'PRIVACY.md').is_file(), 'Offline privacy policy missing'
         binary = (bundle / info['CFBundleExecutable']).read_bytes()
         assert not any(marker in binary for marker in (b'math-mon', b'preview-term', b'clean-launch-smoke.txt')), 'Simulator fixtures leaked into the device app'
+        # Check the signed executable, not simulator code or accessibility tests.
+        # The old notification ID remains in use only to clear pending requests.
+        retired = ('试发一条提醒', '通知可正常送达。', '开始本次实时活动')
+        for label in retired:
+            for encoding in ('utf-8', 'utf-16-le'):
+                assert label.encode(encoding) not in binary, 'Retired course or test action in device build: ' + label
+        print('PASS: no test notification copy or retired course action in device executable')
         transport = info.get('NSAppTransportSecurity', {})
         assert transport.get('NSAllowsArbitraryLoadsInWebContent') is True, 'Packaged academic WebView HTTP compatibility is missing'
         assert transport.get('NSAllowsArbitraryLoads') is not True, 'General ATS must stay enabled'
