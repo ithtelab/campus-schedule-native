@@ -3,7 +3,7 @@ set -euo pipefail
 
 mkdir -p screenshots
 bundle_id=$(node -p "JSON.parse(require(\"fs\").readFileSync(\"app.json\",\"utf8\")).expo.ios.bundleIdentifier")
-xcrun simctl bootstatus booted -b
+if [[ "${CAMPUS_SIMULATOR_READY:-}" != 1 ]]; then xcrun simctl bootstatus booted -b; fi
 xcrun simctl list devices booted --json > screenshots/simulator.json
 xcodebuild -version > screenshots/xcode.txt
 
@@ -51,7 +51,10 @@ capture_ink() {
 }
 
 if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(ink|week-ink|release-check)$ && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
-  xcrun swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
+  if [[ ! -x build/check-ink-frame || scripts/check-ink-frame.swift -nt build/check-ink-frame ]]; then
+    mkdir -p build
+    xcrun --sdk macosx swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
+  fi
 fi
 
 if [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then

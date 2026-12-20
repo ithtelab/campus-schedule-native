@@ -17,4 +17,4 @@ process.stdout.write(selected.udid);
 trap 'xcrun simctl shutdown "$simulator_id" >/dev/null 2>&1 || true' EXIT
 xcrun simctl boot "$simulator_id"
 xcrun simctl bootstatus "$simulator_id" -b
-bash scripts/capture-ui.sh
+CAMPUS_SIMULATOR_READY=1 bash scripts/capture-ui.sh

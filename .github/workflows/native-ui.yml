@@ -18,7 +18,7 @@ permissions:
 jobs:
   native-ui:
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -36,8 +36,13 @@ jobs:
           node scripts/check-preview-config.mjs
       - name: Test shared rules and compile app with widgets
         run: bash scripts/build-native-simulator.sh 2>&1 | tee native-build.log
+      - name: Prepare the screenshot check before starting the simulator
+        if: matrix.phase == 'gallery' || inputs.focus == 'release-check'
+        run: xcrun --sdk macosx swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
       - name: Capture native UI and verify interactions
-        timeout-minutes: 32
+        # Native tests also export the xcresult attachments. This can take
+        # several minutes after XCTest reports its last result.
+        timeout-minutes: 45
         env:
           CAMPUS_UI_FOCUS: ${{ inputs.focus }}
           CAMPUS_INK_PHASE: ${{ matrix.phase }}
