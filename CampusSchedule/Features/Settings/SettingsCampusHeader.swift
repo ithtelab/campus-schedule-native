@@ -11,28 +11,30 @@ struct SettingsCampusHeader: View {
                 HStack(spacing: 6) {
                     Text("人物与主题").font(.title3.weight(.semibold))
                     Image(systemName: "chevron.right").font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.7)).accessibilityHidden(true)
+                        .foregroundStyle(DesignSystem.inkNote).accessibilityHidden(true)
                 }
                 Text(store.showsCharacter ? "\(store.appearance.persona.title) · \(store.appearance.theme.title)" : "\(store.appearance.theme.title) · 无装饰")
-                    .font(.subheadline).foregroundStyle(.white.opacity(0.82))
+                    .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(.white)
+            .foregroundStyle(DesignSystem.inkTitle)
             .multilineTextAlignment(.leading)
             if store.showsCharacter && typeSize <= .xxLarge {
                 InkScene(kind: currentScene, persona: store.appearance.persona, density: store.appearance.density,
-                         ink: .white, paper: DesignSystem.inkFocus, compact: true)
-                    .frame(width: 105, height: 67)
+                         ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper, compact: true)
+                    .frame(minWidth: 92, maxWidth: typeSize > .large ? 115 : 140)
+                    .frame(height: 91)
+                    .padding(.horizontal, 5)
+                    .padding(.bottom, 4)
+                    .background { CampusDrawingPaper(theme: store.appearance.theme) }
+                    .clipShape(.rect(cornerRadius: 15, style: .continuous))
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 17)
-        .padding(.vertical, 14)
-        .background {
-            DesignSystem.inkFocus
-            if store.showsCharacter { CampusTexture(theme: store.appearance.theme, ink: .white) }
-        }
+        .padding(.leading, 17).padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .background(DesignSystem.inkCard)
         .contentShape(.rect)
     }
 

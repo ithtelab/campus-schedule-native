@@ -10,10 +10,19 @@ enum DesignSystem {
     static let background = Color(uiColor: .systemBackground)
     static let surface = Color(uiColor: .secondarySystemBackground)
     static let paper = Color(uiColor: .systemBackground)
-    /// 墨间以灰阶分开画布、纸面和焦点卡。焦点卡在两种模式中都使用白字。
-    static let inkCanvas = monochrome(light: 0.947, dark: 0)
-    static let inkCard = monochrome(light: 1, dark: 0.106)
-    static let inkFocus = monochrome(light: 0.118, dark: 0.133)
+    /// Keep text on paper and use a keyline for emphasis. A selected class never
+    /// changes the polarity of its title, room, or course symbol.
+    static let inkCanvas = monochrome(light: 0.947, dark: 0.048)
+    static let inkCard = monochrome(light: 1, dark: 0.138)
+    static let inkFocus = monochrome(light: 1, dark: 0.19)
+    static let inkSelected = monochrome(light: 0.912, dark: 0.245)
+    static let inkTitle = monochrome(light: 0.075, dark: 0.975)
+    static let inkNote = monochrome(light: 0.295, dark: 0.82)
+
+    /// Hair, the cap and the cut-outs of the ink figure retain their original
+    /// polarity at night. Only the drawing gets this dimmed paper, never the text.
+    static let drawingPaper = monochrome(light: 1, dark: 0.646)
+    static let drawingInk = monochrome(light: 0.085, dark: 0.045)
 
     private static func monochrome(light: CGFloat, dark: CGFloat) -> Color {
         Color(uiColor: UIColor { traits in
@@ -27,6 +36,23 @@ enum DesignSystem {
     static let cornerRadius: CGFloat = 18
     static func hand(_ size: CGFloat, relativeTo style: Font.TextStyle = .title2) -> Font {
         .custom("MaShanZheng-Regular", size: size, relativeTo: style)
+    }
+}
+
+/// The paper is opaque so the paper colour used for paths matches their surroundings.
+struct CampusDrawingPaper: View {
+    var theme: CampusTheme? = nil
+
+    var body: some View {
+        ZStack {
+            DesignSystem.drawingPaper
+            if let theme {
+                CampusTexture(theme: theme, ink: DesignSystem.drawingInk)
+                    .opacity(0.6)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

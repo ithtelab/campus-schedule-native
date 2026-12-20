@@ -285,14 +285,13 @@ struct WeekScheduleView: View {
     private var emptyTermGuide: some View {
         VStack(spacing: 0) {
             if store.showsCharacter && !typeSize.isAccessibilitySize {
-                WeekArtButton(scene: .planning, dark: true)
+                WeekArtButton(scene: .planning)
                     .frame(maxWidth: 260)
                     .frame(height: 140)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                     .background {
-                        DesignSystem.inkFocus
-                        CampusTexture(theme: store.appearance.theme, ink: .white)
+                        CampusDrawingPaper(theme: store.appearance.theme)
                     }
             }
             VStack(spacing: 9) {

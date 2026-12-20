@@ -31,6 +31,9 @@ struct CourseRoomChange: View {
                 ViewThatFits(in: .horizontal) {
                     VStack(spacing: 10) {
                         doors.frame(minWidth: 248, idealWidth: 248, maxWidth: 370)
+                            .padding(.vertical, 12)
+                            .background { CampusDrawingPaper() }
+                            .clipShape(.rect(cornerRadius: 16, style: .continuous))
                         if current != code(current) {
                             Text(current).font(.headline).textSelection(.enabled)
                                 .accessibilityHidden(true)
@@ -64,7 +67,7 @@ struct CourseRoomChange: View {
                 Text(previous).strikethrough().accessibilityIdentifier("course.now.originalRoom")
                     .accessibilityLabel("原教室 \(voiceLabel(previous))")
             }
-            .font(.subheadline).foregroundStyle(.secondary)
+            .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
         }
         .multilineTextAlignment(.center)
     }
@@ -87,9 +90,10 @@ struct CourseRoomChange: View {
                         .frame(width: width * 0.28, height: height * 0.78)
                     ZStack(alignment: .bottom) {
                         Image(systemName: "arrow.right")
-                            .font(.title2.weight(.light))
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(DesignSystem.drawingInk)
                             .frame(maxHeight: .infinity, alignment: .center)
-                            .offset(y: -height * 0.06)
+                            .offset(y: -height * 0.17)
                             .accessibilityHidden(true)
                         if allowsStep {
                             Button { stepping = true } label: {
@@ -109,7 +113,7 @@ struct CourseRoomChange: View {
                         .frame(width: width * 0.39, height: height)
                 }
                 .padding(.horizontal, width * 0.045)
-                Rectangle().fill(.primary).frame(height: 1.25)
+                Rectangle().fill(DesignSystem.drawingInk).frame(height: 1.25)
                     .accessibilityHidden(true)
             }
             .frame(width: width, height: height, alignment: .bottom)
@@ -120,10 +124,10 @@ struct CourseRoomChange: View {
     }
 
     private func student(height: CGFloat) -> some View {
-        InkFigure(persona: appearance.persona, pose: .walk, ink: .primary, paper: DesignSystem.inkCard,
+        InkFigure(persona: appearance.persona, pose: .walk, ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper,
                   response: stepping)
-            .frame(width: height * 0.26, height: height * 0.41)
-            .offset(x: stepping && allowsStep ? height * 0.10 : 0)
+            .frame(width: height * 0.31, height: height * 0.51)
+            .offset(x: stepping && allowsStep ? height * 0.048 : 0)
             .animation(allowsStep ? .easeInOut(duration: 0.32) : nil, value: stepping)
             .accessibilityHidden(true)
     }
@@ -131,10 +135,11 @@ struct CourseRoomChange: View {
     private func doorway(_ room: String, old: Bool) -> some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let archColor = old ? Color.primary.opacity(0.09) : Color.primary
-            let labelColor = old ? Color.primary.opacity(0.67) : DesignSystem.inverse
+            let ink = DesignSystem.drawingInk
+            let labelColor = ink.opacity(old ? 0.82 : 1)
             ZStack(alignment: .top) {
-                DoorArch().fill(archColor)
+                DoorArch().fill(ink.opacity(old ? 0.035 : 0.085))
+                DoorArch().stroke(ink.opacity(old ? 0.36 : 0.96), lineWidth: old ? 1 : 1.8)
                 Text(code(room))
                     .font(.system(size: size.width * 0.25, weight: old ? .medium : .bold, design: .rounded))
                     .lineLimit(1).minimumScaleFactor(0.5).strikethrough(old)

@@ -261,8 +261,10 @@ struct TodayView: View {
                     VStack(spacing: 8) {
                         if store.showsCharacter && !typeSize.isAccessibilitySize {
                             InkScene(kind: .exam, persona: store.appearance.persona, density: store.appearance.density,
-                                     ink: .white, paper: DesignSystem.inkFocus)
-                                .frame(height: 88)
+                                     ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper)
+                                .frame(height: 118)
+                                .background { CampusDrawingPaper(theme: store.appearance.theme) }
+                                .clipShape(.rect(cornerRadius: 15))
                         }
                         Text(session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考")
                             .font(.subheadline)
@@ -270,7 +272,7 @@ struct TodayView: View {
                         if !session.location.isEmpty { Text(session.location).font(.headline) }
                         Text("\(ScheduleRules.time(session.end)) 结束").font(.footnote)
                     }
-                    .foregroundStyle(.white).multilineTextAlignment(.center)
+                    .foregroundStyle(DesignSystem.inkTitle).multilineTextAlignment(.center)
                     .padding(20).frame(maxWidth: .infinity)
                     .background(DesignSystem.inkFocus, in: .rect(cornerRadius: 27))
                 }.buttonStyle(CampusPressStyle()).accessibilityIdentifier("today.focus")

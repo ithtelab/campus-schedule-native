@@ -4,7 +4,6 @@ import SwiftUI
 /// backgrounding the app or disabling motion cancels it, including the return stroke.
 struct TodayInkScene: View {
     let kind: InkSceneKind
-    var dark = false
     var height: CGFloat = 102
     var identifier = "today.character"
     @Environment(PreviewStore.self) private var store
@@ -36,6 +35,8 @@ struct TodayInkScene: View {
                 }
             }
             .frame(height: height)
+            .background { CampusDrawingPaper(theme: store.appearance.theme) }
+            .clipShape(.rect(cornerRadius: 15, style: .continuous))
             .task(id: gesture) {
                 guard gesture != 0, interactive, phase == .active else { return }
                 withAnimation(.easeInOut(duration: 0.45)) { responding = true }
@@ -51,8 +52,7 @@ struct TodayInkScene: View {
     }
     private var art: some View {
         InkScene(kind: kind, persona: store.appearance.persona, density: store.appearance.density,
-                 ink: dark ? Color.white : Color.primary,
-                 paper: dark ? DesignSystem.inkFocus : DesignSystem.inkCard, response: responding)
+                 ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper, response: responding)
     }
 }
 
@@ -84,7 +84,7 @@ struct TodayCourseFocus: View {
     var body: some View {
         VStack(spacing: 0) {
             if !moved {
-                TodayInkScene(kind: kind, dark: true, height: 106).id(kind)
+                TodayInkScene(kind: kind, height: 130).padding(.horizontal, 12).id(kind)
             }
             Button(action: open) {
                 VStack(spacing: 7) {
@@ -92,7 +92,7 @@ struct TodayCourseFocus: View {
                         if moved { Image(systemName: "arrow.turn.up.right") }
                         Text(eyebrow)
                     }
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.84))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(DesignSystem.inkNote)
                     Text(model.headline).font(.title.weight(.semibold))
                     HStack(spacing: 5) {
                         Text(subtitle).font(.body.weight(.medium)).monospacedDigit()
@@ -105,9 +105,9 @@ struct TodayCourseFocus: View {
                             Text(NowStatus.shorten(original)).strikethrough()
                         }
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.74))
+                        .foregroundStyle(DesignSystem.inkNote)
                     } else if active, let note = model.note {
-                        Text(note).font(.caption).foregroundStyle(.white.opacity(0.82))
+                        Text(note).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                     }
                 }
                 .multilineTextAlignment(.center)
@@ -116,21 +116,23 @@ struct TodayCourseFocus: View {
                 .padding(.vertical, 14)
                 .contentShape(.rect)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(DesignSystem.inkTitle)
             .buttonStyle(CampusPressStyle())
             .accessibilityIdentifier("today.focus")
             .accessibilityHint("查看课程详情")
             if moved {
-                TodayInkScene(kind: .stairs, dark: true, height: 82)
+                TodayInkScene(kind: .stairs, height: 109).padding(.horizontal, 12)
             }
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .background {
-            DesignSystem.inkFocus
-            if store.showsCharacter { CampusTexture(theme: store.appearance.theme, ink: .white) }
-        }
+        .background(DesignSystem.inkFocus)
         .clipShape(.rect(cornerRadius: 29, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 29, style: .continuous)
+                .strokeBorder(DesignSystem.inkTitle.opacity(0.15), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .fixedSize(horizontal: false, vertical: true)
     }
 }

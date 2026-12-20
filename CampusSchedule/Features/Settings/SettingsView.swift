@@ -96,6 +96,7 @@ struct SettingsView: View {
             .buttonStyle(CampusPressStyle())
             .accessibilityLabel("人物与主题")
             .accessibilityValue(store.showsCharacter ? store.appearance.persona.title : "人物已隐藏")
+            Divider().padding(.horizontal, 16)
             Menu {
                 Picker("显示模式", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { mode in

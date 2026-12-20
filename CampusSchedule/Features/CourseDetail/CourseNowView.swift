@@ -75,7 +75,7 @@ struct CourseSessionHeader: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(dateLabel)
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
                 HStack(alignment: .center, spacing: 13) {
                     if store.showsCharacter && !typeSize.isAccessibilitySize {
                         InkBadge(symbol: .course(item.title), size: 38)
@@ -94,7 +94,7 @@ struct CourseSessionHeader: View {
                     Text(time).font(.body.weight(.semibold)).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                     if !info.isEmpty {
-                        Text(info).font(.subheadline).foregroundStyle(.secondary)
+                        Text(info).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -108,9 +108,9 @@ struct CourseSessionHeader: View {
                     .padding(.horizontal, 15).padding(.vertical, 14)
             } else {
                 let kind = InkSceneKind.course(item, now: now)
-                TodayInkScene(kind: kind, dark: true, height: 96, identifier: "course.now.character")
+                TodayInkScene(kind: kind, height: 127, identifier: "course.now.character")
                     .id(kind)
-                    .background(DesignSystem.inkFocus)
+                    .padding(.horizontal, 15)
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: "mappin.and.ellipse").font(.body.weight(.semibold))
                         .accessibilityHidden(true)
@@ -123,18 +123,18 @@ struct CourseSessionHeader: View {
                 .padding(.horizontal, 19).padding(.vertical, 14)
             }
             if let originalTime {
-                Text("原定 \(originalTime)").font(.footnote).foregroundStyle(.secondary)
+                Text("原定 \(originalTime)").font(.footnote).foregroundStyle(DesignSystem.inkNote)
                     .padding(.horizontal, 19).padding(.bottom, 10)
             }
             Divider().padding(.horizontal, 18)
             VStack(alignment: .leading, spacing: 8) {
                 if isLiveTerm {
-                    Text(timingNote(now: now)).font(.subheadline.weight(.semibold).monospacedDigit())
+                    Text(timingNote(now: now)).font(.body.weight(.semibold).monospacedDigit())
                 } else if let semester = store.termContents[termID] {
                     Text(semester.name).font(.subheadline.weight(.medium))
                 }
                 if previousRoom != nil || originalTime != nil {
-                    Text("只调整这一次，其他周照常。").font(.footnote).foregroundStyle(.secondary)
+                    Text("只调整这一次，其他周照常。").font(.footnote).foregroundStyle(DesignSystem.inkNote)
                 }
                 if ongoing {
                     let progress = now.timeIntervalSince(item.start) / max(1, item.end.timeIntervalSince(item.start))
@@ -150,6 +150,7 @@ struct CourseSessionHeader: View {
             .padding(.horizontal, 19).padding(.vertical, 13)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(DesignSystem.inkTitle)
         .background(DesignSystem.inkCard)
         .clipShape(.rect(cornerRadius: 24, style: .continuous))
     }

@@ -132,7 +132,7 @@ struct WeekDaySheet: View {
         let summary = [course.title, "\(course.startTime) 至 \(course.endTime)", room,
                        original.map { "原教室 \($0)" } ?? "", note]
             .filter { !$0.isEmpty }.joined(separator: "，")
-        let muted = ongoing ? Color.white.opacity(0.8) : Color.secondary
+        let muted = DesignSystem.inkNote
         return Button { route = .detail(course) } label: {
             HStack(spacing: 10) {
                 layout {
@@ -147,7 +147,7 @@ struct WeekDaySheet: View {
                         .monospacedDigit().fixedSize()
                     }
                     if !stacked && store.showsCharacter {
-                        InkBadge(symbol: .course(course.title), size: 32, inverted: ongoing)
+                        InkBadge(symbol: .course(course.title), size: 32)
                             .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 5) {
@@ -167,9 +167,16 @@ struct WeekDaySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(muted).accessibilityHidden(true)
             }
-            .foregroundStyle(ongoing ? Color.white : Color.primary)
+            .foregroundStyle(DesignSystem.inkTitle)
             .padding(16)
             .background(ongoing ? DesignSystem.inkFocus : DesignSystem.inkCard, in: .rect(cornerRadius: 18))
+            .overlay {
+                if ongoing {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(DesignSystem.inkTitle.opacity(0.8), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(CampusPressStyle())

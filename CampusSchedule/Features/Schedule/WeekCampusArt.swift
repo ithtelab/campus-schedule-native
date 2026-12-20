@@ -44,15 +44,18 @@ struct WeekCampusArt: View {
         let cat = persona == .cat
         switch scene {
         case .arrival:
-            return (.walk, response ? (cat ? 35 : 41) : 30, 69, cat ? 94 : 62)
+            return (.walk, response ? (cat ? 35 : 40) : 32, 69, cat ? 103 : 65)
         case .changed:
-            return (.walk, response ? (cat ? 27 : 31) : 25, 69, cat ? 78 : 62)
+            return (.walk, response ? (cat ? 30 : 34) : 29, 69, cat ? 94 : 65)
         case .studying:
-            return (.reading, 33, 69.7, 85)
+            // InkFigure draws the desktop at 98% of the frame height.
+            let height: CGFloat = 92
+            return (.reading, 33, 69 + height * 0.02, height)
         case .rest:
-            return (.seated, 43, 69.6, 64)
+            let height: CGFloat = 67
+            return (.seated, 44, 44 + height * 0.4, height)
         case .planning:
-            return (.standing, 29, 69, cat ? 86 : 63)
+            return (.standing, 29, 69, cat ? 88 : 65)
         }
     }
 }
@@ -67,11 +70,11 @@ private struct WeekCampusDrawing {
     func draw(_ scene: WeekCampusScene) {
         switch scene {
         case .arrival:
-            sun(x: 61, y: response ? 12 : 17)
-            tower(x: 94, baseline: 69, scale: 1)
+            sun(x: 66, y: response ? 12 : 17)
+            tower(x: 95, baseline: 69, scale: 0.86)
             if rich { tree(x: 122, ground: 69, height: 28) }
         case .changed:
-            tower(x: 103, baseline: 69, scale: 0.76)
+            tower(x: 106, baseline: 69, scale: 0.66)
             if rich { sun(x: 70, y: 13) }
             signpost()
         case .studying:
@@ -84,7 +87,7 @@ private struct WeekCampusDrawing {
         if scene != .rest { line([(1, 69), (127, 69)], weight: 1.4) }
     }
 
-    private func line(_ points: [(CGFloat, CGFloat)], weight: CGFloat = 1,
+    private func line(_ points: [(CGFloat, CGFloat)], weight: CGFloat = 1.25,
                       color: Color? = nil) {
         var path = Path()
         path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
@@ -106,7 +109,7 @@ private struct WeekCampusDrawing {
     private func sun(x: CGFloat, y: CGFloat) {
         if rich {
             let light = GraphicsContext.Shading.radialGradient(
-                Gradient(colors: [ink.opacity(0.28), ink.opacity(0)]),
+                Gradient(colors: [ink.opacity(0.15), ink.opacity(0)]),
                 center: CGPoint(x: x, y: y), startRadius: 4, endRadius: 15)
             context.fill(Path(ellipseIn: CGRect(x: x - 15, y: y - 15, width: 30, height: 30)), with: light)
         }
@@ -126,23 +129,23 @@ private struct WeekCampusDrawing {
         block(-29, 38, 58, 2, ink.opacity(0.85))
         for x: CGFloat in [-24, -17, 13, 20] {
             block(x, 44, 4, 7, paper, radius: 0.7)
-            if rich { block(x, 54, 4, 6, ink.opacity(0.78), radius: 0.7) }
+            if rich { block(x, 54, 4, 6, ink.opacity(0.55), radius: 0.7) }
         }
         block(-10, 20, 20, 44, paper)
-        block(-10, 20, 20, 44, ink.opacity(0.82))
-        block(-12, 36, 24, 2, ink)
-        block(-12, 19, 24, 2, ink)
+        block(-10, 20, 20, 44, ink.opacity(0.64))
+        block(-12, 36, 24, 2, ink.opacity(0.8))
+        block(-12, 19, 24, 2, ink.opacity(0.8))
         var roof = Path()
         roof.addLines([CGPoint(x: -11, y: 18), CGPoint(x: 0, y: 3), CGPoint(x: 11, y: 18)])
         roof.closeSubpath()
-        context.fill(roof, with: .color(ink))
+        context.fill(roof, with: .color(ink.opacity(0.76)))
         if rich {
             line([(0, 0), (0, 5)], weight: 1.25)
             line([(0, 4), (-4, 17)], color: paper.opacity(0.78))
             for x: CGFloat in [-6, -1, 4] { block(x, 41, 2, 7, paper, radius: 1) }
         }
         disc(0, 28, 6.7, paper)
-        line([(0, 24), (0, 28), (3, 30)], weight: 1.6)
+        line([(0, 24), (0, 28), (3, 30)], weight: 2)
         block(-4, 51, 8, 13, paper, radius: 4)
         block(-4, 56, 8, 8, paper)
     }
@@ -156,17 +159,17 @@ private struct WeekCampusDrawing {
     }
 
     private func signpost() {
-        line([(62, 31), (62, 69)], weight: 2.4)
+        line([(70, 31), (70, 69)], weight: 2.4)
         var arrow = Path()
-        arrow.addLines([CGPoint(x: 51, y: 32), CGPoint(x: 70, y: 32), CGPoint(x: 77, y: 39),
-                        CGPoint(x: 70, y: 46), CGPoint(x: 51, y: 46)])
+        arrow.addLines([CGPoint(x: 59, y: 32), CGPoint(x: 78, y: 32), CGPoint(x: 85, y: 39),
+                        CGPoint(x: 78, y: 46), CGPoint(x: 59, y: 46)])
         arrow.closeSubpath()
         context.fill(arrow, with: .color(ink))
-        line([(56, 39), (70, 39)], weight: 1.8, color: paper)
-        line([(67, 36), (70, 39), (67, 42)], weight: 1.8, color: paper)
+        line([(64, 39), (78, 39)], weight: 1.8, color: paper)
+        line([(75, 36), (78, 39), (75, 42)], weight: 1.8, color: paper)
         if rich {
-            line([(52, 69), (50, 64)], weight: 1.5)
-            line([(53, 69), (56, 62)], weight: 1.5)
+            line([(60, 69), (58, 64)], weight: 1.5)
+            line([(61, 69), (64, 62)], weight: 1.5)
         }
     }
 
@@ -210,7 +213,7 @@ private struct WeekCampusDrawing {
         tower(x: 107, baseline: 69, scale: 0.72)
         if rich { sun(x: 64, y: 10) }
         block(55, 23, 44, 46, paper, radius: 6)
-        block(56, 24, 41, 45, ink, radius: 6)
+        block(56, 24, 41, 45, ink.opacity(0.76), radius: 6)
         block(58, 35, 37, 32, paper, radius: 4)
         for x: CGFloat in [65, 87] {
             block(x - 2, 19, 4, 11, paper, radius: 2)

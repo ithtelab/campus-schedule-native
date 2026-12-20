@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A single session drives both the black tile on the timetable and this summary.
+/// A single session drives both the outlined timetable cell and this summary.
 /// Previewing a different week must never show a countdown for today's class.
 struct WeekInkHeader: View {
     let plan: InkWeek
@@ -47,18 +47,19 @@ struct WeekInkHeader: View {
                         Image(systemName: "arrow.turn.up.right").accessibilityHidden(true)
                     }
                     Text(changedTime ? "已调课 · \(when)" : when)
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.caption).foregroundStyle(.white.opacity(0.83))
+                .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                 HStack(spacing: 6) {
                     Text(heading).font(.title3.weight(.bold))
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .minimumScaleFactor(0.86)
                     Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.8)).accessibilityHidden(true)
+                        .foregroundStyle(DesignSystem.inkNote).accessibilityHidden(true)
                 }
                 Text(subtitle).font(.subheadline.weight(.medium)).monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(DesignSystem.inkTitle)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .minimumScaleFactor(0.88)
             }
@@ -67,7 +68,7 @@ struct WeekInkHeader: View {
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .contentShape(.rect)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(DesignSystem.inkTitle)
         .buttonStyle(CampusPressStyle())
         .accessibilityLabel([when, item.title, time, moved ? "改到 \(room)" : room].joined(separator: "，"))
         .accessibilityHint("查看这一次的课程详情")
@@ -91,12 +92,12 @@ struct WeekInkHeader: View {
             if teachingDays > 0 {
                 Text("\(teachingDays) 天有课 · \(7 - teachingDays) 天无课")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(DesignSystem.inkNote)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(.white)
+        .foregroundStyle(DesignSystem.inkTitle)
         .accessibilityElement(children: .combine)
     }
 
@@ -104,19 +105,25 @@ struct WeekInkHeader: View {
         HStack(spacing: 8) {
             if let item = plan.focus { lesson(item) } else { overview }
             if store.showsCharacter && typeSize <= .xxLarge {
-                WeekArtButton(scene: scene, dark: true)
-                    .frame(width: typeSize > .large ? 99 : 120, height: 69)
+                WeekArtButton(scene: scene)
+                    .frame(minWidth: 102, maxWidth: typeSize > .large ? 114 : 140)
+                    .frame(height: typeSize > .large ? 66 : 81)
+                    .padding(4)
+                    .background { CampusDrawingPaper(theme: store.appearance.theme) }
+                    .clipShape(.rect(cornerRadius: 15, style: .continuous))
                     .id(scene)
             }
         }
         .padding(.leading, 17)
-        .padding(.trailing, 14)
-        .padding(.vertical, 11)
-        .background {
-            DesignSystem.inkFocus
-            if store.showsCharacter { CampusTexture(theme: store.appearance.theme, ink: .white) }
-        }
+        .padding(.trailing, 10)
+        .padding(.vertical, 9)
+        .background(DesignSystem.inkFocus)
         .clipShape(.rect(cornerRadius: 23, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 23, style: .continuous)
+                .strokeBorder(DesignSystem.inkTitle.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -125,7 +132,6 @@ struct WeekInkHeader: View {
 /// animations. A change of week or scene cancels the previous interaction.
 struct WeekArtButton: View {
     let scene: WeekCampusScene
-    let dark: Bool
     @Environment(PreviewStore.self) private var store
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -138,8 +144,8 @@ struct WeekArtButton: View {
 
     private var art: some View {
         WeekCampusArt(persona: store.appearance.persona, density: store.appearance.density,
-                      scene: scene, ink: dark ? .white : .primary,
-                      paper: dark ? DesignSystem.inkFocus : DesignSystem.inkCard,
+                      scene: scene, ink: DesignSystem.drawingInk,
+                      paper: DesignSystem.drawingPaper,
                       response: interactive && response)
     }
 

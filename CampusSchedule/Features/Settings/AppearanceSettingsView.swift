@@ -168,11 +168,13 @@ struct AppearanceSettingsView: View {
             .frame(height: 112)
             .overlay {
                 InkScene(kind: rehearsal.scene, persona: store.appearance.persona, density: store.appearance.density,
-                         ink: .primary, paper: DesignSystem.inkCard, response: responding)
+                         ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper, response: responding)
                     .frame(maxWidth: 460)
                     .id("\(rehearsal.rawValue)-\(store.appearance.persona.rawValue)-\(responding)")
                     .transition(.opacity)
             }
+            .background { CampusDrawingPaper(theme: store.appearance.theme) }
+            .clipShape(.rect(cornerRadius: 14, style: .continuous))
             .animation(interactive ? .easeInOut(duration: 0.22) : nil, value: responding)
             .animation(interactive ? .easeInOut(duration: 0.22) : nil, value: rehearsal)
             .contentShape(Rectangle())
@@ -195,16 +197,17 @@ struct AppearanceSettingsView: View {
 
     private func personaButton(_ persona: CampusPersona, stacked: Bool) -> some View {
         let selected = persona == store.appearance.persona
-        let plate = selected ? DesignSystem.inkFocus : DesignSystem.inkCanvas
-        let foreground: Color = selected ? .white : .primary
+        let plate = selected ? DesignSystem.inkSelected : DesignSystem.inkCard
         let layout = stacked ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 6))
         return Button {
             store.appearance.persona = persona
         } label: {
             layout {
                 InkFigure(persona: persona, pose: persona == .cat ? .seated : .walk,
-                          ink: foreground, paper: plate)
-                    .frame(width: 46, height: 70)
+                          ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper)
+                    .frame(width: 52, height: 80)
+                    .padding(4)
+                    .background(DesignSystem.drawingPaper, in: .rect(cornerRadius: 12))
                     .accessibilityHidden(true)
                 Text(persona.title)
                     .font(stacked ? .body : .footnote.weight(.medium))
@@ -223,8 +226,11 @@ struct AppearanceSettingsView: View {
                         .accessibilityHidden(true)
                 }
             }
-            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(selected ? Color.primary : .clear) }
-            .foregroundStyle(foreground)
+            .overlay {
+                RoundedRectangle(cornerRadius: 15).strokeBorder(
+                    selected ? DesignSystem.inkTitle : DesignSystem.rule, lineWidth: selected ? 1.65 : 0.8)
+            }
+            .foregroundStyle(DesignSystem.inkTitle)
             .contentShape(Rectangle())
         }
         .buttonStyle(CampusPressStyle())

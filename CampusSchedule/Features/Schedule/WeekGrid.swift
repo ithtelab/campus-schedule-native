@@ -120,8 +120,8 @@ struct WeekLessonTile: View {
     private var compact: Bool { width < 55 }
     private var short: Bool { height < 74 }
     private var inset: CGFloat { compact ? 3 : 6 }
-    private var foreground: Color { emphasized ? DesignSystem.inverse : .primary }
-    private var note: Color { foreground.opacity(emphasized ? 0.86 : 0.74) }
+    private var foreground: Color { DesignSystem.inkTitle }
+    private var note: Color { emphasized ? DesignSystem.inkTitle : DesignSystem.inkNote }
     private var badge: String? { course.wasRescheduled ? "调课" : course.weekPattern.badge }
     private var tag: String? {
         if conflict { return "冲突" }
@@ -130,7 +130,7 @@ struct WeekLessonTile: View {
         return badge + (badge.count == 1 ? "周" : "")
     }
     private var background: Color {
-        if emphasized { return .primary }
+        if emphasized { return DesignSystem.inkSelected }
         if ended { return Color.primary.opacity(scheme == .dark ? 0.085 : 0.052) }
         return DesignSystem.inkCard
     }
@@ -150,13 +150,13 @@ struct WeekLessonTile: View {
                 topLine(symbol: showSymbol)
             }
             Text(course.title)
-                .font(.system(size: compact ? 12 : 13.5, weight: .semibold))
+                .font(.system(size: compact ? 12 : 14, weight: emphasized ? .bold : .semibold))
                 .lineLimit(short ? 2 : height >= 130 ? 4 : 3)
                 .minimumScaleFactor(compact ? 0.87 : 0.84)
-                .foregroundStyle(foreground.opacity(ended ? 0.68 : 1))
+                .foregroundStyle(ended ? DesignSystem.inkNote : foreground)
                 .layoutPriority(2)
             Text(room)
-                .font(.system(size: compact ? 10 : 11, weight: course.wasRescheduled ? .semibold : .regular))
+                .font(.system(size: compact ? 10.5 : 11.5, weight: course.wasRescheduled || emphasized ? .semibold : .regular))
                 .foregroundStyle(note)
                 .lineLimit(height >= 112 && !showEnd ? 2 : 1)
                 .minimumScaleFactor(0.84)
@@ -179,14 +179,18 @@ struct WeekLessonTile: View {
             if (course.wasRescheduled || conflict) && short {
                 Image(systemName: conflict ? "exclamationmark" : "arrow.turn.up.right")
                     .font(.system(size: 8, weight: .heavy))
-                    .foregroundStyle(emphasized ? Color.primary : DesignSystem.inverse)
+                    .foregroundStyle(DesignSystem.inverse)
                     .frame(width: 12, height: 12).background(foreground, in: Circle())
                     .padding(2)
             }
         }
         .clipShape(.rect(cornerRadius: compact ? 9 : 12, style: .continuous))
         .overlay {
-            if course.wasRescheduled && !emphasized {
+            if emphasized {
+                RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
+                    .strokeBorder(DesignSystem.inkTitle.opacity(0.88), lineWidth: active ? 2 : 1.5)
+                    .allowsHitTesting(false)
+            } else if course.wasRescheduled {
                 RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.68), style: StrokeStyle(lineWidth: 1.2, dash: [4, 2]))
             }
@@ -201,7 +205,6 @@ struct WeekLessonTile: View {
                         .foregroundStyle(note)
                 } else {
                     InkBadge(symbol: .course(course.title), size: compact ? 14 : 16)
-                        .environment(\.colorScheme, emphasized ? (scheme == .dark ? .light : .dark) : scheme)
                 }
             }
             if let tag {
