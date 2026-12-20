@@ -102,8 +102,7 @@ public enum NowStatus {
 
     /// 统计某一周的完成情况。
     static func weekProgress(for occurrences: [CourseOccurrence],
-                                    week: Int, semesterStart: Date, now: Date) -> WeekProgress {
-        let calendar = ScheduleRules.calendar
+                             week: Int, semesterStart: Date, now: Date) -> WeekProgress {
         let inWeek = occurrences.filter {
             ScheduleRules.week(on: $0.start, semesterStart: semesterStart) == week
         }

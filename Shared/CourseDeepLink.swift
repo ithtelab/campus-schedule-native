@@ -51,8 +51,14 @@ enum CourseDeepLink {
 
     /// Keep a tapped instance pinned even after it ends; stale keys must not silently open another class.
     static func occurrence(for target: Target, in items: [CourseOccurrence], now: Date) -> CourseOccurrence? {
-        let matches = items.filter { $0.courseID == target.courseID }
-        if let id = target.occurrenceID { return matches.first { $0.id == id } }
+        let matches = items.filter {
+            $0.courseID == target.courseID && (target.termID == nil || $0.termID == target.termID)
+        }
+        if let id = target.occurrenceID {
+            let instances = matches.filter { $0.id == id }
+            // 旧活动链接没有学期。出现多个同名课次时不能凭数组顺序打开另一学期。
+            return instances.count == 1 ? instances.first : nil
+        }
         return ScheduleRules.next(in: matches, now: now)
     }
 }

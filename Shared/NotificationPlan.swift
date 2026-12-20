@@ -42,7 +42,7 @@ enum NotificationPlan {
                      endEnabled: Bool, endLead: Int, limit: Int = 60) -> [CourseReminder] {
         var events: [CourseReminder] = []
         for course in courses where course.remindersEnabled {
-            let key = course.termID.map { "\($0.utf8.count):\($0).\(course.id)" } ?? course.id
+            let key = course.occurrenceKey.identifier
             let destination = CourseDeepLink.url(courseID: course.courseID, termID: course.termID, occurrenceID: course.id)
             if enabled {
                 events.append(.init(date: course.start.addingTimeInterval(-Double(max(0, lead) * 60)),

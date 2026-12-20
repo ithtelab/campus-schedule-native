@@ -2,6 +2,7 @@ import SwiftUI
 import Observation
 import UIKit
 
+#if targetEnvironment(simulator)
 enum CampusCharacterStyle: String, CaseIterable {
     case boy, girl
 }
@@ -222,10 +223,15 @@ struct CampusCharacter: View {
     }
 }
 
+#endif
+
 struct CampusPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.campusSuppressMotion) private var suppressMotion
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: configuration.isPressed)
+        let still = reduceMotion || suppressMotion
+        configuration.label.scaleEffect(configuration.isPressed && !still ? 0.975 : 1)
+            .opacity(configuration.isPressed && still ? 0.76 : 1)
+            .animation(still ? nil : .easeOut(duration: 0.13), value: configuration.isPressed)
     }
 }

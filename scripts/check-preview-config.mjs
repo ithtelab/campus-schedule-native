@@ -18,6 +18,8 @@ assert.ok(read('ios/CampusSchedule-Info.plist').includes('<key>CampusAppGroup</k
 assert.ok(read('ios/Widgets-Info.plist').includes('<key>CampusAppGroup</key>'));
 assert.ok(read('ios/CampusSchedule.entitlements').includes('$(CAMPUS_APP_GROUP)'));
 assert.ok(project.includes('ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;'));
+assert.ok(project.includes('"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "LegacyCampus.xcassets";'));
+assert.ok(!project.includes('/* widgetart */'), '组件只使用墨间矢量图');
 assert.ok(readFileSync(resolve(root, 'CampusSchedule/Resources/CampusArtwork.xcassets/AppIcon.appiconset/AppIcon.png')).length > 1000);
 assert.ok(project.includes(`IPHONEOS_DEPLOYMENT_TARGET = "${app.extra.nativePreview.minimumIOSVersion}";`));
 assert.ok(read('ios/Podfile').includes(`platform :ios, '${app.extra.nativePreview.minimumIOSVersion}'`));

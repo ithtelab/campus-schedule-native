@@ -1,5 +1,10 @@
 import Foundation
 
+extension CourseOccurrenceKey {
+    /// 110.1 的记录只存原课次 ID（以日期时间戳结尾）。后缀区分新旧记录。
+    var dismissalID: String { termID == nil ? occurrenceID : identifier + "|ended" }
+}
+
 enum CourseLivePlan {
     enum Phase: Equatable, Sendable {
         case upcoming, inClass, ended, needsUpdate
@@ -7,6 +12,20 @@ enum CourseLivePlan {
 
     enum CompactValue: Equatable, Sendable {
         case room(String), endsAt(String), ended, needsUpdate
+    }
+
+    /// 旧版没有学期的收起记录只能迁移到唯一匹配的课次，避免一条记录屏蔽两个学期。
+    static func scopedDismissals(_ stored: Set<String>, in items: [CourseOccurrence],
+                                 fallbackTermID: String?) -> Set<String> {
+        guard !stored.isEmpty else { return [] }
+        let legacy = Dictionary(grouping: items.filter { stored.contains($0.id) }, by: \.id)
+        var result = stored
+        for (id, candidates) in legacy {
+            result.remove(id)
+            let keys = Set(candidates.map { $0.occurrenceKey.resolvingTerm(fallbackTermID) })
+            if keys.count == 1, let key = keys.first { result.insert(key.dismissalID) }
+        }
+        return result
     }
 
     /// staleDate 只标记内容过期。遇到时钟回拨或旧版本快照，按实际结束时刻判断是否下课。
@@ -73,9 +92,7 @@ enum CourseLivePlan {
         course.start < course.end && now >= earliestStart(for: course, lead: lead) && now < course.end
     }
     static func schedule(items: [CourseOccurrence], now: Date, lead: Int) -> [(course: CourseOccurrence, start: Date)] {
-        let upcoming = items.filter { $0.end > now && $0.start < $0.end }.sorted {
-            $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
-        }
+        let upcoming = items.filter { $0.end > now && $0.start < $0.end }.sorted(by: ScheduleRules.chronological)
         guard let first = upcoming.first else { return [] }
         var plan = [(course: first, start: earliestStart(for: first, lead: lead))]
         let calendar = ScheduleRules.calendar

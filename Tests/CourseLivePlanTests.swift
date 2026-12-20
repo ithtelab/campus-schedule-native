@@ -6,6 +6,35 @@ import Testing
 @Suite struct CourseLivePlanTests {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     func course() -> CourseOccurrence { .init(id: "a", courseID: "a", title: "课", room: "A302", start: start, end: start.addingTimeInterval(5700)) }
+    @Test func activityKeysAndDismissalsStayWithTheRescheduledTerm() {
+        var first = course()
+        first.termID = "春.1"
+        var second = first
+        second.termID = "秋:2"
+        second.start = first.end.addingTimeInterval(60)
+        second.end = second.start.addingTimeInterval(3600)
+        second.wasRescheduled = true
+        let plan = CourseLivePlan.schedule(items: [second, first], now: start, lead: 10)
+        let keys = plan.map { $0.course.occurrenceKey.resolvingTerm(first.termID) }
+        #expect(keys == [first.occurrenceKey, second.occurrenceKey])
+        #expect(Set(keys).count == 2)
+        let stored: Set<String> = [first.occurrenceKey.dismissalID]
+        let excluded = CourseLivePlan.scopedDismissals(stored, in: [second, first], fallbackTermID: first.termID)
+        #expect(excluded == stored)
+        #expect(!excluded.contains(second.occurrenceKey.dismissalID))
+        #expect(course().occurrenceKey.resolvingTerm(second.termID) == second.occurrenceKey)
+    }
+    @Test func legacyDismissalsMigrateOnlyWhenTermIsUnambiguous() {
+        var first = course()
+        first.termID = "A"
+        var second = first
+        second.termID = "B"
+        let stored: Set<String> = [first.id]
+        let unique = CourseLivePlan.scopedDismissals(stored, in: [first], fallbackTermID: second.termID)
+        #expect(unique == [first.occurrenceKey.dismissalID])
+        #expect(CourseLivePlan.scopedDismissals(stored, in: [first, second], fallbackTermID: first.termID).isEmpty)
+        #expect(CourseLivePlan.scopedDismissals(stored, in: [course()], fallbackTermID: nil) == stored)
+    }
     @Test func doesNotStartSixHoursEarly() {
         #expect(!CourseLivePlan.canStartManually(course(), now: start.addingTimeInterval(-21600), lead: 10))
     }

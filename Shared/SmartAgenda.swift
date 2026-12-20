@@ -350,7 +350,7 @@ public enum SmartAgenda {
             detail += " · \(handoff)"
         }
         return SmartAgendaItem(
-            id: "course:" + course.id,
+            id: "course:" + course.occurrenceKey.resolvingTerm(termID).identifier,
             kind: .course,
             status: inProgress ? "正在上课 · \(ScheduleRules.time(course.end)) 下课"
                                : "\(dayLabel(course.start, now: now, calendar: calendar)) \(ScheduleRules.time(course.start))",

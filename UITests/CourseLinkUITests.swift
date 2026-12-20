@@ -344,6 +344,12 @@ final class CourseLinkUITests: XCTestCase {
         }
         let focus = app.descendants(matching: .any)["today.focus"].firstMatch
         XCTAssertTrue(focus.exists)
+        let character = app.buttons["today.character"]
+        XCTAssertTrue(character.isHittable)
+        character.tap()
+        let responded = app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@",
+                                                          "today.character", "已回应")).firstMatch
+        XCTAssertTrue(responded.waitForExistence(timeout: 4))
         let back = app.buttons["today.return"]
         XCTAssertFalse(back.exists)
         let tuesday = app.buttons["today.day.1"]

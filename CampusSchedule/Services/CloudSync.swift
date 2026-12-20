@@ -27,11 +27,13 @@ final class CloudSync {
     private let defaults = UserDefaults.standard
     private var observer: NSObjectProtocol?
     private var onRemoteChange: ((Event) -> Void)?
+    private var accountAuthorizationInvalidated = false
 
     /// 检查这个 App 的键值存储可用性，不以 iCloud 云盘的文件身份判断。
     func requestSync() throws {
         guard !accountChanged else { throw CloudSyncError.accountChanged }
         guard store.synchronize() else { throw CloudSyncError.unavailable }
+        guard !accountChanged else { throw CloudSyncError.accountChanged }
         guard canUseRemote(remoteStamp()) else {
             throw CloudSyncError.cloudCopyRemoved
         }
@@ -45,6 +47,7 @@ final class CloudSync {
         if accountChanged || generation != acceptedGeneration { resetSyncState() }
         try rememberIdentity()
         defaults.set(generation, forKey: Key.acceptedGeneration)
+        accountAuthorizationInvalidated = false
     }
 
     private var acceptedGeneration: String? { defaults.string(forKey: Key.acceptedGeneration) }
@@ -60,10 +63,24 @@ final class CloudSync {
     }
 
     private var accountChanged: Bool {
-        guard let saved = defaults.data(forKey: Key.accountIdentity) else { return false }
-        guard let previous = (try? NSKeyedUnarchiver.unarchiveTopLevelObjectWithData(saved)) as? NSObject,
+        guard !accountAuthorizationInvalidated else { return true }
+        guard defaults.object(forKey: Key.accountIdentity) != nil else { return false }
+        guard let saved = defaults.data(forKey: Key.accountIdentity),
               let current = FileManager.default.ubiquityIdentityToken else { return true }
-        return !previous.isEqual(current)
+
+        // 身份令牌由系统提供，私有实现可能变化。旧存档也只允许以当前令牌类型和基础值类型解码。
+        let tokenClass: AnyClass = type(of: current as AnyObject)
+        if current is NSSecureCoding,
+           let previous = try? NSKeyedUnarchiver.unarchivedObject(
+               ofClasses: [tokenClass, NSString.self, NSData.self, NSNumber.self, NSUUID.self], from: saved
+           ) {
+            return !current.isEqual(previous)
+        }
+        // 旧系统只保证 NSCoding。不要关闭安全解码来读取旧对象；仅当当前令牌重新归档后
+        // 与原字节完全一致才放行。无法确认时保留旧身份，等待用户重新开启同步。
+        guard let encoded = try? NSKeyedArchiver.archivedData(withRootObject: current, requiringSecureCoding: false)
+        else { return true }
+        return encoded != saved
     }
 
     private func rememberIdentity() throws {
@@ -123,6 +140,7 @@ final class CloudSync {
         let stamped = StampedPayload(updatedAt: date, deviceID: deviceID, payload: payload,
                                      deletionGeneration: acceptedGeneration)
         let encoded = try CloudSyncPlan.storageData(stamped)
+        guard !accountChanged else { throw CloudSyncError.accountChanged }
         store.set(encoded, forKey: Key.stamped)
         guard store.synchronize() else { throw CloudSyncError.writeRejected }
         lastSyncedPayload = payload
@@ -139,6 +157,7 @@ final class CloudSync {
         let marker = StampedPayload(updatedAt: Date(), deviceID: deviceID, payload: Data(),
                                     deletionGeneration: generation)
         let encoded = try CloudSyncPlan.storageData(marker)
+        guard !accountChanged else { throw CloudSyncError.accountChanged }
         // Separate key prevents an offline device's queued archive write from erasing the deletion.
         store.set(generation, forKey: Key.deletionGeneration)
         store.set(encoded, forKey: Key.stamped)
@@ -158,20 +177,27 @@ final class CloudSync {
         ) { [weak self] note in
             guard let self else { return }
             let reason = note.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
-            if reason == NSUbiquitousKeyValueStoreAccountChange || self.accountChanged {
-                self.onRemoteChange?(.accountChanged)
-                return
-            }
-            if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
-                self.onRemoteChange?(.quotaExceeded)
-                return
-            }
-            let stamped = self.remoteStamp()
-            if !self.canUseRemote(stamped) {
-                self.onRemoteChange?(.cloudCopyRemoved)
-            } else if let stamped, self.isCurrent(stamped), !stamped.isDeletion, stamped.deviceID != self.deviceID {
-                self.onRemoteChange?(.remote(stamped))
-            }
+            // 上面明确指定了主队列。同步处理账户切换，避免延后到下一次上传之后。
+            MainActor.assumeIsolated { self.handleExternalChange(reason: reason) }
+        }
+    }
+
+    private func handleExternalChange(reason: Int?) {
+        if reason == NSUbiquitousKeyValueStoreAccountChange || accountChanged {
+            // 即使没有云盘令牌，键值存储发出的账户切换通知也立即阻断进行中的同步。
+            accountAuthorizationInvalidated = true
+            onRemoteChange?(.accountChanged)
+            return
+        }
+        if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
+            onRemoteChange?(.quotaExceeded)
+            return
+        }
+        let stamped = remoteStamp()
+        if !canUseRemote(stamped) {
+            onRemoteChange?(.cloudCopyRemoved)
+        } else if let stamped, isCurrent(stamped), !stamped.isDeletion, stamped.deviceID != deviceID {
+            onRemoteChange?(.remote(stamped))
         }
     }
 

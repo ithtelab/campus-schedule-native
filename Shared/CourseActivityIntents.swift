@@ -19,16 +19,35 @@ struct RespondToCampusCharacterIntent: AppIntent {
     }
 }
 
+extension CourseActivityAttributes {
+    var occurrenceKey: CourseOccurrenceKey { .init(termID: termID, occurrenceID: occurrenceID) }
+}
+
 struct EndCourseIntent: LiveActivityIntent {
     static var title: LocalizedStringResource { "结束本次课程活动" }
     @Parameter(title: "课程实例") var occurrenceID: String
+    @Parameter(title: "所属学期") var termID: String?
     init() {}
-    init(id: String) { occurrenceID = id }
-    func perform() async throws -> some IntentResult {
+    init(id: String, termID: String? = nil) {
+        occurrenceID = id
+        self.termID = termID
+    }
+    @MainActor func perform() async throws -> some IntentResult {
+        let matching = Activity<CourseActivityAttributes>.activities.filter { $0.attributes.occurrenceID == occurrenceID }
+        let key: CourseOccurrenceKey
+        if let termID {
+            key = CourseOccurrenceKey(termID: termID, occurrenceID: occurrenceID)
+        } else {
+            // 升级前已渲染的按钮可能只带课次 ID，无法归属时不结束其他学期的活动。
+            let candidates = Set(matching.map(\.attributes.occurrenceKey))
+            guard candidates.count == 1, let only = candidates.first else { return .result() }
+            key = only
+        }
         let defaults = UserDefaults(suiteName: SystemSnapshot.group) ?? .standard
         var ended = Set(defaults.stringArray(forKey: "endedOccurrences") ?? [])
-        ended.insert(occurrenceID); defaults.set(Array(ended), forKey: "endedOccurrences")
-        for activity in Activity<CourseActivityAttributes>.activities where activity.attributes.occurrenceID == occurrenceID {
+        ended.insert(key.dismissalID)
+        defaults.set(Array(ended), forKey: "endedOccurrences")
+        for activity in matching where activity.attributes.occurrenceKey == key {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
         return .result()

@@ -2,6 +2,14 @@
 import UIKit
 import os
 
+private extension CourseActivityAttributes {
+    /// 学期、课程和原课次决定点击目标。调课改了不可更新的属性时应当重新请求活动。
+    func represents(_ item: CourseOccurrence, fallbackTermID: String?) -> Bool {
+        occurrenceKey == item.occurrenceKey.resolvingTerm(fallbackTermID) && courseID == item.courseID
+            && title == item.title && room == item.room && start == item.start && teacher == item.teacher
+    }
+}
+
 @MainActor final class CourseLiveActivities {
     static let shared = CourseLiveActivities()
     private typealias CourseActivity = Activity<CourseActivityAttributes>
@@ -28,7 +36,7 @@ import os
     }
 
     func finish(_ activity: Activity<CourseActivityAttributes>, suppress: Bool) async {
-        if suppress { suppressed.insert(activity.attributes.occurrenceID) }
+        if suppress { suppressed.insert(activity.attributes.occurrenceKey.dismissalID) }
         watchTasks.removeValue(forKey: activity.id)?.cancel()
         pending.removeValue(forKey: activity.id)
         await activity.end(nil, dismissalPolicy: .immediate)
@@ -52,10 +60,11 @@ import os
               scheduledAt.map({ $0 < item.end && $0 >= CourseLivePlan.earliestStart(for: item, lead: lead) }) ?? true
         else { throw StartError.outsideWindow }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw StartError.notAllowed }
-        guard !suppressed.contains(item.id) else { throw StartError.dismissed }
-        if activities.contains(where: { $0.attributes.occurrenceID == item.id }) { return }
+        let key = item.occurrenceKey.resolvingTerm(termID)
+        guard !suppressed.contains(key.dismissalID) else { throw StartError.dismissed }
+        if activities.contains(where: { $0.attributes.represents(item, fallbackTermID: termID) }) { return }
         let attributes = CourseActivityAttributes(occurrenceID: item.id, title: item.title, room: item.room, start: item.start,
-                                                  teacher: item.teacher, courseID: item.courseID, termID: termID)
+                                                  teacher: item.teacher, courseID: item.courseID, termID: key.termID)
         let appearance = appearance ?? SystemSnapshot.readAppearance()
         let activity: CourseActivity
         if let scheduledAt, scheduledAt > now, #available(iOS 26.0, *) {
@@ -92,7 +101,7 @@ import os
             }
             for await state in activity.activityStateUpdates {
                 if Task.isCancelled { break }
-                if state == .dismissed { suppressed.insert(activity.attributes.occurrenceID); break }
+                if state == .dismissed { suppressed.insert(activity.attributes.occurrenceKey.dismissalID); break }
                 if state == .ended { break }
                 // staleDate 不能移除系统卡片。进程仍然运行时立即收起，挂起时等下次唤醒。
                 if state == .stale, activity.content.state.end <= Date() {
@@ -143,24 +152,30 @@ import os
         boundaryTask?.cancel()
         let appearance = appearance ?? SystemSnapshot.readAppearance()
         let allowed = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
-        let excluded = suppressed
+        let stored = suppressed
+        let excluded = CourseLivePlan.scopedDismissals(stored, in: items, fallbackTermID: termID)
+        if stored != excluded { suppressed = excluded }
         let planningTime = Date()
-        let plan = allowed ? CourseLivePlan.schedule(items: items.filter { !excluded.contains($0.id) }, now: planningTime, lead: lead) : []
-        var seen: Set<String> = []
+        let eligible = allowed ? items.filter {
+            $0.end > planningTime && $0.start < $0.end
+                && !excluded.contains($0.occurrenceKey.resolvingTerm(termID).dismissalID)
+        } : []
+        let plan = CourseLivePlan.schedule(items: eligible, now: planningTime, lead: lead)
+        var seen: Set<CourseOccurrenceKey> = []
         for activity in activities {
             guard revision == currentRevision, !Task.isCancelled else { return }
             let attributes = activity.attributes
             let state = activity.content.state
-            guard allowed, let item = items.first(where: { $0.id == attributes.occurrenceID }), item.end > Date(),
-                  !excluded.contains(item.id), attributes.title == item.title, attributes.room == item.room,
-                  attributes.start == item.start, attributes.teacher == item.teacher,
-                  attributes.termID == termID else {
+            let key = attributes.occurrenceKey
+            guard let item = eligible.first(where: { attributes.represents($0, fallbackTermID: termID) }),
+                  item.end > Date() else {
                 await finish(activity, suppress: false)
                 continue
             }
             if #available(iOS 26.0, *), activity.activityState == .pending,
                !plan.contains(where: { entry in
-                   guard entry.course.id == item.id, let scheduledStart = state.scheduledStart else { return false }
+                   guard entry.course.occurrenceKey.resolvingTerm(termID) == key,
+                         let scheduledStart = state.scheduledStart else { return false }
                    return entry.start == scheduledStart || max(entry.start, scheduledStart) <= planningTime
                }) {
                 await finish(activity, suppress: false)
@@ -172,7 +187,7 @@ import os
                 await finish(activity, suppress: false)
                 continue
             }
-            guard seen.insert(item.id).inserted else {
+            guard seen.insert(key).inserted else {
                 await finish(activity, suppress: false)
                 continue
             }
@@ -185,7 +200,7 @@ import os
         guard revision == currentRevision, !Task.isCancelled else { return }
         let active = UIApplication.shared.applicationState == .active
         if active {
-            for entry in plan where !seen.contains(entry.course.id) {
+            for entry in plan where !seen.contains(entry.course.occurrenceKey.resolvingTerm(termID)) {
                 do { try start(entry.course, scheduledAt: entry.start, lead: lead, termID: termID, appearance: appearance) }
                 catch { logger.notice("ActivityKit declined a course activity: \(error.localizedDescription)") }
             }

@@ -1,10 +1,6 @@
 import SwiftUI
 import UIKit
 
-enum CampusPose: Int, CaseIterable {
-    case reading, walking, stretching
-}
-
 private struct CampusSuppressMotionKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -23,6 +19,11 @@ extension EnvironmentValues {
         get { self[CampusSuppressMotionKey.self] }
         set { self[CampusSuppressMotionKey.self] = newValue }
     }
+}
+
+#if targetEnvironment(simulator)
+enum CampusPose: Int, CaseIterable {
+    case reading, walking, stretching
 }
 
 @MainActor
@@ -76,6 +77,8 @@ struct CampusFigure: View {
         }
     }
 }
+
+#endif
 
 struct CampusUnderline: Shape {
     func path(in rect: CGRect) -> Path {

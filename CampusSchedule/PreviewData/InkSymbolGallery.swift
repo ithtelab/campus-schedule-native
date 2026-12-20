@@ -4,6 +4,48 @@ import SwiftUI
 /// 同屏检查图标的深浅色与小尺寸图心，使用正式界面的同一套路径。
 struct InkSymbolGallery: View {
     var body: some View {
+        if ProcessInfo.processInfo.environment["CAMPUS_INK_GALLERY"] == "poses" {
+            figures
+        } else {
+            symbols
+        }
+    }
+
+    private var figures: some View {
+        let scenes: [(InkSceneKind, String)] = [
+            (.corridor, "去上课"), (.stairs, "换教室"), (.desk, "课堂"),
+            (.reading, "自习"), (.homework, "待办"), (.exam, "考试"), (.bench, "下课后")
+        ]
+        let appearance = AppearancePreferences.simulatorPreview
+        return VStack(spacing: 8) {
+            HStack {
+                Text(appearance.persona.title).font(.title3.bold())
+                Spacer()
+                Text("日常　／　轻点后").font(.subheadline)
+            }
+            ForEach(scenes.indices, id: \.self) { index in
+                let pair = scenes[index]
+                let night = index < 3 || index == 5
+                let paper = night ? Color(white: 0.12) : .white
+                VStack(spacing: 1) {
+                    HStack(spacing: 1) {
+                        ForEach([false, true], id: \.self) { isActive in
+                            InkScene(kind: pair.0, persona: appearance.persona, density: .rich,
+                                     ink: night ? .white : .black, paper: paper, response: isActive)
+                                .padding(.horizontal, 7)
+                                .background(paper)
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: 12))
+                    Text(pair.1).font(.caption2)
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var symbols: some View {
         ScrollView {
             VStack(spacing: 16) {
                 HStack(alignment: .firstTextBaseline) {

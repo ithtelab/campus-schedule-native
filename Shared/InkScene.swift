@@ -272,14 +272,21 @@ private struct InkStage: View {
     }
 
     private var shelf: some View {
-        let x = w * (narrow ? 0.1 : 0.29)
-        let size = min(w * 0.52, 92)
+        // Reserve a separate span for the figure. Small widget widths cannot
+        // fit a cup between a stack of books and a backpack as well.
+        let person = kind == .empty
+        let cup = person ? (rich && w >= 210) : (rich || !narrow)
+        let size = min(w * (person ? 0.31 : 0.49), person ? 73 : 92)
+        let blockWidth = size * 1.09 + (cup ? 38 : 0)
+        let figureWidth: CGFloat = person ? 42 : 0
+        let gap: CGFloat = person ? min(26, w * 0.09) : 0
+        let x = max(1, (w - blockWidth - gap - figureWidth) / 2)
         return ZStack(alignment: .topLeading) {
             bookStack(x: x, bottom: 88, width: size)
-            if rich || !narrow { mug(x: x+size+19, bottom: 88) }
+            if cup { mug(x: x + blockWidth - 18, bottom: 88) }
             rule([(0,88), (w,88)])
-            if kind == .empty {
-                figure(.standing, x: w * 0.69, bottom: 88, height: 67)
+            if person {
+                figure(.standing, x: x + blockWidth + gap + figureWidth / 2, bottom: 88, height: 67)
             }
         }
     }

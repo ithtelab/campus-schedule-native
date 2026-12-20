@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+#if targetEnvironment(simulator)
 @MainActor enum CampusSpriteImage {
     static func frame(sheet: CGImage, index: Int, girl: Bool, padded: Bool = true) -> UIImage? {
         guard let rect = CampusSpriteLayout.rect(index: index, girl: girl, width: sheet.width, height: sheet.height),
@@ -51,6 +52,8 @@ import UIKit
         }
     }
 }
+
+#endif
 
 struct CampusBookMark: Shape {
     func path(in rect: CGRect) -> Path {

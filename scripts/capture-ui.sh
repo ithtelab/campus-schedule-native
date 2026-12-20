@@ -35,7 +35,7 @@ capture_ink() {
   fi
 }
 
-if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
+if [[ "${CAMPUS_UI_FOCUS:-full}" == ink && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
   ink_data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
   for appearance in light dark; do
     xcrun simctl ui booted appearance "$appearance"
@@ -55,6 +55,12 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
     capture_ink "07-settings-$appearance-$alternate" "$alternate" rich 9:41 \
       SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=appearance
     capture_ink "08-icons-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_INK_GALLERY=1
+    capture_ink "09-detail-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=moved SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=detail
+    capture_ink "10-week-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=week SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense
+    capture_ink "11-exams-$appearance" "$alternate" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=exams
+    capture_ink "12-milestones-$appearance" cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=milestones
+    capture_ink "13-import-$appearance" "$alternate" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=import
+    capture_ink "14-preferences-$appearance" cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings
     for gallery in home lock large smart-agenda exam milestone accented; do
       capture_ink "widget-$gallery-$appearance-$hero" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW="$gallery"
     done
@@ -64,6 +70,9 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
     done
   done
   xcrun simctl ui booted appearance light
+  for persona in girl boy cat; do
+    capture_ink "poses-$persona" "$persona" rich 9:41 SIMCTL_CHILD_CAMPUS_INK_GALLERY=poses
+  done
   capture_ink today-off boy off 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular
   capture_ink today-static girl light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular SIMCTL_CHILD_CAMPUS_PREVIEW_EFFECTS=staticOnly
   capture_ink today-large-type boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=focus-long SIMCTL_CHILD_CAMPUS_PREVIEW_ACCESSIBILITY=1
@@ -80,6 +89,7 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
       exit 1
     fi
   done
+  if [[ "${CAMPUS_INK_PHASE:-all}" == gallery ]]; then exit 0; fi
 fi
 
 if [[ "${CAMPUS_UI_FOCUS:-full}" != full ]]; then

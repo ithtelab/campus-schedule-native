@@ -207,7 +207,7 @@ public enum ArchiveError: LocalizedError, Equatable {
         case .invalidWeekday(let title, let weekday):
             "课程「\(title)」的星期 \(weekday) 不在 0…6 范围内。"
         case .invalidPeriodRange(let title, let semester):
-            "课程「\(title)」的开始节次不在有效范围内，或结束节次早于开始节次。"
+            "「\(semester)」中课程「\(title)」的开始节次不在有效范围内，或结束节次早于开始节次。"
         case .weeksOutsideTerm(let title, let semester):
             "课程「\(title)」的周次超出「\(semester)」的学期范围。"
         case .duplicateCourseID(let id):

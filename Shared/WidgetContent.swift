@@ -392,12 +392,15 @@ struct ScheduleWidgetContent: View {
     private func itinerary(_ course: CourseOccurrence, story: InkWidgetStory) -> some View {
         let large = family == .systemLarge
         let limit = large ? (typeSize > .xLarge ? 2 : 3) : (typeSize > .xLarge ? 0 : 1)
-        let following = entry.courses.filter { $0.id != course.id && $0.end > entry.date }
-            .sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        let currentKey = course.occurrenceKey.resolvingTerm(entry.termID)
+        let following = entry.courses.filter {
+            $0.end > entry.date && $0.occurrenceKey.resolvingTerm(entry.termID) != currentKey
+        }
+            .sorted(by: ScheduleRules.chronological)
             .prefix(limit)
         return VStack(alignment: .leading, spacing: large ? 9 : 4) {
             InkWidgetDesktop(small: false, story: story, appearance: entry.appearance, interaction: interaction)
-            ForEach(following) { item in
+            ForEach(following, id: \.occurrenceKey) { item in
                 if let url = CourseDeepLink.url(courseID: item.courseID, termID: item.termID ?? entry.termID,
                                                occurrenceID: item.id) {
                     if large { Divider() }

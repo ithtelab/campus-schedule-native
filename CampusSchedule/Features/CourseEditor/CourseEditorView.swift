@@ -19,6 +19,7 @@ struct CourseEditorView: View {
     var editing: DemoCourse? = nil
     var template: DemoCourse? = nil
     var targetTermID: String? = nil
+    var suggestedDay: Date? = nil
     private let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
     private var selectedTermID: String { formTermID ?? targetTermID ?? store.activeTermID }
@@ -185,7 +186,13 @@ struct CourseEditorView: View {
                     case .custom: frequency = "指定"
                     }
                 } else if let term {
-                    customWeeks = [min(totalWeeks, max(1, ScheduleRules.week(on: store.now, semesterStart: term.startDate)))]
+                    if template == nil, let suggestedDay, term.contains(suggestedDay) {
+                        weekday = (ScheduleRules.calendar.component(.weekday, from: suggestedDay) + 5) % 7
+                        customWeeks = [ScheduleRules.week(on: suggestedDay, semesterStart: term.startDate)]
+                        frequency = "指定"
+                    } else {
+                        customWeeks = [min(totalWeeks, max(1, ScheduleRules.week(on: store.now, semesterStart: term.startDate)))]
+                    }
                 }
                 #if targetEnvironment(simulator)
                 if editing == nil && template == nil && store.isPreview &&

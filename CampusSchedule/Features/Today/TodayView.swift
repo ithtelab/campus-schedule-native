@@ -26,6 +26,7 @@ struct TodayView: View {
     }
 
     private struct Completion {
+        let id = UUID()
         var task: CourseTask
         var termID: String
     }
@@ -44,15 +45,30 @@ struct TodayView: View {
                     VStack(alignment: .leading, spacing: 21) {
                         calendarStrip(plan).id("day-start")
                         focusArea(plan)
-                        if let undo { confirmation(undo) }
                         if plan.isToday { milestones }
                         if !plan.remaining.isEmpty {
-                            group(plan.isToday ? "接下来" : dayLabel(plan.date), rows: plan.remaining)
+                            group(plan.isToday ? "接下来" : "当天安排", rows: plan.remaining)
                         }
                         if !plan.finished.isEmpty { finished(plan.finished) }
                         if let upcoming = plan.upcoming { nextDay(upcoming) }
                         if let exam = plan.laterExam { group("近期考试", rows: [.exam(exam)]) }
                         if !plan.otherTasks.isEmpty { group("临近截止", rows: plan.otherTasks.map(InkDay.Row.task)) }
+                        if plan.overdueCount > 0 {
+                            Button { showingTaskOverview = true } label: {
+                                HStack(spacing: 10) {
+                                    InkBadge(symbol: .task, size: 24)
+                                    Text("\(plan.overdueCount) 项待办已逾期").font(.subheadline.weight(.medium))
+                                    Spacer(minLength: 2)
+                                    chevron
+                                }
+                                .frame(minHeight: 50).padding(.horizontal, 16)
+                                .background(DesignSystem.inkCard, in: .rect(cornerRadius: 17))
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(CampusPressStyle())
+                            .accessibilityIdentifier("today.overdue")
+                            .accessibilityHint("打开待办总览")
+                        }
                         if plan.isToday { summary }
                         Color.clear.frame(height: 1).id("agenda-end")
                     }
@@ -63,6 +79,15 @@ struct TodayView: View {
                 }
                 .coordinateSpace(name: "todayScroll")
                 .background(DesignSystem.inkCanvas)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let undo {
+                        confirmation(undo)
+                            .padding(.horizontal, 14).padding(.vertical, 3)
+                            .frame(maxWidth: 620)
+                            .background(.regularMaterial, in: .rect(cornerRadius: 20))
+                            .padding(.horizontal, 15).padding(.bottom, 8)
+                    }
+                }
                 .overlay(alignment: .top) {
                     if focusHidden, case .course(let lesson) = plan.focus, !typeSize.isAccessibilitySize {
                         pinned(lesson)
@@ -113,7 +138,9 @@ struct TodayView: View {
             .sheet(item: $detail) { selected in
                 CourseDetailView(course: selected.course, linkedTermID: selected.termID)
             }
-            .sheet(isPresented: $showingEditor) { CourseEditorView(targetTermID: termID) }
+            .sheet(isPresented: $showingEditor) {
+                CourseEditorView(targetTermID: termID, suggestedDay: selection)
+            }
             .sheet(isPresented: $showingImport) { ImportView() }
             .sheet(isPresented: $showingTaskOverview) { CourseTaskOverviewView() }
             .sheet(isPresented: $pickingDate) { dateSheet }
@@ -121,9 +148,10 @@ struct TodayView: View {
                 Button("知道了", role: .cancel) { message = nil }
             } message: { Text(message ?? "") }
             .sensoryFeedback(.selection, trigger: feedback)
-            .task(id: undo?.task.id) {
-                guard undo != nil else { return }
+            .task(id: undo?.id) {
+                guard let id = undo?.id else { return }
                 do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                guard !Task.isCancelled, undo?.id == id else { return }
                 withAnimation(motion) { undo = nil }
             }
         }
@@ -253,7 +281,6 @@ struct TodayView: View {
             VStack(spacing: 12) {
                 TodayInkScene(kind: .bench, height: 156)
                 Text(emptyTitle(plan)).font(.title2.weight(.semibold))
-                if !plan.isToday { Text(dayLabel(plan.date)).font(.footnote).foregroundStyle(.secondary) }
             }
             .padding(.vertical, 20).padding(.horizontal, 20)
             .frame(maxWidth: .infinity)
@@ -263,6 +290,7 @@ struct TodayView: View {
     private func emptyTitle(_ plan: InkDay) -> String {
         if !plan.isToday { return "这天没有安排" }
         if !plan.courses.isEmpty { return "今天的课上完了" }
+        if plan.overdueCount > 0 { return "今天没课" }
         let hasCompleted = store.courseTasks(in: termID).contains { task in
             task.isCompleted && task.due.map { calendar.isDate($0, inSameDayAs: plan.date) } == true
         }
@@ -340,9 +368,11 @@ struct TodayView: View {
                     .buttonStyle(CampusPressStyle())
                     .accessibilityHint("查看课程详情")
                 case .exam(let exam):
+                    let time = ScheduleRules.time(exam.start)
+                    let sameDay = calendar.isDate(exam.start, inSameDayAs: date)
                     NavigationLink { ExamSessionView(session: exam) } label: {
                         rowContent(symbol: .exam, title: exam.title, note: exam.location.isEmpty ? "考试" : "考试 · \(exam.location)",
-                            time: "\(exam.dateLabel(relativeTo: store.now)) \(ScheduleRules.time(exam.start))")
+                            time: sameDay ? time : "\(exam.dateLabel(relativeTo: store.now)) \(time)")
                     }
                     .buttonStyle(CampusPressStyle())
                 }
@@ -433,7 +463,7 @@ struct TodayView: View {
 
     private func taskCard(_ item: AgendaTask, featured: Bool) -> some View {
         let source = item.termID ?? termID
-        return TodayTaskCard(task: item, now: store.now, featured: featured) {
+        return TodayTaskCard(task: item, now: store.now, featured: featured, displayedDate: date) {
             if let owner = store.course(withID: item.courseID, in: source) {
                 detail = Detail(course: owner, termID: source)
             }
@@ -454,14 +484,16 @@ struct TodayView: View {
         HStack(spacing: 9) {
             Image(systemName: "checkmark.circle").accessibilityHidden(true)
             Text("已完成「\(item.task.title)」").lineLimit(2)
+            Spacer(minLength: 0)
             Button("撤销") {
                 if !store.setTaskCompletion(false, matching: item.task, termID: item.termID) {
                     message = "待办已被修改或删除，无法撤销。"
                 }
                 withAnimation(motion) { undo = nil }
             }
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .buttonStyle(.plain)
+            .layoutPriority(1)
             .fontWeight(.semibold)
             .accessibilityIdentifier("today.undo")
         }

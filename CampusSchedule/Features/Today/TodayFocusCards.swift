@@ -23,10 +23,11 @@ struct TodayInkScene: View {
             Group {
                 if interactive {
                     Button { if !responding { gesture += 1 } } label: {
-                        art.contentShape(.rect)
+                        Color.clear.overlay { art }.contentShape(.rect)
                     }
                     .buttonStyle(CampusPressStyle())
                     .accessibilityLabel(store.appearance.persona.title)
+                    .accessibilityValue(gesture == 0 ? "" : "已回应")
                     .accessibilityHint("轻点回应当前场景")
                     .accessibilityIdentifier(identifier)
                     .sensoryFeedback(.selection, trigger: gesture)
@@ -44,6 +45,7 @@ struct TodayInkScene: View {
             }
             .onChange(of: phase) { if phase != .active { responding = false; gesture = 0 } }
             .onChange(of: interactive) { responding = false; gesture = 0 }
+            .onChange(of: store.appearance.persona) { responding = false; gesture = 0 }
             .onDisappear { responding = false; gesture = 0 }
         }
     }
@@ -70,7 +72,7 @@ struct TodayCourseFocus: View {
     private var eyebrow: String {
         if moved { return "临时换教室" }
         if active { return "上课中 · \(model.detail)" }
-        if course.wasRescheduled { return "本次时间已调整" }
+        if course.wasRescheduled { return "本次安排已调整" }
         return minutes > 90 ? "下一节课" : "\(minutes) 分钟后上课"
     }
     private var subtitle: String {
@@ -137,14 +139,15 @@ struct TodayTaskCard: View {
     let task: AgendaTask
     let now: Date
     let featured: Bool
+    let displayedDate: Date
     let open: () -> Void
     let complete: () -> Void
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var size
     private var overdue: Bool { task.due < now }
     private var deadline: String {
-        if !featured && !overdue && ScheduleRules.calendar.isDate(task.due, inSameDayAs: now) {
-            return "\(ScheduleRules.time(task.due)) 截止"
+        if !featured && ScheduleRules.calendar.isDate(task.due, inSameDayAs: displayedDate) {
+            return "\(ScheduleRules.time(task.due)) \(overdue ? "已逾期" : "截止")"
         }
         return CourseTaskDueLabel.text(task.due, now: now) + (overdue ? "" : " 截止")
     }

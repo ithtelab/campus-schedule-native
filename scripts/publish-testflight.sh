@@ -91,6 +91,12 @@ for bundle, identifier in [(app, config['ios']['bundleIdentifier']), (app / 'Plu
             'jw.qit.edu.cn': {'NSExceptionAllowsInsecureHTTPLoads': True}
         }, 'Background HTTP compatibility must remain scoped to the QIT teaching host'
     assert (bundle / 'PrivacyInfo.xcprivacy').is_file(), 'Missing privacy manifest'
+    assets = bundle / 'Assets.car'
+    if assets.is_file():
+        info_result = subprocess.run(['xcrun', 'assetutil', '--info', str(assets)], text=True, capture_output=True)
+        asset_list = info_result.stdout if info_result.returncode == 0 else assets.read_bytes().decode('latin1')
+        assert not any(name in asset_list for name in ('CampusBoyActions', 'CampusGirlActions', 'CampusGirlStretchCorrection', 'CampusStudents')), 'Simulator art shipped in ' + bundle.name
+        print('PASS: no legacy simulator atlases in ' + bundle.name)
     result = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(bundle)], check=True, capture_output=True)
     entitlements = plistlib.loads(result.stdout)
     assert config['extra']['nativeAppGroup'] in entitlements.get('com.apple.security.application-groups', []), 'Signed App Group missing'

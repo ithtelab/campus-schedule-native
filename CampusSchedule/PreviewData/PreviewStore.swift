@@ -91,10 +91,12 @@ final class PreviewStore {
 
     /// 所有学期的内容，键是学期标识。
     @ObservationIgnored private var occurrenceCache: [String: [CourseOccurrence]] = [:]
+    @ObservationIgnored private var agendaCache: (day: Date, courses: [CourseOccurrence])?
     var termContents: [String: TermContent] = [:] {
         didSet {
             // Read through termContents first so Observation still tracks the dependency on a cache hit.
             occurrenceCache.removeAll(keepingCapacity: true)
+            agendaCache = nil
             save()
         }
     }
@@ -350,11 +352,20 @@ final class PreviewStore {
     var currentWeek: Int { ScheduleRules.week(on: now, semesterStart: semesterStart) }
     var todayTermID: String { isPreview ? activeTermID : systemTermID(at: now) }
     func inkDay(on day: Date) -> InkDay {
-        let termID = isPreview ? activeTermID : systemTermID(at: day)
+        let current = now
+        let lessons: [CourseOccurrence]
+        if isPreview {
+            lessons = occurrences(in: activeTermID)
+        } else if ScheduleRules.calendar.isDate(day, inSameDayAs: current) {
+            lessons = systemAgendaOccurrences(at: current)
+        } else {
+            // A selected date has no next-day preview and need not evict today's agenda.
+            lessons = occurrences(in: systemTermID(at: day))
+        }
         let sessions = termContents.flatMap { id, content in
             content.exams.compactMap { ExamSession(exam: $0, termID: id) }
         }
-        return InkDay(now: now, day: day, courses: occurrences(in: termID),
+        return InkDay(now: current, day: day, courses: lessons,
                       tasks: Self.agendaTasks(from: termContents), exams: sessions, leadMinutes: reminderMinutes)
     }
     var todayCourses: [DemoCourse] {
@@ -1082,13 +1093,18 @@ final class PreviewStore {
         TermSelection.preferred(in: systemTerms, on: date)?.id ?? activeTermID
     }
 
+    /// 今日已结束的课程仍可展开。明天若跨学期，按上课当天的学期选课。
+    func systemAgendaOccurrences(at date: Date) -> [CourseOccurrence] {
+        guard !termContents.isEmpty else { return [] }
+        let day = ScheduleRules.calendar.startOfDay(for: date)
+        if let cached = agendaCache, cached.day == day { return cached.courses }
+        let items = TermSelection.agendaOccurrences(in: systemTerms, from: day) { occurrences(in: $0) }
+        agendaCache = (day, items)
+        return items
+    }
+
     func systemReminderOccurrences(at date: Date) -> [CourseOccurrence] {
-        let summaries = systemTerms
-        return summaries.filter { $0.endDate >= date }.flatMap { term in
-            occurrences(in: term.id).filter { item in
-                item.end > date && TermSelection.current(in: summaries, on: item.start)?.id == term.id
-            }
-        }
+        systemAgendaOccurrences(at: date).filter { $0.end > date }
     }
 
     @discardableResult
@@ -1098,7 +1114,7 @@ final class PreviewStore {
         let now = Date()
         AcademicRefreshService.shared.updateLocalTerms(terms)
         let snapshotTerm = systemTermID(at: now)
-        let items = occurrences(in: snapshotTerm)
+        let items = systemAgendaOccurrences(at: now)
         let reminderItems = systemReminderOccurrences(at: now)
         let snapshotLead = reminderMinutes
         let snapshotMilestones = milestones
@@ -1332,6 +1348,17 @@ final class PreviewStore {
         if let term = target.termID {
             guard let course = course(withID: target.courseID, in: term) else { return nil }
             return (course, term)
+        }
+        // Older Live Activities have only the original occurrence ID. Do not
+        // open whichever semester happens to be selected if IDs collide.
+        if target.occurrenceID != nil {
+            let candidates = termContents.keys.filter { id in
+                course(withID: target.courseID, in: id) != nil &&
+                CourseDeepLink.occurrence(for: target, in: occurrences(in: id), now: now) != nil
+            }
+            guard candidates.count == 1, let id = candidates.first,
+                  let course = course(withID: target.courseID, in: id) else { return nil }
+            return (course, id)
         }
         if !target.opensTasks, let course = course(withID: target.courseID, in: activeTermID) {
             return (course, activeTermID)

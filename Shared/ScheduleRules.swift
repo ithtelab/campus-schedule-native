@@ -1,5 +1,21 @@
 import Foundation
 
+/// 课次 ID 由原课程和原日期组成。同一份课表导入另一学期时，这两项都可能相同。
+struct CourseOccurrenceKey: Hashable, Sendable {
+    let termID: String?
+    let occurrenceID: String
+
+    /// 沿用通知标识的长度前缀，兼容含有句点、冒号的教务 ID。
+    var identifier: String {
+        termID.map { "\($0.utf8.count):\($0).\(occurrenceID)" } ?? occurrenceID
+    }
+
+    /// 旧快照可能只标注整张课表的学期。新快照的每条课次各自带学期。
+    func resolvingTerm(_ fallback: String?) -> Self {
+        Self(termID: termID ?? fallback, occurrenceID: occurrenceID)
+    }
+}
+
 struct CourseOccurrence: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var courseID: String
@@ -22,6 +38,8 @@ struct CourseOccurrence: Codable, Identifiable, Equatable, Sendable {
     /// 是否属于单双周课程中的一种。用于课表角标。
     var weekPattern: WeekPattern = .everyWeek
     var termID: String?
+
+    var occurrenceKey: CourseOccurrenceKey { .init(termID: termID, occurrenceID: id) }
 }
 
 /// 课程的周次规律，只用于界面提示。
@@ -94,7 +112,9 @@ enum ScheduleRules {
         return groups
     }
     static func chronological(_ lhs: CourseOccurrence, _ rhs: CourseOccurrence) -> Bool {
-        lhs.start == rhs.start ? lhs.id < rhs.id : lhs.start < rhs.start
+        if lhs.start != rhs.start { return lhs.start < rhs.start }
+        if lhs.id != rhs.id { return lhs.id < rhs.id }
+        return (lhs.termID ?? "") < (rhs.termID ?? "")
     }
     static func next(in items: [CourseOccurrence], now: Date) -> CourseOccurrence? {
         items.lazy.filter { $0.start < $0.end && $0.end > now }.min(by: chronological)

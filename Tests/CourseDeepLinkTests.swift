@@ -14,6 +14,24 @@ struct CourseDeepLinkTests {
         #expect(CourseDeepLink.activityURL(courseID: nil, termID: nil, occurrenceID: "unrecognized")?.host == "today")
     }
 
+    @Test func matchingOriginalDayFromAnotherTermDoesNotStealActivityLink() throws {
+        let now = Date(timeIntervalSince1970: 1793000000)
+        let first = CourseOccurrence(id: "math:1793000000", courseID: "math", title: "数学", room: "A302",
+                                     start: now, end: now.addingTimeInterval(3600), termID: "旧学期")
+        var moved = first
+        moved.termID = "新学期"
+        moved.room = "B205"
+        moved.wasRescheduled = true
+        moved.originalRoom = first.room
+        let url = try #require(CourseDeepLink.activityURL(courseID: moved.courseID, termID: moved.termID, occurrenceID: moved.id))
+        var target = try #require(CourseDeepLink.target(url))
+        #expect(CourseDeepLink.occurrence(for: target, in: [first, moved], now: now) == moved)
+        #expect(CourseDeepLink.occurrence(for: target, in: [first], now: now) == nil)
+        target.termID = nil
+        #expect(CourseDeepLink.occurrence(for: target, in: [first, moved], now: now) == nil)
+        #expect(CourseDeepLink.occurrence(for: target, in: [moved], now: now) == moved)
+    }
+
     @Test func explicitInstanceDoesNotSwitchToNextWeeksClassAfterEnding() {
         let now = Date(timeIntervalSince1970: 1793000000)
         let ended = CourseOccurrence(id: "ended", courseID: "math", title: "数学", room: "旧教室",

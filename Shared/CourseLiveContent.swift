@@ -97,8 +97,8 @@ struct CourseLiveCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     InkBadge(symbol: display.symbol, size: 15)
-                    Text(display.timeLabel)
                     CourseLiveRelativeTime(display: display)
+                    Text(display.timeLabel)
                 }
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
@@ -109,7 +109,8 @@ struct CourseLiveCard: View {
         }
         // 系统在约 160 pt 高度截断活动。大字优先给课名、教室与时间让出空间。
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, typeSize >= .xxLarge ? 8 : 12)
         .foregroundStyle(.primary)
     }
 }
@@ -157,7 +158,7 @@ private struct CourseLiveAside: View {
     var body: some View {
         if display.content.phase == .ended {
             // 系统可能在 App 下次获得执行时间前保留已结束课程。只收起本次，不改提醒开关。
-            Button(intent: EndCourseIntent(id: display.content.course.id)) {
+            Button(intent: EndCourseIntent(id: display.content.course.id, termID: display.content.course.termID)) {
                 Text("收起").font(.caption.weight(.semibold)).lineLimit(1)
                     .frame(minWidth: 44, minHeight: 44)
             }

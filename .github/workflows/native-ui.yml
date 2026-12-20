@@ -18,7 +18,11 @@ permissions:
 jobs:
   native-ui:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: ${{ fromJSON(inputs.focus == 'ink' && '["gallery","interactions"]' || '["all"]') }}
     defaults:
       run:
         shell: bash
@@ -35,20 +39,23 @@ jobs:
       - name: Capture native UI and verify interactions
         env:
           CAMPUS_UI_FOCUS: ${{ inputs.focus }}
+          CAMPUS_INK_PHASE: ${{ matrix.phase }}
         run: bash scripts/github-screenshots.sh 2>&1 | tee native-ui.log
       - name: Save lightweight Ink review images
-        if: always() && inputs.focus == 'ink'
+        if: always() && matrix.phase == 'gallery'
         uses: actions/upload-artifact@v7
         with:
           name: ink-review
-          path: screenshots/*.png
+          path: |
+            screenshots/*.png
+            screenshots/*layout*.txt
           retention-days: 3
           if-no-files-found: warn
       - name: Save screenshots, proofs and simulator app
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-ios-ui-proof
+          name: ${{ matrix.phase == 'interactions' && 'ink-interaction-proof' || 'native-ios-ui-proof' }}
           path: |
             screenshots/
             native-build.log

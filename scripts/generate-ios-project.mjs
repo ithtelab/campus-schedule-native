@@ -29,6 +29,7 @@ collect(resolve(root, "Shared"));
 files.sort();
 const resources = [
   ['CampusSchedule/Resources/CampusArtwork.xcassets', 'folder.assetcatalog'],
+  ['CampusSchedule/PreviewData/LegacyCampus.xcassets', 'folder.assetcatalog'],
   ['CampusSchedule/Resources/Fonts/CampusHand.ttf', 'file'],
   ['CampusSchedule/Resources/Fonts/OFL.txt', 'text'],
   ['CampusSchedule/Resources/PrivacyInfo.xcprivacy', 'text.xml'],
@@ -74,6 +75,7 @@ for (const mode of ['Debug', 'Release']) {
     CAMPUS_APP_GROUP = ${quote(appGroup)};
     PROVISIONING_PROFILE_SPECIFIER = "$(CAMPUS_APP_PROFILE)";
     ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+    "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = "LegacyCampus.xcassets";
     MARKETING_VERSION = ${quote(config.version)};
     CURRENT_PROJECT_VERSION = 1;
     GENERATE_INFOPLIST_FILE = YES;
@@ -112,8 +114,8 @@ add('widgetproduct', 'isa = PBXFileReference; explicitFileType = "wrapper.app-ex
 add('widgetgroup', 'isa = PBXGroup; children = ' + list(widgetFiles.map(file => 'widgetref:' + file)) + '; name = Widgets; sourceTree = "<group>";');
 add('widgetsources', 'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ' + list(widgetFiles.map(file => 'widgetbuild:' + file)) + '; runOnlyForDeploymentPostprocessing = 0;');
 add('widgetprivacy', 'isa = PBXBuildFile; fileRef = ' + id('ref:CampusSchedule/Resources/PrivacyInfo.xcprivacy') + ';');
-add('widgetart', 'isa = PBXBuildFile; fileRef = ' + id('ref:CampusSchedule/Resources/CampusArtwork.xcassets') + ';');
-add('widgetresources', 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ' + list(['widgetprivacy', 'widgetart']) + '; runOnlyForDeploymentPostprocessing = 0;');
+// WidgetKit draws native ink paths. Neither the app icon nor retired PNG atlases belong to it.
+add('widgetresources', 'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ' + list(['widgetprivacy']) + '; runOnlyForDeploymentPostprocessing = 0;');
 add('embedfile', 'isa = PBXBuildFile; fileRef = ' + id('widgetproduct') + '; settings = { ATTRIBUTES = (RemoveHeadersOnCopy,); };');
 add('embed', 'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ' + list(['embedfile']) + '; name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;');
 add('proxy', 'isa = PBXContainerItemProxy; containerPortal = ' + id('project') + '; proxyType = 1; remoteGlobalIDString = ' + id('widgettarget') + '; remoteInfo = CampusWidgets;');

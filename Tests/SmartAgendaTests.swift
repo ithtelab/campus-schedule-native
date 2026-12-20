@@ -407,6 +407,23 @@ struct SmartAgendaTests {
         #expect(forward.primary?.id == "course:a")
     }
 
+    @Test func courseIdentityAndDestinationFollowEachOccurrenceAcrossTerms() throws {
+        var first = course(id: "math:1", start: at(10, 0), end: at(11, 0))
+        first.termID = "A"
+        var second = first
+        second.termID = "B"
+        second.start = at(10, 0, day: 1)
+        second.end = at(11, 0, day: 1)
+        func selected(at date: Date) -> SmartAgendaItem? {
+            SmartAgenda.select(courses: [second, first], exams: [], tasks: [], milestones: [],
+                               now: date, leadMinutes: 10, options: allOn, courseTermID: first.termID).primary
+        }
+        let today = try #require(selected(at: first.start))
+        let tomorrow = try #require(selected(at: second.start))
+        #expect(today.id != tomorrow.id)
+        #expect(tomorrow.target == .course(courseID: second.courseID, termID: second.termID, occurrenceID: second.id))
+    }
+
     @Test func soonerMomentWinsWithinSameTier() {
         let now = at(8, 0)
         let selection = select(now: now, exams: [
