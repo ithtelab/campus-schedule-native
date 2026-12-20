@@ -9,6 +9,8 @@ struct ScheduleEntry: TimelineEntry {
     var interaction: CampusWidgetInteraction? = nil
     var termID: String? = nil
     var appearance = AppearancePreferences()
+    // nil means the shared snapshot has not been written or is temporarily unreadable.
+    var hasSavedCourses: Bool? = false
 
     var inkHighlightsChange: Bool {
         guard let next = ScheduleRules.next(in: courses, now: date) else { return false }
@@ -439,16 +441,17 @@ struct ScheduleWidgetContent: View {
     }
 
     @ViewBuilder private var empty: some View {
-        let initial = entry.courses.isEmpty
-        let title = initial ? "课表还空着" : "暂时没有课"
+        let missing = entry.hasSavedCourses == nil
+        let initial = entry.courses.isEmpty && entry.hasSavedCourses == false
+        let title = missing ? "等待课表更新" : initial ? "课表还空着" : "暂时没有课"
         let message = InkWidgetStory(status: "课间册", headline: title,
-                                     detail: initial ? "从今日页添加课程" : "把时间留给自己",
-                                     scene: initial ? .empty : .bench)
+                                     detail: missing ? "打开课间册刷新" : initial ? "从今日页添加课程" : "把时间留给自己",
+                                     scene: missing ? .books : initial ? .empty : .bench)
         switch family {
         case .accessoryInline:
             Text(title)
         case .accessoryCircular:
-            Image(systemName: initial ? "calendar.badge.plus" : "moon.stars")
+            Image(systemName: missing ? "arrow.clockwise" : initial ? "calendar.badge.plus" : "moon.stars")
                 .font(.headline).accessibilityLabel(title)
         case .accessoryRectangular:
             InkWidgetLockRow(story: message, appearance: entry.appearance)

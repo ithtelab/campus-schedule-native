@@ -9,7 +9,8 @@ struct ScheduleProvider: TimelineProvider {
         let payload = SystemSnapshot.readPayload()
         completion(.init(date: Date(), courses: payload?.courses ?? [],
                          leadMinutes: payload?.reminderLeadMinutes ?? 10, interaction: CampusWidgetInteractionStore.read(),
-                         termID: payload?.termID, appearance: payload?.appearance ?? .init()))
+                         termID: payload?.termID, appearance: payload?.appearance ?? .init(),
+                         hasSavedCourses: payload?.hasSavedCourses))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleEntry>) -> Void) {
         let payload = SystemSnapshot.readPayload()
@@ -19,9 +20,11 @@ struct ScheduleProvider: TimelineProvider {
         let now = Date()
         let entries = WidgetTimelinePlan.dates(courses: courses, now: now, leadMinutes: lead).map {
             ScheduleEntry(date: $0, courses: courses, leadMinutes: lead, interaction: interaction,
-                          termID: payload?.termID, appearance: payload?.appearance ?? .init())
+                          termID: payload?.termID, appearance: payload?.appearance ?? .init(),
+                          hasSavedCourses: payload?.hasSavedCourses)
         }
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(3600 * 12))))
+        let refreshInterval: TimeInterval = payload == nil ? 900 : 3600 * 12
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(refreshInterval))))
     }
 }
 struct ScheduleWidgetView: View {

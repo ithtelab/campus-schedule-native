@@ -119,6 +119,18 @@ import Foundation
         check(placeholder != term && calendarStore.systemTermID(at: overlap) == term
               && calendarStore.systemReminderOccurrences(at: overlap).contains { $0.termID == term },
               "empty initial term cannot shadow the real timetable")
+        let oldTarget = CourseDeepLink.Target(courseID: course.id, termID: nil, occurrenceID: originalID)
+        calendarStore.selectTerm(placeholder)
+        check(calendarStore.resolveCourseLink(oldTarget)?.termID == term, "legacy activity resolves by original date")
+        check(calendarStore.saveCourse(course, replacingExisting: false, termID: placeholder)
+              && calendarStore.resolveCourseLink(oldTarget) == nil, "ambiguous old activity never opens a different semester")
+        do {
+            let finishedTerm = SystemSnapshot.Payload(courses: [], hasSavedCourses: true)
+            let encoded = try JSONEncoder().encode(finishedTerm)
+            let current = try JSONDecoder().decode(SystemSnapshot.Payload.self, from: encoded)
+            let previous = try JSONDecoder().decode(SystemSnapshot.Payload.self, from: Data(#"{"courses":[]}"#.utf8))
+            check(current.hasSavedCourses && !previous.hasSavedCourses, "distinguish finished term from old empty snapshot")
+        } catch { check(false, "widget snapshot migration") }
         let original = Data("unreadable-original".utf8)
         let damaged = PreviewStore(testingInMemory: true, recoveryTestData: original)
         damaged.courses.append(course)

@@ -10,6 +10,9 @@ enum SystemSnapshot {
         var version = 1
         var generatedAt = Date()
         var courses: [CourseOccurrence]
+        /// The timeline only contains today's and future sessions. A finished
+        /// semester can have a fully populated timetable and no future sessions.
+        var hasSavedCourses: Bool
         var reminderLeadMinutes: Int? = nil
         var termID: String? = nil
         /// 组件要独立展示纪念事件，因此一并写入快照。
@@ -21,13 +24,14 @@ enum SystemSnapshot {
         var tasks: [AgendaTask] = []
 
         enum CodingKeys: String, CodingKey {
-            case version, generatedAt, courses, reminderLeadMinutes, termID, milestones, exams, appearance, tasks
+            case version, generatedAt, courses, hasSavedCourses, reminderLeadMinutes, termID, milestones, exams, appearance, tasks
         }
 
         init(courses: [CourseOccurrence], reminderLeadMinutes: Int? = nil,
              termID: String? = nil, milestones: [Milestone] = [], exams: [ExamSession] = [],
-             appearance: AppearancePreferences = .init(), tasks: [AgendaTask] = []) {
+             appearance: AppearancePreferences = .init(), tasks: [AgendaTask] = [], hasSavedCourses: Bool? = nil) {
             self.courses = courses
+            self.hasSavedCourses = hasSavedCourses ?? !courses.isEmpty
             self.reminderLeadMinutes = reminderLeadMinutes
             self.termID = termID
             self.milestones = milestones
@@ -40,7 +44,10 @@ enum SystemSnapshot {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
             generatedAt = try container.decodeIfPresent(Date.self, forKey: .generatedAt) ?? Date()
-            courses = try container.decode([CourseOccurrence].self, forKey: .courses)
+            let decodedCourses = try container.decode([CourseOccurrence].self, forKey: .courses)
+            courses = decodedCourses
+            let saved = try container.decodeIfPresent(Bool.self, forKey: .hasSavedCourses)
+            hasSavedCourses = saved ?? !decodedCourses.isEmpty
             reminderLeadMinutes = try container.decodeIfPresent(Int.self, forKey: .reminderLeadMinutes)
             termID = try container.decodeIfPresent(String.self, forKey: .termID)
             milestones = try container.decodeIfPresent([Milestone].self, forKey: .milestones) ?? []
@@ -69,10 +76,11 @@ enum SystemSnapshot {
     static func readMilestones() -> [Milestone] { readPayload()?.milestones ?? [] }
     static func write(_ courses: [CourseOccurrence], leadMinutes: Int = 10, termID: String? = nil,
                       milestones: [Milestone] = [], exams: [ExamSession] = [],
-                      appearance: AppearancePreferences = .init(), tasks: [AgendaTask] = []) throws {
+                      appearance: AppearancePreferences = .init(), tasks: [AgendaTask] = [], hasSavedCourses: Bool? = nil) throws {
         guard let url else { return }
         try JSONEncoder().encode(Payload(courses: courses, reminderLeadMinutes: leadMinutes, termID: termID,
-                                        milestones: milestones, exams: exams, appearance: appearance, tasks: tasks))
+                                        milestones: milestones, exams: exams, appearance: appearance, tasks: tasks,
+                                        hasSavedCourses: hasSavedCourses))
             .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

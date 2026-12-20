@@ -229,15 +229,20 @@ struct WidgetGalleryView: View {
                 smart(.accessoryCircular, courses: [])
                 milestone(.accessoryCircular, nil)
             }
+            HStack(spacing: 16) {
+                schedule(.systemSmall, [], hasSavedCourses: true)
+                schedule(.systemSmall, [], hasSavedCourses: nil)
+            }
         }
     }
 
     private func schedule(_ family: WidgetFamily, _ values: [CourseOccurrence],
-                          now: String = "09:41", responding: Bool = false) -> some View {
+                          now: String = "09:41", responding: Bool = false, hasSavedCourses: Bool? = false) -> some View {
         let date = at(now)
         let context = CampusScheduleContext.make(items: values, now: date, leadMinutes: 10)
         let state = CampusWidgetCharacterPlan.toggled(context: context, now: date, previous: nil)
-        let entry = ScheduleEntry(date: date, courses: values, interaction: responding ? state : nil, appearance: appearance)
+        let entry = ScheduleEntry(date: date, courses: values, interaction: responding ? state : nil, appearance: appearance,
+                                  hasSavedCourses: values.isEmpty ? hasSavedCourses : true)
         return preview(family, featured: entry.inkHighlightsChange) {
             ScheduleWidgetContent(family: family, entry: entry)
         }

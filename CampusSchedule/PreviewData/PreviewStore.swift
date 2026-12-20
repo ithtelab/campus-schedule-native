@@ -1115,6 +1115,7 @@ final class PreviewStore {
         AcademicRefreshService.shared.updateLocalTerms(terms)
         let snapshotTerm = systemTermID(at: now)
         let items = systemAgendaOccurrences(at: now)
+        let hasSavedCourses = termContents.values.contains { !$0.courses.isEmpty }
         let reminderItems = systemReminderOccurrences(at: now)
         let snapshotLead = reminderMinutes
         let snapshotMilestones = milestones
@@ -1137,7 +1138,7 @@ final class PreviewStore {
                 }
                 try SystemSnapshot.write(items, leadMinutes: snapshotLead, termID: snapshotTerm,
                                          milestones: snapshotMilestones, exams: examSessions,
-                                         appearance: snapshotAppearance, tasks: agendaTasks)
+                                         appearance: snapshotAppearance, tasks: agendaTasks, hasSavedCourses: hasSavedCourses)
                 WidgetCenter.shared.reloadAllTimelines()
             } catch { errorMessage = error.localizedDescription }
             async let activities: Void = CourseLiveActivities.shared.reconcile(items: items, enabled: activitiesEnabled,
