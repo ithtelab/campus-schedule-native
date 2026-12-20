@@ -6,10 +6,11 @@ struct InkBadge: View {
     let symbol: InkSymbol
     var size: CGFloat = 32
     var inverted = false
+    var ink: Color = .primary
 
     var body: some View {
         InkStencil(symbol: symbol, compact: size < 20)
-            .fill(inverted ? Color.white : Color.primary, style: FillStyle(eoFill: true))
+            .fill(inverted ? Color.white : ink, style: FillStyle(eoFill: true))
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }

@@ -20,6 +20,7 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceSwitchesAndDarkImport
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekNavigationReturnsToFocusAndExpandsWeekend
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekCurrentClassKeepsReadableDayAndDetailCards
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testInkTodayStripReturnsToTheActualDay
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekDayOpensCourseAndSupportsAddingAnotherCourse
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSettingsCategoriesAndWidgetGuide
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseActionsCancelDeletionKeepsCourse

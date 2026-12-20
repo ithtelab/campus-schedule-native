@@ -34,9 +34,10 @@ struct TodayInkScene: View {
                     art
                 }
             }
-            .frame(height: height)
+            // Clip only the outer card. An inset rounded drawing leaves two
+            // visible gutters at the ends of the floor line in dark mode.
+            .frame(maxWidth: .infinity).frame(height: height)
             .background { CampusDrawingPaper(theme: store.appearance.theme) }
-            .clipShape(.rect(cornerRadius: 15, style: .continuous))
             .task(id: gesture) {
                 guard gesture != 0, interactive, phase == .active else { return }
                 withAnimation(.easeInOut(duration: 0.45)) { responding = true }
@@ -84,7 +85,7 @@ struct TodayCourseFocus: View {
     var body: some View {
         VStack(spacing: 0) {
             if !moved {
-                TodayInkScene(kind: kind, height: 130).padding(.horizontal, 12).id(kind)
+                TodayInkScene(kind: kind, height: 130).id(kind)
             }
             Button(action: open) {
                 VStack(spacing: 7) {
@@ -113,7 +114,7 @@ struct TodayCourseFocus: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 14)
+                .padding(.vertical, 18)
                 .contentShape(.rect)
             }
             .foregroundStyle(DesignSystem.inkTitle)
@@ -121,10 +122,9 @@ struct TodayCourseFocus: View {
             .accessibilityIdentifier("today.focus")
             .accessibilityHint("查看课程详情")
             if moved {
-                TodayInkScene(kind: .stairs, height: 109).padding(.horizontal, 12)
+                TodayInkScene(kind: .stairs, height: 109)
             }
         }
-        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
         .background(DesignSystem.inkFocus)
         .clipShape(.rect(cornerRadius: 29, style: .continuous))
@@ -167,11 +167,11 @@ struct TodayTaskCard: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 8) {
                                     InkBadge(symbol: icon, size: 22)
-                                    Text(task.courseTitle).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(task.courseTitle).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                                 }
                                 Text(task.title).font(.title.weight(.semibold))
                                 Label(deadline, systemImage: overdue ? "exclamationmark.clock" : "clock")
-                                    .font(.body.monospacedDigit()).foregroundStyle(.secondary)
+                                    .font(.body.monospacedDigit()).foregroundStyle(DesignSystem.inkNote)
                             }
                         } else {
                             InkAgendaLabel(symbol: icon, title: task.title, note: task.courseTitle, time: deadline)
@@ -200,7 +200,6 @@ struct TodayTaskCard: View {
 
             if featured {
                 TodayInkScene(kind: .homework, height: 133)
-                    .padding(.horizontal, 14).padding(.bottom, 12)
             }
         }
         .padding(.bottom, featured && (size.isAccessibilitySize || !store.showsCharacter) ? 18 : 0)
@@ -245,7 +244,7 @@ struct InkAgendaLabel: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.headline)
-            if !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(.secondary) }
+            if !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(DesignSystem.inkNote) }
         }
     }
     private var deadline: some View {

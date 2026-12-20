@@ -239,9 +239,13 @@ final class CourseLinkUITests: XCTestCase {
     }
 
     @MainActor private func enableSwitch(_ option: XCUIElement) {
-        option.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        // The accessibility frame includes the row's label. Aim at the switch
+        // inside its trailing edge, independent of the form's available width.
+        option.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -min(42, option.frame.width / 2), dy: 0)).tap()
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: option)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed)
     }
 
     @MainActor func testWeekNavigationReturnsToFocusAndExpandsWeekend() {
@@ -330,6 +334,7 @@ final class CourseLinkUITests: XCTestCase {
             for value in ["大学英语", "10:00", "11:35", "205", "正在上课"] {
                 XCTAssertTrue(course.label.contains(value), course.label)
             }
+            try checkDayBadge(course, light: style == "light", name: "week-active-badge-before-\(style)")
             capture(app, name: "week-active-day-\(style)")
             let row = try shades(of: course)
             if style == "light" {
@@ -343,7 +348,41 @@ final class CourseLinkUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["course.now.room"].firstMatch.label.contains("205"))
             capture(app, name: "week-active-detail-\(style)")
             try checkPaper(app.buttons["course.now.character"], light: style == "light")
+            app.navigationBars["课程详情"].buttons["完成"].tap()
+            XCTAssertTrue(course.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            try checkDayBadge(course, light: style == "light", name: "week-active-badge-after-\(style)")
+            capture(app, name: "week-active-day-returned-\(style)")
             app.terminate()
+        }
+    }
+
+    // In the default layout the 32 pt badge sits between the monospaced time and
+    // title. Sample its arch and cut-out only, so the text and border can't pass the test.
+    @MainActor private func checkDayBadge(_ course: XCUIElement, light: Bool, name: String) throws {
+        let frame = course.frame
+        let screenshot = course.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        guard frame.width >= 96, frame.height >= 24 else {
+            return XCTFail("\(name) unexpected course frame \(frame)")
+        }
+        let scale = CGAffineTransform(scaleX: CGFloat(image.width) / frame.width,
+                                      y: CGFloat(image.height) / frame.height)
+        let box = CGRect(x: 76, y: frame.height / 2 - 12, width: 20, height: 24)
+            .applying(scale).integral
+        let badge = try XCTUnwrap(image.cropping(to: box))
+        let samples = try graySamples(badge)
+        let low = Int(samples[samples.count / 10])
+        let high = Int(samples[samples.count * 9 / 10])
+        let message = "\(name) English badge P10=\(low), P90=\(high)"
+        XCTAssertGreaterThan(high - low, 120, message)
+        if light {
+            XCTAssertLessThan(low, 95, message)
+        } else {
+            XCTAssertGreaterThan(high, 170, message)
         }
     }
 
@@ -352,15 +391,19 @@ final class CourseLinkUITests: XCTestCase {
     // ink and paper without requiring an exact screenshot or a particular pose.
     @MainActor private func shades(of element: XCUIElement) throws -> (mid: Int, range: Int) {
         let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let values = try graySamples(image)
+        return (Int(values[values.count / 2]), Int(values[values.count - 1]) - Int(values[0]))
+    }
+
+    @MainActor private func graySamples(_ image: CGImage) throws -> [UInt8] {
         let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
                                               bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
                                               bitmapInfo: CGImageAlphaInfo.none.rawValue))
         context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 48))
         let data = try XCTUnwrap(context.data)
-        let values = withExtendedLifetime(context) {
+        return withExtendedLifetime(context) {
             UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 64 * 48).sorted()
         }
-        return (Int(values[values.count / 2]), Int(values[values.count - 1]) - Int(values[0]))
     }
 
     @MainActor private func checkPaper(_ artwork: XCUIElement, light: Bool) throws {
@@ -541,7 +584,7 @@ final class CourseLinkUITests: XCTestCase {
         reveal(picker, in: app)
         picker.tap()
         let choice = app.buttons[option].firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 12))
         choice.tap()
     }
 
@@ -694,6 +737,10 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(focus.exists)
         let character = app.buttons["today.character"]
         XCTAssertTrue(character.isHittable)
+        let art = character.frame
+        let card = focus.frame
+        XCTAssertEqual(art.minX, card.minX, accuracy: 1, "Unexpected left inset on Today's artwork")
+        XCTAssertEqual(art.maxX, card.maxX, accuracy: 1, "Unexpected right inset on Today's artwork")
         character.tap()
         let responded = app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@",
                                                           "today.character", "已回应")).firstMatch

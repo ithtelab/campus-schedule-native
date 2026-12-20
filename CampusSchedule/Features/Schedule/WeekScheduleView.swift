@@ -605,11 +605,11 @@ struct WeekScheduleView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(course.startTime).font(.subheadline.weight(.semibold))
-                        Text(course.endTime).font(.caption).foregroundStyle(.secondary)
+                        Text(course.endTime).font(.caption).foregroundStyle(DesignSystem.inkNote)
                     }
                     .monospacedDigit().fixedSize()
                     if store.showsCharacter {
-                        InkBadge(symbol: .course(course.title), size: 27)
+                        InkBadge(symbol: .course(course.title), size: 27, ink: DesignSystem.inkTitle)
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
@@ -618,13 +618,13 @@ struct WeekScheduleView: View {
                         Text(course.title).font(.headline)
                     }
                     Text(roomText(course)).font(.subheadline)
-                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(DesignSystem.inkNote) }
                 }
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(DesignSystem.inkNote)
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 12)
@@ -642,7 +642,7 @@ struct WeekScheduleView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(course.title).font(.subheadline.weight(.semibold))
                             Text("\(days[course.weekday]) · \(course.startTime)–\(course.endTime) · \(roomText(course))")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(DesignSystem.inkNote)
                             if plan.conflictIDs.contains(course.id) {
                                 Text("时间冲突").font(.caption.weight(.semibold))
                             }

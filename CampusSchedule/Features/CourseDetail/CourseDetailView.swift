@@ -149,7 +149,7 @@ struct CourseDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if target != nil {
                             Label("这次课已调整，以下是整门课的安排。", systemImage: "calendar.badge.clock")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                         }
                         title(original)
                         Divider()
@@ -192,7 +192,7 @@ struct CourseDetailView: View {
 
     private func title(_ course: DemoCourse) -> some View {
         HStack(spacing: 12) {
-            if store.showsCharacter { InkBadge(symbol: .course(course.title), size: 36) }
+            if store.showsCharacter { InkBadge(symbol: .course(course.title), size: 36, ink: DesignSystem.inkTitle) }
             Text(course.title)
                 .font(.title2.bold())
                 .fixedSize(horizontal: false, vertical: true)
@@ -222,7 +222,7 @@ struct CourseDetailView: View {
                 HStack {
                     Label("课程提醒", systemImage: "bell")
                     Spacer(minLength: 6)
-                    Text("未开启").font(.subheadline).foregroundStyle(.secondary)
+                    Text("未开启").font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                 }
             }
             .accessibilityHint("前往提醒与实时活动设置")
@@ -236,7 +236,7 @@ struct CourseDetailView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("这门课的提醒")
                         if original.remindersEnabled {
-                            Text(reminderSummary).font(.caption).foregroundStyle(.secondary)
+                            Text(reminderSummary).font(.footnote).foregroundStyle(DesignSystem.inkNote)
                         }
                     }
                 } icon: { Image(systemName: "bell") }

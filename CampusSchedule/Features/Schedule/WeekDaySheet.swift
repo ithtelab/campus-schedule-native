@@ -146,8 +146,7 @@ struct WeekDaySheet: View {
                         .monospacedDigit().fixedSize()
                     }
                     if !stacked && store.showsCharacter {
-                        InkBadge(symbol: .course(course.title), size: 32)
-                            .accessibilityHidden(true)
+                        InkBadge(symbol: .course(course.title), size: 32, ink: DesignSystem.inkTitle)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(course.title).font(.headline)

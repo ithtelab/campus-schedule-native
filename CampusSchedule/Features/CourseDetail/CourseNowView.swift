@@ -78,7 +78,7 @@ struct CourseSessionHeader: View {
                     .font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
                 HStack(alignment: .center, spacing: 13) {
                     if store.showsCharacter && !typeSize.isAccessibilitySize {
-                        InkBadge(symbol: .course(item.title), size: 38)
+                        InkBadge(symbol: .course(item.title), size: 38, ink: DesignSystem.inkTitle)
                     }
                     Text(item.title)
                         .font(.title.weight(.bold))
@@ -110,7 +110,6 @@ struct CourseSessionHeader: View {
                 let kind = InkSceneKind.course(item, now: now)
                 TodayInkScene(kind: kind, height: 127, identifier: "course.now.character")
                     .id(kind)
-                    .padding(.horizontal, 15)
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: "mappin.and.ellipse").font(.body.weight(.semibold))
                         .accessibilityHidden(true)
@@ -143,7 +142,7 @@ struct CourseSessionHeader: View {
                     if let title = item.nextTitle, let room = item.nextRoom,
                        ScheduleRules.needsMove(from: item.room, to: room) == true {
                         Label("下节 \(title) · \(room)", systemImage: "arrow.turn.up.right")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
                     }
                 }
             }

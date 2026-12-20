@@ -258,31 +258,38 @@ struct TodayView: View {
                 }
             case .exam(let session):
                 NavigationLink { ExamSessionView(session: session) } label: {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 0) {
                         if store.showsCharacter && !typeSize.isAccessibilitySize {
-                            CampusPaperScene(kind: .exam, appearance: store.appearance)
+                            CampusPaperScene(kind: .exam, appearance: store.appearance, cornerRadius: 0)
                                 .frame(height: 118)
                         }
-                        Text(session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考")
-                            .font(.subheadline)
-                        Text(session.title).font(.title.weight(.semibold))
-                        if !session.location.isEmpty { Text(session.location).font(.headline) }
-                        Text("\(ScheduleRules.time(session.end)) 结束").font(.footnote)
+                        VStack(spacing: 8) {
+                            Text(session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考")
+                                .font(.subheadline)
+                            Text(session.title).font(.title.weight(.semibold))
+                            if !session.location.isEmpty { Text(session.location).font(.headline) }
+                            Text("\(ScheduleRules.time(session.end)) 结束").font(.footnote)
+                        }
+                        .padding(18)
                     }
                     .foregroundStyle(DesignSystem.inkTitle).multilineTextAlignment(.center)
-                    .padding(20).frame(maxWidth: .infinity)
-                    .background(DesignSystem.inkFocus, in: .rect(cornerRadius: 27))
+                    .frame(maxWidth: .infinity)
+                    .background(DesignSystem.inkFocus)
+                    .clipShape(.rect(cornerRadius: 27, style: .continuous))
+                    .contentShape(.rect)
                 }.buttonStyle(CampusPressStyle()).accessibilityIdentifier("today.focus")
             }
         } else if plan.isToday && store.courses(in: termID).isEmpty {
             firstCourse
         } else if plan.remaining.isEmpty {
-            VStack(spacing: 12) {
+            VStack(spacing: 0) {
                 TodayInkScene(kind: .bench, height: 156)
                 Text(emptyTitle(plan)).font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center).padding(18)
             }
-            .padding(.vertical, 20).padding(.horizontal, 20)
             .frame(maxWidth: .infinity)
+            .background(DesignSystem.inkCard)
+            .clipShape(.rect(cornerRadius: 26, style: .continuous))
         }
     }
 
@@ -297,9 +304,10 @@ struct TodayView: View {
     }
 
     private var firstCourse: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 0) {
             TodayInkScene(kind: .empty, height: 106)
             Text("开始安排这个学期").font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 16)
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
                 Button("导入课表") {
@@ -310,10 +318,11 @@ struct TodayView: View {
                 Button("手动添加") { showingEditor = true }.buttonStyle(.bordered)
             }
             .controlSize(.regular).buttonBorderShape(.capsule).disabled(store.storageReadOnly)
+            .padding(.horizontal, 16).padding(.bottom, 22)
         }
-        .padding(.vertical, 24).padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
-        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 24))
+        .background(DesignSystem.inkCard)
+        .clipShape(.rect(cornerRadius: 24, style: .continuous))
     }
 
     @ViewBuilder private var milestones: some View {

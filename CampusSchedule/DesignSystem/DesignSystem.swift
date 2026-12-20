@@ -62,12 +62,13 @@ struct CampusPaperScene: View {
     let kind: InkSceneKind
     let appearance: AppearancePreferences
     var response = false
+    var cornerRadius: CGFloat = 15
 
     var body: some View {
         InkScene(kind: kind, persona: appearance.persona, density: appearance.density,
                  ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper, response: response)
             .background { CampusDrawingPaper(theme: appearance.theme) }
-            .clipShape(.rect(cornerRadius: 15, style: .continuous))
+            .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
