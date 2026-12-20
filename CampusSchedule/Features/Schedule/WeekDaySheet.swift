@@ -86,8 +86,7 @@ struct WeekDaySheet: View {
         ScrollView {
             VStack(spacing: 18) {
                 if store.showsCharacter {
-                    InkScene(kind: .bench, persona: store.appearance.persona, density: store.appearance.density,
-                             paper: DesignSystem.inkCanvas)
+                    CampusPaperScene(kind: .bench, appearance: store.appearance)
                         .aspectRatio(3, contentMode: .fit).frame(maxWidth: 300)
                 }
                 Text("这天没课").font(.title3.weight(.semibold))

@@ -310,6 +310,66 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.day.4"].firstMatch.isHittable)
     }
 
+    @MainActor func testWeekCurrentClassKeepsReadableDayAndDetailCards() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_SCENE": "active",
+                                 "CAMPUS_PREVIEW_PERSONA": "girl", "CAMPUS_PREVIEW_DENSITY": "rich"]
+        for style in ["light", "dark"] {
+            app.launchArguments = ["-appAppearance", style]
+            app.launch()
+            let monday = app.buttons["schedule.day.0"].firstMatch
+            XCTAssertTrue(monday.wait(for: \.isHittable, toEqual: true, timeout: 15))
+            let focus = app.buttons["schedule.focus"]
+            XCTAssertTrue(focus.label.contains("上课中"))
+            try checkPaper(app.buttons["schedule.character"], light: style == "light")
+            monday.tap()
+            let course = app.buttons["schedule.day.course.english-mon"]
+            XCTAssertTrue(course.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            for value in ["大学英语", "10:00", "11:35", "205", "正在上课"] {
+                XCTAssertTrue(course.label.contains(value), course.label)
+            }
+            capture(app, name: "week-active-day-\(style)")
+            let row = try shades(of: course)
+            if style == "light" {
+                XCTAssertGreaterThan(row.mid, 195, "The active row should have a light background")
+            } else {
+                XCTAssertLessThan(row.mid, 110, "Dark-mode text must stay on a dark surface")
+            }
+            course.tap()
+            XCTAssertTrue(app.navigationBars["课程详情"].waitForExistence(timeout: 8))
+            XCTAssertEqual(app.staticTexts["course.now.title"].label, "大学英语")
+            XCTAssertTrue(app.staticTexts["course.now.room"].firstMatch.label.contains("205"))
+            capture(app, name: "week-active-detail-\(style)")
+            try checkPaper(app.buttons["course.now.character"], light: style == "light")
+            app.terminate()
+        }
+    }
+
+    // Sample the actual accessibility frame, independent of screen size and scale.
+    // A broad luminance range rejects an empty frame. The median catches reversed
+    // ink and paper without requiring an exact screenshot or a particular pose.
+    @MainActor private func shades(of element: XCUIElement) throws -> (mid: Int, range: Int) {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
+                                              bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 48))
+        let data = try XCTUnwrap(context.data)
+        let values = withExtendedLifetime(context) {
+            UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 64 * 48).sorted()
+        }
+        return (Int(values[values.count / 2]), Int(values[values.count - 1]) - Int(values[0]))
+    }
+
+    @MainActor private func checkPaper(_ artwork: XCUIElement, light: Bool) throws {
+        XCTAssertTrue(artwork.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let sample = try shades(of: artwork)
+        XCTAssertGreaterThan(sample.mid, light ? 185 : 102)
+        XCTAssertGreaterThan(sample.range, 75, "The illustration should contain both paper and ink")
+    }
+
     @MainActor func testWeekDayOpensCourseAndSupportsAddingAnotherCourse() {
         continueAfterFailure = false
         let app = XCUIApplication()

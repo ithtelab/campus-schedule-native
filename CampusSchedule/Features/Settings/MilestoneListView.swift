@@ -19,9 +19,8 @@ struct MilestoneListView: View {
             if ordered.isEmpty {
                 ContentUnavailableView {
                     if store.showsCharacter {
-                        InkScene(kind: .countdown, persona: store.appearance.persona, density: store.appearance.density)
+                        CampusPaperScene(kind: .countdown, appearance: store.appearance)
                             .frame(maxWidth: 320).frame(height: 100)
-                            .accessibilityHidden(true)
                     }
                     Text("还没有纪念事件")
                 } description: {
@@ -295,10 +294,9 @@ private struct MilestoneDateCard: View {
                 .contentTransition(reduceMotion || suppressMotion ? .identity : .numericText())
                 .accessibilityIdentifier("milestone.counter")
             if interactive && store.showsCharacter && !typeSize.isAccessibilitySize {
-                InkScene(kind: scene, persona: store.appearance.persona, density: store.appearance.density,
-                         paper: DesignSystem.inkCard, response: !suppressMotion && !reduceMotion && heartTaps % 2 == 1)
+                CampusPaperScene(kind: scene, appearance: store.appearance,
+                                 response: !suppressMotion && !reduceMotion && heartTaps % 2 == 1)
                     .frame(maxWidth: 400).frame(height: 110)
-                    .accessibilityHidden(true)
             }
             if let highlight = MilestoneFormat.relationshipHighlight(item, reading: reading) {
                 Label(highlight, systemImage: "sparkle")

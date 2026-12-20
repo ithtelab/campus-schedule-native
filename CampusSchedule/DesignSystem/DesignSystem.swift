@@ -56,6 +56,23 @@ struct CampusDrawingPaper: View {
     }
 }
 
+/// Keep the drawing and its background together, including in nested sheets.
+/// Text, controls and system widget rendering retain their own appearance.
+struct CampusPaperScene: View {
+    let kind: InkSceneKind
+    let appearance: AppearancePreferences
+    var response = false
+
+    var body: some View {
+        InkScene(kind: kind, persona: appearance.persona, density: appearance.density,
+                 ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper, response: response)
+            .background { CampusDrawingPaper(theme: appearance.theme) }
+            .clipShape(.rect(cornerRadius: 15, style: .continuous))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// 透明纹理层，深底上的线条可单独换成白色。
 struct CampusTexture: View {
     let theme: CampusTheme

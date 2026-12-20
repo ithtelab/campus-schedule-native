@@ -25,8 +25,8 @@ struct ExamListView: View {
             if ordered.isEmpty {
                 ContentUnavailableView {
                     if store.showsCharacter {
-                        InkScene(kind: .exam, persona: store.appearance.persona, density: store.appearance.density)
-                            .frame(maxWidth: 320).frame(height: 100).accessibilityHidden(true)
+                        CampusPaperScene(kind: .exam, appearance: store.appearance)
+                            .frame(maxWidth: 320).frame(height: 100)
                     }
                     Text("还没有考试安排")
                 } description: {
@@ -131,10 +131,8 @@ struct ExamListView: View {
                         Label(examLocation(session), systemImage: "mappin")
                             .font(.headline)
                         if store.showsCharacter && !typeSize.isAccessibilitySize {
-                            InkScene(kind: .exam, persona: store.appearance.persona, density: store.appearance.density,
-                                     paper: DesignSystem.inkCard)
+                            CampusPaperScene(kind: .exam, appearance: store.appearance)
                                 .frame(maxWidth: 400).frame(height: 98).frame(maxWidth: .infinity)
-                                .accessibilityHidden(true)
                         }
                     }
                     .padding(.vertical, 8)
@@ -316,10 +314,8 @@ struct ExamSessionView: View {
                     Divider()
                     locationField("座位", value: current.seat, identifier: "exam.detail.seat")
                     if store.showsCharacter && !typeSize.isAccessibilitySize {
-                        InkScene(kind: .exam, persona: store.appearance.persona, density: store.appearance.density,
-                                 paper: DesignSystem.inkCard)
+                        CampusPaperScene(kind: .exam, appearance: store.appearance)
                             .frame(maxWidth: 400).frame(height: 116)
-                            .accessibilityHidden(true)
                     }
                 }
                 .padding(20)

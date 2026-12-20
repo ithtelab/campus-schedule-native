@@ -260,11 +260,8 @@ struct TodayView: View {
                 NavigationLink { ExamSessionView(session: session) } label: {
                     VStack(spacing: 8) {
                         if store.showsCharacter && !typeSize.isAccessibilitySize {
-                            InkScene(kind: .exam, persona: store.appearance.persona, density: store.appearance.density,
-                                     ink: DesignSystem.drawingInk, paper: DesignSystem.drawingPaper)
+                            CampusPaperScene(kind: .exam, appearance: store.appearance)
                                 .frame(height: 118)
-                                .background { CampusDrawingPaper(theme: store.appearance.theme) }
-                                .clipShape(.rect(cornerRadius: 15))
                         }
                         Text(session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考")
                             .font(.subheadline)
