@@ -316,7 +316,7 @@ struct RootView: View {
                 try? result.write(to: URL.documentsDirectory.appendingPathComponent("clean-launch-smoke.txt"), atomically: true, encoding: .utf8)
                 return
             }
-            if store.isPreview {
+            if store.isPreview && ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] == "legacy-art" {
                 let result = CampusArtAssets.available && CampusCharacterAssets.available ? "PASS: light/dark figures, two 16-frame action atlases and bundled handwriting font loaded" : "FAIL: campus art, animation atlas or handwriting font missing"
                 try? result.write(to: URL.documentsDirectory.appendingPathComponent("campus-assets-smoke.txt"), atomically: true, encoding: .utf8)
             }

@@ -444,6 +444,13 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertTrue(room.label.contains("C406"))
         XCTAssertTrue(original.label.contains("B205"))
+        let student = app.buttons["course.now.character"]
+        XCTAssertTrue(student.waitForExistence(timeout: 6))
+        XCTAssertGreaterThanOrEqual(student.frame.height, 52)
+        XCTAssertGreaterThan(room.frame.width, 55)
+        XCTAssertTrue(student.isHittable)
+        student.tap()
+        XCTAssertTrue(room.label.contains("C406"))
     }
 
     @MainActor func testInkPersonasAndDensitySwitches() {
@@ -462,8 +469,9 @@ final class CourseLinkUITests: XCTestCase {
         }
         for label in ["丰富", "关闭", "少量"] {
             let segment = app.buttons[label].firstMatch
-            reveal(segment, in: app)
+            reveal(segment, in: app, towardTop: true)
             segment.tap()
+            XCTAssertTrue(segment.isHittable)
             XCTAssertTrue(segment.isSelected)
             reveal(app.staticTexts["appearance.preview.theme"], in: app, towardTop: true)
             XCTAssertEqual(character.exists, label != "关闭")

@@ -18,10 +18,14 @@ xcrun simctl status_bar booted override --time '9:41' --dataNetwork wifi --wifiM
 
 # Render actual SwiftUI views before XCTest. Even a test crash leaves the preview set
 # available for inspection. The app's simulator fixtures never load personal data.
+ink_clock='9:41'
 capture_ink() {
   local name="$1" persona="$2" density="$3" clock="$4"
   shift 4
-  xcrun simctl status_bar booted override --time "$clock"
+  if [[ "$clock" != "$ink_clock" ]]; then
+    xcrun simctl status_bar booted override --time "$clock"
+    ink_clock="$clock"
+  fi
   env SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=today SIMCTL_CHILD_CAMPUS_PREVIEW_PERSONA="$persona" \
     SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY="$density" "$@" \
     xcrun simctl launch --terminate-running-process booted "$bundle_id"
@@ -177,7 +181,7 @@ xcrun simctl io booted screenshot screenshots/today-accessibility.png
 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=today SIMCTL_CHILD_CAMPUS_PREVIEW_TIME=10:30 xcrun simctl launch --terminate-running-process booted "$bundle_id"
 sleep 3
 xcrun simctl io booted screenshot screenshots/today-ongoing.png
-SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=week SIMCTL_CHILD_CAMPUS_PREVIEW_WEEKEND=1 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=long xcrun simctl launch --terminate-running-process booted "$bundle_id"
+SIMCTL_CHILD_CAMPUS_SMOKE_TEST=legacy-art SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=week SIMCTL_CHILD_CAMPUS_PREVIEW_WEEKEND=1 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=long xcrun simctl launch --terminate-running-process booted "$bundle_id"
 sleep 3
 xcrun simctl io booted screenshot screenshots/week-long-text.png
 

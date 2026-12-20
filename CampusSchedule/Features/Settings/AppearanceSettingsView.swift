@@ -56,6 +56,10 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         Form {
+            // Expanding the preview must not push its density selector off screen.
+            density
+                .disabled(store.storageReadOnly)
+
             Section {
                 stage
                     .listRowInsets(EdgeInsets())
@@ -147,7 +151,7 @@ struct AppearanceSettingsView: View {
             } else if store.showsCharacter {
                 scene
             } else {
-                Text("下方选择「少量」或「丰富」即可显示形象。")
+                Text("只显示日程。选择「少量」或「丰富」可恢复人物。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,9 +257,9 @@ struct AppearanceSettingsView: View {
         .accessibilityIdentifier(texture == .paper ? "appearance.texture.paper" : "appearance.theme.\(texture.rawValue)")
     }
 
-    @ViewBuilder private var effects: some View {
+    private var density: some View {
         @Bindable var settings = store
-        Section {
+        return Section {
             Picker("装饰密度", selection: $settings.appearance.density) {
                 ForEach(DecorationDensity.allCases) { Text($0.title).tag($0) }
             }
@@ -263,14 +267,11 @@ struct AppearanceSettingsView: View {
             .accessibilityIdentifier("appearance.density")
         } header: {
             Text("装饰密度")
-        } footer: {
-            switch store.appearance.density {
-            case .off: Text("隐藏人物和场景，保留日程信息。")
-            case .light: Text("用少量线条和人物标记当前安排。")
-            case .rich: Text("根据日程加入拱廊、台灯或月色。")
-            }
         }
+    }
 
+    @ViewBuilder private var effects: some View {
+        @Bindable var settings = store
         if store.showsCharacter {
             Section {
                 Picker("互动效果", selection: $settings.appearance.effects) {

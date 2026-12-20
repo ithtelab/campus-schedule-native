@@ -30,7 +30,7 @@ struct CourseRoomChange: View {
             if shortLabels && typeSize <= .xLarge && appearance.density.showsCharacter {
                 ViewThatFits(in: .horizontal) {
                     VStack(spacing: 10) {
-                        doors.frame(minWidth: 248)
+                        doors.frame(minWidth: 248, idealWidth: 248, maxWidth: 370)
                         if current != code(current) {
                             Text(current).font(.headline).textSelection(.enabled)
                                 .accessibilityHidden(true)
@@ -114,8 +114,9 @@ struct CourseRoomChange: View {
             }
             .frame(width: width, height: height, alignment: .bottom)
         }
-        .aspectRatio(2.2, contentMode: .fit)
-        .frame(maxWidth: 370)
+        // ViewThatFits initially proposes a short height in a self-sizing List.
+        // Keep the doorplates legible and use the available width for their spacing.
+        .frame(height: 144)
     }
 
     private func student(height: CGFloat) -> some View {
