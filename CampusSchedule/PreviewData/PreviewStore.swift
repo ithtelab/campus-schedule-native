@@ -579,6 +579,14 @@ final class PreviewStore {
                                               room: "实验楼 · 605")]
             }
             switch ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_LAYOUT"] {
+            case "sparse":
+                courses = courses.filter { $0.id == "english-mon" }
+            case "free-week":
+                courses = courses.map { course in
+                    var updated = course
+                    updated.weeks.remove(8)
+                    return updated
+                }
             case "task-link":
                 if var otherTerm = activeContent {
                     otherTerm.name = "另一个学期"

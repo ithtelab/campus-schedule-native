@@ -179,6 +179,116 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed)
     }
 
+    @MainActor func testWeekNavigationReturnsToFocusAndExpandsWeekend() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "dense",
+                                 "CAMPUS_PREVIEW_PERSONA": "girl", "CAMPUS_PREVIEW_DENSITY": "rich"]
+        app.launch()
+        let picker = app.buttons["schedule.week.picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 15))
+        XCTAssertEqual(picker.label, "第 8 周")
+        let current = app.buttons["回到本周"]
+        app.buttons["下一周"].tap()
+        XCTAssertTrue(picker.wait(for: \.label, toEqual: "第 9 周", timeout: 8))
+        XCTAssertTrue(current.isHittable)
+        capture(app, name: "week-ink-next-week")
+        app.buttons["上一周"].tap()
+        XCTAssertTrue(picker.wait(for: \.label, toEqual: "第 8 周", timeout: 8))
+        app.buttons["上一周"].tap()
+        XCTAssertTrue(picker.wait(for: \.label, toEqual: "第 7 周", timeout: 8))
+        current.tap()
+        XCTAssertTrue(picker.wait(for: \.label, toEqual: "第 8 周", timeout: 8))
+        let focus = app.buttons["schedule.focus"]
+        XCTAssertTrue(focus.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let character = app.buttons["schedule.character"]
+        XCTAssertTrue(character.isHittable)
+        character.tap()
+        XCTAssertTrue(focus.isHittable)
+        XCTAssertTrue(focus.label.contains("大学英语"))
+        XCTAssertFalse(app.navigationBars["课程详情"].exists)
+        focus.tap()
+        let detail = app.navigationBars["课程详情"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["course.now.title"].label, "大学英语")
+        capture(app, name: "week-ink-focus-detail")
+        detail.buttons["完成"].tap()
+
+        let menu = app.buttons["课表显示选项"]
+        @MainActor func chooseDays(_ title: String) {
+            XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            menu.tap()
+            let option = app.buttons[title].firstMatch
+            if !option.waitForExistence(timeout: 2), app.buttons["显示天数"].exists {
+                app.buttons["显示天数"].tap()
+            }
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+        }
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let sunday = app.buttons["schedule.day.6"].firstMatch
+        XCTAssertFalse(sunday.exists)
+        chooseDays("显示七天")
+        XCTAssertTrue(sunday.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        for index in 0..<7 {
+            XCTAssertTrue(app.buttons["schedule.day.\(index)"].firstMatch.isHittable)
+        }
+        capture(app, name: "week-ink-seven-days")
+        sunday.tap()
+        XCTAssertTrue(app.staticTexts["这天没课"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["schedule.day.add"].isHittable)
+        capture(app, name: "week-ink-empty-sunday")
+        app.buttons["schedule.day.done"].tap()
+        chooseDays("显示五天")
+        XCTAssertTrue(sunday.wait(for: \.exists, toEqual: false, timeout: 8))
+        XCTAssertTrue(app.buttons["schedule.day.4"].firstMatch.isHittable)
+    }
+
+    @MainActor func testWeekDayOpensCourseAndSupportsAddingAnotherCourse() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_SCENE": "moved",
+                                 "CAMPUS_PREVIEW_PERSONA": "cat", "CAMPUS_PREVIEW_DENSITY": "rich"]
+        app.launch()
+        let monday = app.buttons["schedule.day.0"].firstMatch
+        XCTAssertTrue(monday.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        monday.tap()
+        let english = app.buttons["schedule.day.course.english-mon"]
+        XCTAssertTrue(english.waitForExistence(timeout: 8))
+        XCTAssertTrue(english.label.contains("C406") && english.label.contains("B205"))
+        capture(app, name: "week-ink-monday")
+        english.tap()
+        let detail = app.navigationBars["课程详情"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["course.now.title"].label, "大学英语")
+        let room = app.staticTexts["course.now.room"].firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout: 5))
+        XCTAssertTrue(room.label.contains("C406"))
+        capture(app, name: "week-ink-monday-moved")
+        detail.buttons["完成"].tap()
+        XCTAssertTrue(english.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let add = app.buttons["schedule.day.add"]
+        reveal(add, in: app)
+        add.tap()
+        let editor = app.navigationBars["添加课程"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        capture(app, name: "week-ink-monday-add")
+        let suggestedWeek = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+                                                             "第 8 周", "schedule.week.picker")).firstMatch
+        reveal(suggestedWeek, in: app)
+        XCTAssertTrue(suggestedWeek.isSelected)
+        let nextWeek = app.buttons["第 9 周"].firstMatch
+        XCTAssertTrue(nextWeek.exists && !nextWeek.isSelected)
+        editor.buttons["取消"].tap()
+        XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.buttons["schedule.day.done"].tap()
+        XCTAssertTrue(monday.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(add.exists)
+        XCTAssertEqual(app.buttons["schedule.week.picker"].label, "第 8 周")
+    }
+
     @MainActor func testWeekConflictOpensBothCourses() {
         continueAfterFailure = false
         let app = XCUIApplication()

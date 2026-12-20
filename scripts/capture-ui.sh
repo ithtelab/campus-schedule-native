@@ -21,12 +21,14 @@ xcrun simctl status_bar booted override --time '9:41' --dataNetwork wifi --wifiM
 ink_clock='9:41'
 capture_ink() {
   local name="$1" persona="$2" density="$3" clock="$4"
+  local tab=today
+  if [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink ]]; then tab=week; fi
   shift 4
   if [[ "$clock" != "$ink_clock" ]]; then
     xcrun simctl status_bar booted override --time "$clock"
     ink_clock="$clock"
   fi
-  env SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=today SIMCTL_CHILD_CAMPUS_PREVIEW_PERSONA="$persona" \
+  env SIMCTL_CHILD_CAMPUS_PREVIEW_TAB="$tab" SIMCTL_CHILD_CAMPUS_PREVIEW_PERSONA="$persona" \
     SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY="$density" "$@" \
     xcrun simctl launch --terminate-running-process booted "$bundle_id"
   sleep 2
@@ -48,7 +50,7 @@ capture_ink() {
   fi
 }
 
-if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(ink|release-check)$ && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
+if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(ink|week-ink|release-check)$ && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
   xcrun swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
 fi
 
@@ -56,6 +58,28 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then
   xcrun simctl ui booted appearance light
   capture_ink 06-empty-light girl light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=empty
   # Restore the ordinary cold launch used by the first-install test.
+  xcrun simctl terminate booted "$bundle_id"
+fi
+
+if [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
+  xcrun simctl ui booted appearance light
+  capture_ink week-01-five-light girl rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense
+  capture_ink week-02-seven-light cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=long SIMCTL_CHILD_CAMPUS_PREVIEW_WEEKEND=1
+  capture_ink week-03-list-light boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense SIMCTL_CHILD_CAMPUS_PREVIEW_LIST=1
+  capture_ink week-04-ongoing-light girl rich 10:42 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=active
+  capture_ink week-05-moved-light cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=moved
+  capture_ink week-06-conflict-light boy light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=conflict
+  capture_ink week-07-empty-light girl light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=empty
+  capture_ink week-08-off-light girl off 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense
+  capture_ink week-09-long-light boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=focus-long
+  capture_ink week-10-sparse-light cat light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=sparse
+  capture_ink week-11-colors-light girl rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense SIMCTL_CHILD_CAMPUS_PREVIEW_WEEK_COLORS=1
+  xcrun simctl ui booted appearance dark
+  capture_ink week-12-five-dark boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense
+  capture_ink week-13-changes-dark girl rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=changes
+  capture_ink week-14-large-type-dark cat light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=focus-long SIMCTL_CHILD_CAMPUS_PREVIEW_ACCESSIBILITY=1
+  capture_ink week-15-free-dark boy rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=free-week
+  if [[ "${CAMPUS_INK_PHASE:-all}" == gallery ]]; then exit 0; fi
   xcrun simctl terminate booted "$bundle_id"
 fi
 

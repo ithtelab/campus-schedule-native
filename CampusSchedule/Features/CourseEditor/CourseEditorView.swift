@@ -10,6 +10,8 @@ struct CourseEditorView: View {
     @State private var startPeriod = 5
     @State private var endPeriod = 6
     @State private var color = CourseColor.blue
+    @AppStorage("schedule.usesCourseColors") private var usesCourseColors = false
+    @State private var draftColorMode: Bool?
     @State private var frequency = "每周"
     @State private var customWeeks: Set<Int> = []
     @State private var scheduledByDay: [Date: [CourseOccurrence]] = [:]
@@ -120,7 +122,12 @@ struct CourseEditorView: View {
                 }
 
                 Section {
-                    courseColors
+                    Toggle("课表显示课程颜色", isOn: Binding(
+                        get: { draftColorMode ?? usesCourseColors },
+                        set: { draftColorMode = $0 }
+                    ))
+                    .tint(DesignSystem.switchTint)
+                    if draftColorMode ?? usesCourseColors { courseColors }
                 }
                 header: { Text("外观") }
 
@@ -254,7 +261,10 @@ struct CourseEditorView: View {
             startPeriod: startPeriod, endPeriod: endPeriod,
             startTime: selectedPeriods.start.start, endTime: selectedPeriods.end.end,
             color: color, weeks: weeks)
-        if store.saveCourse(value, replacingExisting: editing != nil, termID: selectedTermID) { dismiss() }
+        if store.saveCourse(value, replacingExisting: editing != nil, termID: selectedTermID) {
+            if let draftColorMode { usesCourseColors = draftColorMode }
+            dismiss()
+        }
         else { saveError = store.errorMessage ?? "请检查学期和课程设置后重试。" }
     }
 }

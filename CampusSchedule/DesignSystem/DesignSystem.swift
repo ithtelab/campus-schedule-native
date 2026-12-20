@@ -98,11 +98,7 @@ struct CampusThemeSurface: View {
     }
 }
 
-/// 课程配色。
-///
-/// 课表整体是黑白手绘风格，因此颜色只作为**识别辅助**而不是主色：
-/// 卡片用很低的透明度着色，左侧一条窄色条承担区分，正文始终用主文字色。
-/// 这样深浅色模式下对比度都够，也不会把界面变成色块拼贴。
+/// 课程颜色一直保存在课表里。切换墨间的配色显示偏好不会覆盖用户选过的颜色。
 enum CourseColor: String, CaseIterable, Codable {
     case blue, purple, orange, green, pink, indigo, brown, teal
 
@@ -119,7 +115,7 @@ enum CourseColor: String, CaseIterable, Codable {
         }
     }
 
-    /// 左侧色条与进行中状态使用的高饱和色。
+    /// 选色盘和开启配色后的识别标记。
     var accentColor: Color {
         switch self {
         case .blue: Color(red: 0.29, green: 0.56, blue: 0.89)
@@ -133,23 +129,6 @@ enum CourseColor: String, CaseIterable, Codable {
         }
     }
 
-    /// 卡片底色。透明度按外观调整：浅色下需要更淡，深色下需要更亮才看得出。
-    func fill(for scheme: ColorScheme) -> Color {
-        accentColor.opacity(scheme == .dark ? 0.26 : 0.14)
-    }
-
-    /// 卡片描边，跟随底色但稍强一点。
-    func border(for scheme: ColorScheme) -> Color {
-        accentColor.opacity(scheme == .dark ? 0.42 : 0.30)
-    }
-
-    /// 已结束课程的底色：进一步压暗，弱化但不消失。
-    func endedFill(for scheme: ColorScheme) -> Color {
-        accentColor.opacity(scheme == .dark ? 0.12 : 0.06)
-    }
-
-    /// 兼容旧调用点。
-    var tint: Color { accentColor }
 }
 
 struct CourseCard: View {

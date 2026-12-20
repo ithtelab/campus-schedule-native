@@ -9,7 +9,7 @@ on:
       focus:
         description: 'Select the native screens and interactions to validate'
         type: choice
-        options: [full, ink, course-links, campus-style, release-check, appearance-check, exam-tasks, smart-agenda]
+        options: [full, ink, week-ink, course-links, campus-style, release-check, appearance-check, exam-tasks, smart-agenda]
         default: full
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        phase: ${{ fromJSON(inputs.focus == 'ink' && '["gallery","interactions"]' || '["all"]') }}
+        phase: ${{ fromJSON((inputs.focus == 'ink' || inputs.focus == 'week-ink') && '["gallery","interactions"]' || '["all"]') }}
     defaults:
       run:
         shell: bash

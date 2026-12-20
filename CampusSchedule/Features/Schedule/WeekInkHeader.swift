@@ -1,0 +1,164 @@
+import SwiftUI
+
+/// A single session drives both the black tile on the timetable and this summary.
+/// Previewing a different week must never show a countdown for today's class.
+struct WeekInkHeader: View {
+    let plan: InkWeek
+    let now: Date
+    let open: (CourseOccurrence) -> Void
+    @Environment(PreviewStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var scene: WeekCampusScene {
+        guard let item = plan.focus else {
+            return plan.completed == plan.items.count ? .rest : .planning
+        }
+        if plan.activeIDs.contains(item.id) { return .studying }
+        return item.wasRescheduled ? .changed : .arrival
+    }
+
+    private func timing(_ item: CourseOccurrence) -> String {
+        let calendar = ScheduleRules.calendar
+        let active = plan.activeIDs.contains(item.id)
+        let minutes = Int(ceil((active ? item.end : item.start).timeIntervalSince(now) / 60))
+        if active { return "上课中 · \(minutes) 分钟后下课" }
+        if calendar.isDate(item.start, inSameDayAs: now) {
+            return minutes <= 60 ? "下一节 · \(minutes) 分钟后" : "今天的下一节"
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(tomorrow, inSameDayAs: item.start) { return "明天第一节" }
+        let weekday = (calendar.component(.weekday, from: item.start) + 5) % 7
+        return "下一节 · " + ["周一","周二","周三","周四","周五","周六","周日"][weekday]
+    }
+
+    private func lesson(_ item: CourseOccurrence) -> some View {
+        let room = CourseLivePlan.knownRoom(item.room).map(NowStatus.shorten) ?? "地点待定"
+        let moved = CourseLivePlan.changedFrom(item) != nil
+        let time = ScheduleRules.time(item.start) + "–" + ScheduleRules.time(item.end)
+        let when = timing(item)
+        let changedTime = !moved && item.wasRescheduled
+        let heading = moved ? "改到 \(room)" : item.title
+        let subtitle = time + " · " + (moved ? item.title : room)
+        return Button { open(item) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    if moved || changedTime {
+                        Image(systemName: "arrow.turn.up.right").accessibilityHidden(true)
+                    }
+                    Text(changedTime ? "已调课 · \(when)" : when)
+                        .font(.caption.weight(.medium))
+                }
+                .font(.caption).foregroundStyle(.white.opacity(0.83))
+                HStack(spacing: 6) {
+                    Text(heading).font(.title3.weight(.bold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .minimumScaleFactor(0.86)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.8)).accessibilityHidden(true)
+                }
+                Text(subtitle).font(.subheadline.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .minimumScaleFactor(0.88)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(CampusPressStyle())
+        .accessibilityLabel([when, item.title, time, moved ? "改到 \(room)" : room].joined(separator: "，"))
+        .accessibilityHint("查看这一次的课程详情")
+        .accessibilityIdentifier("schedule.focus")
+    }
+
+    private var overview: some View {
+        let total = plan.items.count
+        let teachingDays = (0..<7).filter { plan.count(on: $0) > 0 }.count
+        let title = total == 0 ? "这周没有课" : plan.completed == total ? "这周的课上完了" : "这周有 \(total) 次课"
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.title3.weight(.bold))
+            if teachingDays > 0 {
+                Text("\(teachingDays) 天有课 · \(7 - teachingDays) 天空闲")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let item = plan.focus { lesson(item) } else { overview }
+            if store.showsCharacter && typeSize <= .xxLarge {
+                WeekArtButton(scene: scene, dark: true)
+                    .frame(width: typeSize > .large ? 99 : 120, height: 69)
+                    .id(scene)
+            }
+        }
+        .padding(.leading, 17)
+        .padding(.trailing, 14)
+        .padding(.vertical, 11)
+        .background {
+            DesignSystem.inkFocus
+            if store.showsCharacter { CampusTexture(theme: store.appearance.theme, ink: .white) }
+        }
+        .clipShape(.rect(cornerRadius: 23, style: .continuous))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Keep the character and the timetable targets separate. No polling or repeat
+/// animations. A change of week or scene cancels the previous interaction.
+struct WeekArtButton: View {
+    let scene: WeekCampusScene
+    let dark: Bool
+    @Environment(PreviewStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.campusSuppressMotion) private var suppressMotion
+    @State private var response = false
+
+    private var interactive: Bool {
+        !reduceMotion && !suppressMotion && store.appearance.allowsCharacterInteraction
+    }
+
+    private var art: some View {
+        WeekCampusArt(persona: store.appearance.persona, density: store.appearance.density,
+                      scene: scene, ink: dark ? .white : .primary,
+                      paper: dark ? DesignSystem.inkFocus : DesignSystem.inkCard,
+                      response: interactive && response)
+    }
+
+    var body: some View {
+        Group {
+            if interactive {
+                Button {
+                    guard !response else { return }
+                    withAnimation(.easeOut(duration: 0.26)) { response = true }
+                } label: {
+                    Color.clear.overlay { art }.contentShape(.rect)
+                }
+                .buttonStyle(CampusPressStyle())
+                .accessibilityLabel(store.appearance.persona.title)
+                .accessibilityHint("轻点与角色互动")
+                .accessibilityIdentifier("schedule.character")
+                .sensoryFeedback(.selection, trigger: response) { _, new in new }
+            } else {
+                art
+            }
+        }
+        .task(id: response) {
+            guard response else { return }
+            do { try await Task.sleep(for: .milliseconds(1150)) } catch { return }
+            withAnimation(.easeInOut(duration: 0.25)) { response = false }
+        }
+        .onChange(of: phase) { if phase != .active { response = false } }
+        .onChange(of: store.appearance) { response = false }
+        .onDisappear { response = false }
+    }
+}

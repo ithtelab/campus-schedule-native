@@ -11,6 +11,16 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == exam-tasks ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testNewTermSetupOpensEmptyTermWithImportActions
   )
+elif [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink ]]; then
+  xcrun simctl ui booted appearance light
+  tests=(
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekConflictOpensBothCourses
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekSearchFindsCompactAndRescheduledRooms
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testReleaseStartsEmptyAndHasPrivacyPolicy
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceSwitchesAndDarkImport
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekNavigationReturnsToFocusAndExpandsWeekend
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekDayOpensCourseAndSupportsAddingAnotherCourse
+  )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
   # Run the entire suite, including widget destinations, ordinary course editing,
   # exam reminders, term creation, privacy and appearance regressions.

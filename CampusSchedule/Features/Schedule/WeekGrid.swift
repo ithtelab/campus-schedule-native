@@ -1,0 +1,218 @@
+import SwiftUI
+
+/// One vertical scale for the axis, separators, hit targets and time-adjusted lessons.
+/// Breaks between periods are collapsed, leaving space at noon and in the evening.
+struct WeekGrid {
+    struct Slot: Identifiable {
+        let id: Int
+        let start: String
+        let end: String
+        let y: CGFloat
+        let group: String?
+    }
+
+    struct Block: Identifiable {
+        let id: String
+        var items: [DemoCourse]
+        let top: CGFloat
+        var bottom: CGFloat
+        var conflict: Bool
+    }
+
+    let slots: [Slot]
+    let stride: CGFloat
+    let height: CGFloat
+    static let breakHeight: CGFloat = 15
+
+    init(periods: [DemoPeriod], available: CGFloat) {
+        var groups = [Int: String]()
+        if let noon = periods.firstIndex(where: { $0.start >= "12:00" && $0.start < "18:00" }), noon > 0 {
+            groups[noon] = "下午"
+        }
+        if let evening = periods.firstIndex(where: { $0.start >= "18:00" }), evening > 0 {
+            groups[evening] = "晚上"
+        }
+        let count = CGFloat(max(1, periods.count))
+        let spacing = CGFloat(groups.count) * Self.breakHeight
+        let row = max(48, min(60, floor((available - spacing) / count)))
+        var y: CGFloat = 0
+        var layout: [Slot] = []
+        for (index, period) in periods.enumerated() {
+            if groups[index] != nil { y += Self.breakHeight }
+            layout.append(Slot(id: period.id, start: period.start, end: period.end, y: y, group: groups[index]))
+            y += row
+        }
+        slots = layout
+        stride = row
+        height = y
+    }
+
+    func position(_ time: String, end: Bool = false) -> CGFloat {
+        func minutes(_ text: String) -> Int {
+            let parts = text.split(separator: ":").compactMap { Int($0) }
+            return parts.count == 2 ? parts[0] * 60 + parts[1] : 0
+        }
+        for (index, slot) in slots.enumerated() {
+            if time < slot.start || (end && time == slot.start) {
+                if !end { return slot.y }
+                return index == 0 ? 0 : slots[index - 1].y + stride
+            }
+            if time < slot.end || (end && time == slot.end) {
+                let start = minutes(slot.start)
+                let length = max(1, minutes(slot.end) - start)
+                return slot.y + stride * CGFloat(minutes(time) - start) / CGFloat(length)
+            }
+        }
+        return height
+    }
+
+    func contains(_ course: DemoCourse) -> Bool {
+        guard let first = slots.first, let last = slots.last else { return false }
+        return course.startTime >= first.start && course.endTime <= last.end
+            && position(course.startTime) < position(course.endTime, end: true)
+    }
+
+    func bounds(_ course: DemoCourse) -> (top: CGFloat, height: CGFloat) {
+        let top = min(height - 44, position(course.startTime))
+        return (top, max(44, position(course.endTime, end: true) - top - 4))
+    }
+
+    func blocks(for daily: [DemoCourse]) -> [Block] {
+        let groups = ScheduleRules.overlapGroups(daily.map { (start: $0.startTime, end: $0.endTime) })
+        var blocks: [Block] = []
+        for indices in groups {
+            let group = indices.map { daily[$0] }
+            guard let first = group.first else { continue }
+            let top = bounds(first).top
+            let bottom = group.map { course in
+                let rect = bounds(course)
+                return rect.top + rect.height
+            }.max() ?? top + 44
+            if let previous = blocks.last, previous.bottom > top {
+                let last = blocks.count - 1
+                blocks[last].items.append(contentsOf: group)
+                blocks[last].bottom = max(previous.bottom, bottom)
+                // Very short adjacent courses can share a hit target without conflicting in time.
+                blocks[last].conflict = false
+            } else {
+                blocks.append(Block(id: first.id, items: group, top: top, bottom: bottom, conflict: group.count > 1))
+            }
+        }
+        return blocks
+    }
+}
+
+/// The next class is inked in, ordinary courses use paper, and finished ones recede.
+/// The timetable stays readable even when there is no room for an icon or a time.
+struct WeekLessonTile: View {
+    let course: DemoCourse
+    let width: CGFloat
+    let height: CGFloat
+    let emphasized: Bool
+    let active: Bool
+    let ended: Bool
+    let usesColor: Bool
+    let decorated: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    private var compact: Bool { width < 55 }
+    private var short: Bool { height < 74 }
+    private var inset: CGFloat { compact ? 3 : 6 }
+    private var foreground: Color { emphasized ? DesignSystem.inverse : .primary }
+    private var note: Color { foreground.opacity(emphasized ? 0.86 : 0.74) }
+    private var badge: String? { course.wasRescheduled ? "调课" : course.weekPattern.badge }
+    private var tag: String? {
+        guard let badge else { return nil }
+        if badge == "部分周" { return compact ? "指定" : badge }
+        return badge + (badge.count == 1 ? "周" : "")
+    }
+    private var background: Color {
+        if emphasized { return .primary }
+        if ended { return Color.primary.opacity(scheme == .dark ? 0.085 : 0.052) }
+        return DesignSystem.inkCard
+    }
+
+    private var room: String {
+        guard let place = CourseLivePlan.knownRoom(course.shortRoom) else { return "待定" }
+        if compact { return place.replacingOccurrences(of: " ", with: "") }
+        return place
+    }
+
+    var body: some View {
+        let showSymbol = decorated && !short && (!compact || tag == nil)
+        let hasTop = !short && (showSymbol || tag != nil || active)
+        let showEnd = height >= 112 && !compact && course.title.count <= 8
+        VStack(alignment: .leading, spacing: short ? 1 : 3) {
+            if hasTop {
+                topLine(symbol: showSymbol)
+            }
+            Text(course.title)
+                .font(.system(size: compact ? 12 : 13.5, weight: .semibold))
+                .lineLimit(short ? 2 : height >= 130 ? 4 : 3)
+                .minimumScaleFactor(compact ? 0.87 : 0.84)
+                .foregroundStyle(foreground.opacity(ended ? 0.68 : 1))
+                .layoutPriority(2)
+            Text(room)
+                .font(.system(size: compact ? 10 : 11, weight: course.wasRescheduled ? .semibold : .regular))
+                .foregroundStyle(note)
+                .lineLimit(height >= 112 && !showEnd ? 2 : 1)
+                .minimumScaleFactor(0.84)
+                .layoutPriority(1)
+            if showEnd {
+                Spacer(minLength: 0)
+                Text("至 \(course.endTime)")
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(note).lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+        .padding(.vertical, short ? 3 : 6)
+        .padding(.horizontal, inset)
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background {
+            background
+            if usesColor && !emphasized { course.color.accentColor.opacity(ended ? 0.045 : 0.15) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if course.wasRescheduled && short {
+                Image(systemName: "arrow.turn.up.right").font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(background).padding(2).background(foreground, in: Circle())
+            }
+        }
+        .clipShape(.rect(cornerRadius: compact ? 9 : 12, style: .continuous))
+        .overlay {
+            if course.wasRescheduled && !emphasized {
+                RoundedRectangle(cornerRadius: compact ? 9 : 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.68), style: StrokeStyle(lineWidth: 1.2, dash: [4, 2]))
+            }
+        }
+    }
+
+    private func topLine(symbol: Bool) -> some View {
+        HStack(spacing: 2) {
+            if symbol {
+                if ended {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(note)
+                } else {
+                    InkBadge(symbol: .course(course.title), size: compact ? 14 : 16)
+                        .environment(\.colorScheme, emphasized ? (scheme == .dark ? .light : .dark) : scheme)
+                }
+            }
+            if let tag {
+                Text(tag)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1).minimumScaleFactor(0.77)
+            } else if active && !compact {
+                Text("上课中").font(.system(size: 9, weight: .medium)).foregroundStyle(foreground)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+            if usesColor && (tag == nil || !compact) && !active {
+                Circle().fill(course.color.accentColor).frame(width: 5, height: 5)
+            }
+        }
+        .frame(height: compact ? 14 : 16)
+        .accessibilityHidden(true)
+    }
+}
