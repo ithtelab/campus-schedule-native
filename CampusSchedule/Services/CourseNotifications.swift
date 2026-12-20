@@ -1,3 +1,4 @@
+import Foundation
 import UserNotifications
 
 actor CourseNotifications {
@@ -5,6 +6,8 @@ actor CourseNotifications {
     static let destinationKey = "reminderDestination"
     @MainActor private(set) static var refillDeadline: Date?
     private var scheduledWork: Task<Void, Error>?
+    private var scheduleError: String?
+    private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     struct Status: Sendable {
         enum Permission: Equatable, Sendable {
@@ -12,10 +15,34 @@ actor CourseNotifications {
         }
         var permission: Permission
         var nextCourseReminder: Date?
+        var scheduleError: String?
     }
 
     func authorize() async throws -> Bool {
-        try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined: return try await center.requestAuthorization(options: [.alert, .sound])
+        case .authorized, .provisional, .ephemeral: return true
+        case .denied: return false
+        @unknown default: return false
+        }
+    }
+
+    /// 设置写入已有统一排程。页面等排程结束再读取系统队列，避免再次取消、重排。
+    func statusChanges() -> AsyncStream<Void> {
+        let id = UUID()
+        let (stream, observer) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        observer.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(id) }
+        }
+        observers[id] = observer
+        observer.yield()
+        return stream
+    }
+
+    private func removeObserver(_ id: UUID) {
+        observers[id] = nil
     }
 
     func status() async -> Status {
@@ -31,18 +58,11 @@ actor CourseNotifications {
         @unknown default: permission = .denied
         }
         let requests = await center.pendingNotificationRequests()
-        let nextCourseReminder = requests.filter { $0.identifier.hasPrefix("course.") }
-            .compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }.min()
-        return Status(permission: permission, nextCourseReminder: nextCourseReminder)
-    }
-
-    func sendTestReminder() async throws {
-        let content = UNMutableNotificationContent()
-        content.title = "课间册提醒"
-        content.body = "通知可正常送达。"
-        content.sound = .default
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-        try await UNUserNotificationCenter.current().add(.init(identifier: "reminder.test", content: content, trigger: trigger))
+        let now = Date()
+        let nextCourseReminder = requests.lazy.filter { $0.identifier.hasPrefix("course.") }
+            .compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
+            .filter { $0 > now }.min()
+        return Status(permission: permission, nextCourseReminder: nextCourseReminder, scheduleError: scheduleError)
     }
 
     func synchronize(courses: [CourseOccurrence], enabled: Bool, lead: Int, endEnabled: Bool, endLead: Int,
@@ -79,16 +99,20 @@ actor CourseNotifications {
 
     private func reconcile(events: [CourseReminder]) async throws {
         let center = UNUserNotificationCenter.current()
-        let requests = await center.pendingNotificationRequests()
+        let pendingRequests = await center.pendingNotificationRequests()
         let settings = await center.notificationSettings()
         try Task.checkCancellation()
+        let legacyID = "reminder.test"
+        let requests = pendingRequests.filter { $0.identifier != legacyID }
+        if requests.count != pendingRequests.count {
+            center.removePendingNotificationRequests(withIdentifiers: [legacyID])
+        }
         let authorization = settings.authorizationStatus
         let authorized = authorization == .authorized || authorization == .provisional || authorization == .ephemeral
         let managed = requests.filter {
             $0.identifier.hasPrefix("course.") || $0.identifier.hasPrefix("milestone.") || $0.identifier.hasPrefix("exam.")
         }
-        // Reserve one slot for a test notification so it cannot displace a course or an exam.
-        let limit = max(0, 63 - (requests.count - managed.count))
+        let limit = max(0, 64 - (requests.count - managed.count))
         let desired = authorized ? ReminderChanges.prioritized(events, limit: limit) : []
         let pending = Dictionary(uniqueKeysWithValues: managed.map { request in
             let date = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() ?? .distantPast
@@ -122,6 +146,8 @@ actor CourseNotifications {
             }
         }
         try Task.checkCancellation()
+        scheduleError = firstError?.localizedDescription
+        for observer in observers.values { observer.yield() }
         let now = Date()
         let refill = authorized ? ReminderChanges.refillDate(desired: desired, availableCount: events.count, now: now) : nil
         await Self.scheduleRefill(at: firstError == nil ? refill : now.addingTimeInterval(30 * 60))

@@ -103,7 +103,8 @@ struct WeekDaySheet: View {
     private func agenda(_ items: [DemoCourse]) -> some View {
         let groups = ScheduleRules.overlapGroups(items.map { (start: $0.startTime, end: $0.endTime) })
         let conflicts = Set(groups.filter { $0.count > 1 }.flatMap { $0 }.map { items[$0].id })
-        let time = ScheduleRules.calendar.isDate(date, inSameDayAs: store.now) ? store.timeText : nil
+        let time = termID == store.todayTermID && ScheduleRules.calendar.isDate(date, inSameDayAs: store.now)
+            ? store.timeText : nil
         return ScrollView {
             LazyVStack(spacing: 10) {
                 ForEach(items) { course in

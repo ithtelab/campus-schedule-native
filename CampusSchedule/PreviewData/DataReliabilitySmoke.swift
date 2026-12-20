@@ -136,7 +136,89 @@ import Foundation
         damaged.courses.append(course)
         check(damaged.storageReadOnly && damaged.courses.isEmpty && !damaged.save(), "failed read blocks edits and saves")
         check((try? damaged.recoveryDataForExport()) == original, "original bytes preserved")
+        checkExceptionRestoration(check)
+        checkWeekTimetable(check)
         return failures.isEmpty ? "PASS: in-memory store import identities, week sets, target checks, academic commit and read protection" : "FAIL: " + failures.joined(separator: ", ")
+    }
+
+    private static func checkWeekTimetable(_ check: (Bool, String) -> Void) {
+        let store = PreviewStore(testingInMemory: true)
+        let day = store.date(week: 1)
+        let overlap = store.date(week: 8)
+        let periods = PreviewStore.defaultPeriods.map { ArchivedPeriod(index: $0.id, start: $0.start, end: $0.end) }
+        let course = ArchivedCourse(id: "first", title: "数学", room: "A205", teacher: "", weekday: 0,
+                                    startPeriod: 1, endPeriod: 2, color: "blue", weeks: [8])
+        let real = ArchivedSemester(id: "term", name: "秋季", startDate: day.addingTimeInterval(7200),
+                                    totalWeeks: 20, periods: periods, courses: [course], exceptions: [])
+        let placeholder = ArchivedSemester(id: "empty", name: "我的学期", startDate: overlap, totalWeeks: 20,
+                                           periods: periods, courses: [], exceptions: [])
+        do {
+            try store.restore(from: ScheduleArchive(semesters: [placeholder, real]), now: overlap)
+            check(store.activeTermID == real.id && store.selectedWeek == 8 && store.semesterStart == day,
+                  "restored schedule and reminder choose the populated term at midnight")
+        } catch { check(false, "restore to populated semester") }
+        let grid = WeekGrid(periods: store.periods, available: 430)
+        guard let meeting = store.courses(in: 8).first else {
+            check(false, "restored week has a visible class")
+            return
+        }
+        check(grid.contains(meeting) && grid.bounds(meeting).height >= 44, "tappable regular lesson")
+        check(!grid.contains(meeting.replacingTimes(start: "12:30", end: "14:45")),
+              "a lunch-time change must not be drawn as an afternoon period")
+    }
+
+    private static func checkExceptionRestoration(_ check: (Bool, String) -> Void) {
+        let store = PreviewStore(testingInMemory: true)
+        let term = store.activeTermID
+        let day = store.date(week: 1)
+        let base = DemoCourse(id: "original", title: "原课程", room: "A101", teacher: "", weekday: 0,
+            startPeriod: 1, endPeriod: 2, startTime: "08:00", endTime: "09:35", color: .blue, weeks: [1, 2])
+        let added = DemoCourse(id: "added", title: "临时实验", room: "B102", teacher: "", weekday: 0,
+            startPeriod: 2, endPeriod: 2, startTime: "08:50", endTime: "09:35", color: .green, weeks: [1])
+        store.termContents[term] = .init(name: "恢复测试", startDate: day, totalWeeks: 2,
+                                        periods: PreviewStore.defaultPeriods, courses: [base])
+        guard let start = ScheduleRules.date(day: day, time: base.startTime),
+              let end = ScheduleRules.date(day: day, time: base.endTime),
+              let later = ScheduleRules.date(day: day, time: "10:00"),
+              let finish = ScheduleRules.date(day: day, time: "11:35") else {
+            check(false, "restore test times")
+            return
+        }
+        @MainActor func restore(_ item: CourseException) -> Bool {
+            store.updateCourseException(item, termID: term, deleting: true)
+        }
+        let moved = CourseException(courseID: base.id, day: day, start: later, end: finish, room: "C201")
+        check(store.updateCourseException(moved, termID: term), "move before filling the old slot")
+        store.courses.append(added)
+        let before = store.termContents[term]
+        check(!restore(moved) && store.errorMessage?.contains(added.title) == true && store.termContents[term] == before,
+              "new class prevents restoring moved slot and names conflict")
+
+        store.courses = [base, added.replacingTimes(start: "09:35", end: "10:00")]
+        var changed = moved
+        changed.room = "C202"
+        check(store.updateCourseException(changed, termID: term) && !restore(moved) && store.exceptions == [changed],
+              "stale adjustment with same ID cannot remove a newer room")
+        check(restore(changed) && !restore(changed) && store.exceptions.isEmpty,
+              "adjacent slot is safe, already restored adjustment is stale")
+
+        let cancelled = CourseException(courseID: base.id, day: day, cancelled: true)
+        let otherWeek = CourseException(courseID: base.id, day: store.date(week: 2), start: start, end: end)
+        check(store.updateCourseException(cancelled, termID: term)
+              && store.updateCourseException(otherWeek, termID: term), "another session occupies cancelled slot")
+        check(!restore(cancelled) && store.errorMessage?.contains(base.title) == true
+              && store.exceptions == [cancelled, otherWeek], "same course in a different week can block restoration")
+        check(restore(otherWeek) && restore(cancelled), "restore cancellation once its slot is free")
+
+        let roomOnly = CourseException(courseID: base.id, day: day, start: start, end: end, room: "D301")
+        check(store.updateCourseException(roomOnly, termID: term), "change room before importing conflict")
+        store.courses = [base, added]
+        check(restore(roomOnly) && store.exceptions.isEmpty, "restore room without enlarging imported conflict")
+        var shorter = roomOnly
+        shorter.end = end.addingTimeInterval(-600)
+        store.exceptions = [shorter]
+        check(!restore(shorter) && store.errorMessage?.contains(added.title) == true && store.exceptions == [shorter],
+              "restoration cannot enlarge an existing overlap")
     }
 }
 #endif

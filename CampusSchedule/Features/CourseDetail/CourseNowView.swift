@@ -19,6 +19,7 @@ struct CourseSessionHeader: View {
     let original: DemoCourse
     let termID: String
     @Environment(PreviewStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var previousRoom: String? {
         guard item.wasRescheduled, let previous = item.originalRoom,
@@ -65,64 +66,92 @@ struct CourseSessionHeader: View {
         return pieces.joined(separator: " · ")
     }
 
+    private var isLiveTerm: Bool { termID == store.todayTermID }
+
     var body: some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 7) {
-                Text(dateLabel).font(.subheadline).foregroundStyle(.secondary)
-                Text(item.title).font(.largeTitle.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("course.now.title")
-                Label("\(ScheduleRules.time(item.start))–\(ScheduleRules.time(item.end))", systemImage: "clock")
-                    .font(.title3.monospacedDigit())
+        let now = store.now
+        let ongoing = isLiveTerm && now >= item.start && now < item.end
+        let time = "\(store.time(item.start))–\(store.time(item.end))"
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(dateLabel)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 13) {
+                    if store.showsCharacter && !typeSize.isAccessibilitySize {
+                        InkBadge(symbol: .course(item.title), size: 38)
+                    }
+                    Text(item.title)
+                        .font(.title.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("course.now.title")
+                }
                 let info = courseInfo
-                if !info.isEmpty {
-                    Text(info).font(.subheadline).foregroundStyle(.secondary)
+                let layout = typeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+                layout {
+                    Text(time).font(.body.weight(.semibold)).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !info.isEmpty {
+                        Text(info).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let now = store.isPreview ? store.now : context.date
-                roomCard(now: now)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-    }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 19).padding(.top, 19).padding(.bottom, 14)
 
-    private func roomCard(now: Date) -> some View {
-        VStack(spacing: 10) {
             if let previousRoom {
+                Divider().padding(.horizontal, 18)
                 CourseRoomChange(previous: previousRoom, current: item.room, appearance: store.appearance)
+                    .padding(.horizontal, 15).padding(.vertical, 14)
             } else {
                 let kind = InkSceneKind.course(item, now: now)
-                TodayInkScene(kind: kind, height: 86, identifier: "course.now.character").id(kind)
-                Text(item.room.isEmpty ? "地点待确认" : item.room)
-                    .font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("course.now.room")
-                    .textSelection(.enabled)
+                TodayInkScene(kind: kind, dark: true, height: 96, identifier: "course.now.character")
+                    .id(kind)
+                    .background(DesignSystem.inkFocus)
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Image(systemName: "mappin.and.ellipse").font(.body.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text(CourseLivePlan.knownRoom(item.room) ?? "地点待确认")
+                        .font(.title3.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("course.now.room")
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 19).padding(.vertical, 14)
             }
             if let originalTime {
                 Text("原定 \(originalTime)").font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 19).padding(.bottom, 10)
             }
-            if previousRoom != nil || originalTime != nil {
-                Text("仅本次调整，其他周不变").font(.footnote).foregroundStyle(.secondary)
+            Divider().padding(.horizontal, 18)
+            VStack(alignment: .leading, spacing: 8) {
+                if isLiveTerm {
+                    Text(timingNote(now: now)).font(.subheadline.weight(.semibold).monospacedDigit())
+                } else if let semester = store.termContents[termID] {
+                    Text(semester.name).font(.subheadline.weight(.medium))
+                }
+                if previousRoom != nil || originalTime != nil {
+                    Text("只调整这一次，其他周照常。").font(.footnote).foregroundStyle(.secondary)
+                }
+                if ongoing {
+                    let progress = now.timeIntervalSince(item.start) / max(1, item.end.timeIntervalSince(item.start))
+                    ProgressView(value: min(1, max(0, progress))).tint(.primary)
+                        .accessibilityLabel("上课进度")
+                    if let title = item.nextTitle, let room = item.nextRoom,
+                       ScheduleRules.needsMove(from: item.room, to: room) == true {
+                        Label("下节 \(title) · \(room)", systemImage: "arrow.turn.up.right")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
-            if now >= item.start && now < item.end {
-                let progress = now.timeIntervalSince(item.start) / max(1, item.end.timeIntervalSince(item.start))
-                ProgressView(value: min(1, max(0, progress))).tint(.primary).frame(maxWidth: 220)
-                    .accessibilityLabel("上课进度")
-            }
-            Text(timingNote(now: now)).font(.subheadline.weight(.medium).monospacedDigit())
-            if now >= item.start && now < item.end,
-               let title = item.nextTitle, let room = item.nextRoom,
-               ScheduleRules.needsMove(from: item.room, to: room) == true {
-                Label("下节 \(title) · \(room)", systemImage: "arrow.turn.up.right")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+            .padding(.horizontal, 19).padding(.vertical, 13)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-        .background(DesignSystem.inkCard, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignSystem.inkCard)
+        .clipShape(.rect(cornerRadius: 24, style: .continuous))
     }
 
     private func timingNote(now: Date) -> String {
@@ -133,7 +162,7 @@ struct CourseSessionHeader: View {
         if !ScheduleRules.calendar.isDate(now, inSameDayAs: item.start) {
             return ScheduleRules.calendar.dateComponents([.day], from: ScheduleRules.calendar.startOfDay(for: now),
                                                          to: ScheduleRules.calendar.startOfDay(for: item.start)).day == 1
-                ? "明天上课" : "尚未开始"
+                ? "明天上课" : "待上课"
         }
         let minutes = max(1, Int(ceil(item.start.timeIntervalSince(now) / 60)))
         if minutes < 60 { return "\(minutes) 分钟后上课" }

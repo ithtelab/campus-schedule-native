@@ -17,13 +17,16 @@ struct CourseTaskSection: View {
                 ForEach(tasks) { task in taskRow(task) }
             }
         } header: {
-            HStack {
-                Text("课程待办").font(.headline).foregroundStyle(.primary)
-                Spacer()
-                if !tasks.isEmpty { addButton.labelStyle(.iconOnly) }
+            if !tasks.isEmpty {
+                HStack {
+                    Text("课程待办").font(.headline).foregroundStyle(.primary)
+                    Spacer()
+                    addButton.labelStyle(.iconOnly)
+                }
+                .textCase(nil)
             }
-            .textCase(nil)
         }
+        .listRowBackground(DesignSystem.inkCard)
         .sensoryFeedback(.selection, trigger: feedback)
         .alert("未能更新待办", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("好") { actionError = nil }
@@ -32,7 +35,7 @@ struct CourseTaskSection: View {
 
     private var addButton: some View {
         Button { editing = CourseTask(courseID: courseID) } label: {
-            Label("添加待办", systemImage: "plus")
+            Label("添加课程待办", systemImage: "plus.circle")
                 .font(.body).foregroundStyle(.primary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)

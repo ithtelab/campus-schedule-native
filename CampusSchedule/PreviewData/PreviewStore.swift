@@ -195,34 +195,63 @@ final class PreviewStore {
     }
 
     func updateCourseException(_ exception: CourseException, termID: String, deleting: Bool = false) -> Bool {
-        guard !storageReadOnly, var content = termContents[termID],
-              let course = content.courses.first(where: { $0.id == exception.courseID }) else { return false }
+        guard !storageReadOnly else { errorMessage = storageIssue; return false }
+        guard var content = termContents[termID],
+              let course = content.courses.first(where: { $0.id == exception.courseID }) else {
+            errorMessage = "原课程已移除，请返回课表查看。"
+            return false
+        }
         let calendar = ScheduleRules.calendar
         let originalDay = calendar.startOfDay(for: exception.day)
-        if !deleting {
-            let week = ScheduleRules.week(on: originalDay, semesterStart: content.startDate)
-            let weekday = (calendar.component(.weekday, from: originalDay) + 5) % 7
-            guard course.weeks.contains(week), weekday == course.weekday else {
-                errorMessage = "原课程日期已变化，请重新打开该课程。"
+        let week = ScheduleRules.week(on: originalDay, semesterStart: content.startDate)
+        let weekday = (calendar.component(.weekday, from: originalDay) + 5) % 7
+        guard (1...content.totalWeeks).contains(week), course.weeks.contains(week), weekday == course.weekday else {
+            errorMessage = "原课程日期已变化，请重新打开该课程。"
+            return false
+        }
+        let occurrenceID = course.id + ":" + String(Int(originalDay.timeIntervalSince1970))
+        if deleting {
+            // 恢复时必须核对整条记录。同一个 ID 的教室或时间也可能已在别处改过。
+            let matching = content.exceptions.filter {
+                $0.courseID == course.id && calendar.isDate($0.day, inSameDayAs: originalDay)
+            }
+            guard matching == [exception] else {
+                errorMessage = "这次调整已变更或移除，请重新打开课程核对。"
                 return false
             }
-            if !exception.cancelled {
-                guard let start = exception.start, let end = exception.end, end > start,
-                      calendar.isDate(start, inSameDayAs: end),
-                      (1...content.totalWeeks).contains(ScheduleRules.week(on: start, semesterStart: content.startDate)) else {
-                    errorMessage = "调课须在本学期内，开始和结束时间须在同一天。"
-                    return false
-                }
-                let occurrenceID = course.id + ":" + String(Int(originalDay.timeIntervalSince1970))
-                guard !occurrences(in: termID).contains(where: { $0.id != occurrenceID && $0.start < end && $0.end > start }) else {
-                    errorMessage = "调课后的时间与另一堂课重叠。"
-                    return false
-                }
+            guard let start = ScheduleRules.date(day: originalDay, time: course.startTime),
+                  let end = ScheduleRules.date(day: originalDay, time: course.endTime), end > start else {
+                errorMessage = "原上课时间无效，请检查课程设置。"
+                return false
+            }
+            let schedule = occurrences(in: termID)
+            let current = schedule.first { $0.id == occurrenceID }
+            if let conflict = schedule.first(where: { other in
+                guard other.id != occurrenceID, other.start < end, other.end > start else { return false }
+                // 停课没有原占用。已导入的重叠只在恢复扩大重叠区间时阻止，允许单独恢复教室。
+                guard let current else { return true }
+                return current.start > max(start, other.start) || current.end < min(end, other.end)
+            }) {
+                errorMessage = "恢复后会与「\(conflict.title)」\(time(conflict.start))–\(time(conflict.end)) 重叠，请先调整冲突课程。"
+                return false
+            }
+        } else if !exception.cancelled {
+            guard let start = exception.start, let end = exception.end, end > start,
+                  calendar.isDate(start, inSameDayAs: end),
+                  (1...content.totalWeeks).contains(ScheduleRules.week(on: start, semesterStart: content.startDate)) else {
+                errorMessage = "调课须在本学期内，开始和结束时间须在同一天。"
+                return false
+            }
+            guard !occurrences(in: termID).contains(where: { $0.id != occurrenceID && $0.start < end && $0.end > start }) else {
+                errorMessage = "调课后的时间与另一堂课重叠。"
+                return false
             }
         }
         content.exceptions.removeAll { $0.courseID == exception.courseID && calendar.isDate($0.day, inSameDayAs: originalDay) }
         if !deleting { content.exceptions.append(exception) }
-        return commitBatch { termContents[termID] = content }
+        let saved = commitBatch { termContents[termID] = content }
+        if saved { errorMessage = nil }
+        return saved
     }
     var exams: [Exam] {
         get { activeContent?.exams ?? [] }
@@ -330,13 +359,14 @@ final class PreviewStore {
     }
     var clockDate = Date()
     var timeText: String { time(now) }
-    func time(_ date: Date) -> String {
+    private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = ScheduleRules.calendar.timeZone
         formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
-    }
+        return formatter
+    }()
+    func time(_ date: Date) -> String { Self.clockFormatter.string(from: date) }
     var now: Date {
         #if targetEnvironment(simulator)
         if isPreview {
@@ -1173,7 +1203,9 @@ final class PreviewStore {
     }
 
     private static func date(week: Int, day: Int, semesterStart: Date) -> Date {
-        ScheduleRules.calendar.date(byAdding: .day, value: (week - 1) * 7 + day, to: semesterStart) ?? semesterStart
+        let calendar = ScheduleRules.calendar
+        let start = calendar.startOfDay(for: semesterStart)
+        return calendar.date(byAdding: .day, value: (week - 1) * 7 + day, to: start) ?? start
     }
 
     func refreshCourseTimes() {
@@ -1283,13 +1315,11 @@ final class PreviewStore {
         try backupBeforeReplacing()
         let oldIssue = storageIssue
         storageIssue = nil
-        // 恢复后把当前学期指向按日期应当显示的那个，而不是备份里第一个。
-        let summaries = restored.map { TermSummary(id: $0.key, name: $0.value.name,
-                                                   startDate: $0.value.startDate, totalWeeks: $0.value.totalWeeks) }
-        let selected = TermSelection.preferred(in: summaries, on: now)?.id ?? restored.keys.sorted().first ?? ""
         guard commitBatch({
             termContents = restored
-            activeTermID = selected
+            // Use the same selection as Today and widgets. A later, empty
+            // first-launch placeholder must not cover an imported semester.
+            activeTermID = systemTermID(at: now)
             milestones = validated.milestones
             selectedWeek = min(totalWeeks, max(1, ScheduleRules.week(on: now, semesterStart: semesterStart)))
         }) else {
@@ -1335,7 +1365,7 @@ final class PreviewStore {
             CourseException(id: UUID(uuidString: change.id) ?? UUID(), courseID: change.courseID,
                 day: change.day, cancelled: change.cancelled, start: change.start, end: change.end, room: change.room)
         }
-        let content = TermContent(name: term.name, startDate: term.startDate, totalWeeks: term.totalWeeks,
+        let content = TermContent(name: term.name, startDate: ScheduleRules.calendar.startOfDay(for: term.startDate), totalWeeks: term.totalWeeks,
             periods: periods, courses: courses, exceptions: exceptions, exams: term.exams, courseTasks: term.courseTasks)
         guard isValid(content) else { throw CocoaError(.fileReadCorruptFile) }
         return content

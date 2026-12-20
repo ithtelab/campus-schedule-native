@@ -31,20 +31,22 @@ struct WeekScheduleView: View {
     private var emptyTerm: Bool { store.courses.isEmpty }
     private var calendar: Calendar { ScheduleRules.calendar }
     private var canReturnToCurrentWeek: Bool {
-        (1...store.totalWeeks).contains(store.currentWeek) && store.selectedWeek != store.currentWeek
+        store.activeTermID == store.todayTermID && (1...store.totalWeeks).contains(store.currentWeek)
+            && store.selectedWeek != store.currentWeek
     }
 
     private func plan(for week: Int) -> InkWeek {
-        InkWeek(occurrences: store.occurrences, week: week, semesterStart: store.semesterStart, now: store.now)
+        InkWeek(sortedSemester: store.occurrences, week: week, semesterStart: store.semesterStart,
+                now: store.now, isCurrentTerm: store.activeTermID == store.todayTermID)
     }
 
     var body: some View {
-        @Bindable var calendar = store
+        @Bindable var timetable = store
         let current = plan(for: store.selectedWeek)
         NavigationStack {
             VStack(spacing: 0) {
                 if !scrollsHeader { pageHeader(current, week: store.selectedWeek) }
-                TabView(selection: $calendar.selectedWeek) {
+                TabView(selection: $timetable.selectedWeek) {
                     ForEach(1...store.totalWeeks, id: \.self) { week in
                         weekPage(week, plan: week == store.selectedWeek ? current : plan(for: week))
                             .accessibilityHidden(week != store.selectedWeek)
@@ -57,6 +59,13 @@ struct WeekScheduleView: View {
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
             .background(DesignSystem.inkCanvas)
+            .onChange(of: calendar.startOfDay(for: store.now)) { yesterday, today in
+                guard store.activeTermID == store.todayTermID, selectedDay == nil,
+                      selectedCourse == nil, selectedConflict == nil, !showingWeeks else { return }
+                let next = InkWeek.followingWeek(selected: store.selectedWeek, previousDay: yesterday,
+                    newDay: today, semesterStart: store.semesterStart, totalWeeks: store.totalWeeks)
+                if next != store.selectedWeek { store.selectedWeek = next }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -123,7 +132,7 @@ struct WeekScheduleView: View {
     private func pageHeader(_ plan: InkWeek, week: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if !emptyTerm && verticalSize != .compact {
-                WeekInkHeader(plan: plan, now: store.now) { item in
+                WeekInkHeader(plan: plan, week: week, now: store.now) { item in
                     if let course = store.displayCourse(item, in: store.activeTermID) { openCourse(course) }
                 }
                 .id(week)
@@ -169,7 +178,8 @@ struct WeekScheduleView: View {
     private func dateRange(week: Int, plan: InkWeek) -> some View {
         let first = store.date(week: week), last = store.date(week: week, day: 6)
         let crossesYear = !calendar.isDate(first, equalTo: last, toGranularity: .year)
-        let caption = "\(formattedDate(first, includeYear: crossesYear)) – \(formattedDate(last, includeYear: crossesYear))"
+        let includeYear = crossesYear || !calendar.isDate(first, equalTo: store.now, toGranularity: .year)
+        let caption = "\(formattedDate(first, includeYear: includeYear)) – \(formattedDate(last, includeYear: crossesYear))"
         let count = plan.items.count
         let summary = plan.completed > 0 ? "已上 \(plan.completed)/\(count)" : "共 \(count) 次课"
         return ViewThatFits(in: .horizontal) {
@@ -229,6 +239,19 @@ struct WeekScheduleView: View {
                     weekdayHeader(week: week, plan: plan, columnWidth: nil)
                 }
                 emptyTermGuide
+                if typeSize.isAccessibilitySize {
+                    ForEach(0..<dayCount, id: \.self) { day in
+                        let date = store.date(week: week, day: day)
+                        Button { selectedDay = DaySelection(date: date, termID: store.activeTermID) } label: {
+                            Text("\(days[day]) · \(formattedDate(date))")
+                                .font(.body).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(.rect)
+                        }
+                        .accessibilityHint("打开这一天并添加课程")
+                        .accessibilityIdentifier("schedule.day.\(day)")
+                        .padding(.horizontal, 22)
+                    }
+                }
             }
         } else if usesList {
             dayList(week: week, plan: plan)
@@ -247,7 +270,7 @@ struct WeekScheduleView: View {
                     weekdayHeader(week: week, plan: plan, columnWidth: width)
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
-                            outsideTimetable(sections[false] ?? [])
+                            outsideTimetable(sections[false] ?? [], plan: plan)
                             timetable(week: week, plan: plan, courses: sections[true] ?? [],
                                       grid: grid, width: width, gap: gap)
                                 .padding(.horizontal, horizontal)
@@ -354,10 +377,11 @@ struct WeekScheduleView: View {
 
     private func timetable(week: Int, plan: InkWeek, courses: [DemoCourse],
                            grid: WeekGrid, width: CGFloat, gap: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: gap) {
+        let time = store.timeText
+        return HStack(alignment: .top, spacing: gap) {
             ZStack(alignment: .top) {
                 ForEach(grid.slots) { slot in
-                    let active = plan.isThisWeek && store.timeText >= slot.start && store.timeText < slot.end
+                    let active = plan.isThisWeek && time >= slot.start && time < slot.end
                     VStack(spacing: 2) {
                         Text("\(slot.id)").font(.system(size: 12, weight: .semibold))
                         Text(slot.start).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
@@ -419,18 +443,20 @@ struct WeekScheduleView: View {
     private func courseCard(_ course: DemoCourse, plan: InkWeek, grid: WeekGrid, width: CGFloat) -> some View {
         let bounds = grid.bounds(course)
         let active = plan.activeIDs.contains(course.id)
-        let ended = plan.items.first(where: { $0.id == course.id }).map { $0.end <= store.now } ?? false
+        let ended = plan.completedIDs.contains(course.id)
+        let conflict = plan.conflictIDs.contains(course.id)
         let next = plan.focus?.id == course.id
         let status = active ? "正在上课" : next ? "下一节" : ended ? "已结束" : ""
         return Button { openCourse(course) } label: {
             WeekLessonTile(course: course, width: width, height: bounds.height,
                            emphasized: active || next, active: active, ended: ended,
-                           usesColor: usesCourseColors, decorated: store.showsCharacter)
+                           conflict: conflict, usesColor: usesCourseColors, decorated: store.showsCharacter)
                 .contentShape(.rect)
         }
         .buttonStyle(CampusPressStyle())
         .accessibilityLabel([days[course.weekday], course.title, "\(course.startTime)至\(course.endTime)",
-                             roomText(course), course.teacher, course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "", status]
+                             roomText(course), course.teacher, course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
+                             conflict ? "时间冲突" : "", status]
             .filter { !$0.isEmpty }.joined(separator: "，"))
         .accessibilityHint("查看课程详情")
         .accessibilityIdentifier("schedule.course.\(course.id)")
@@ -446,7 +472,7 @@ struct WeekScheduleView: View {
     }
 
     private func groupedCard(_ block: WeekGrid.Block, day: Int, week: Int, width: CGFloat, grid: WeekGrid) -> some View {
-        let label = block.conflict ? "冲突" : "相邻"
+        let label = block.conflict ? (block.items.count > 2 ? "含冲突" : "冲突") : "相邻"
         return Button {
             selectedConflict = CourseConflict(block: block, termID: store.activeTermID, day: day, week: week, grid: grid)
         } label: {
@@ -490,6 +516,7 @@ struct WeekScheduleView: View {
         // 详情里可以调课、停课或删除，返回时重新取仍在该组内的课。
         let daily = store.courses(in: conflict.week).filter { $0.weekday == conflict.day && conflict.grid.contains($0) }
         let latest = conflict.grid.blocks(for: daily).first { $0.id == conflict.id && $0.items.count > 1 }
+        let summary = plan(for: conflict.week)
         let hasConflict = latest?.conflict ?? conflict.block.conflict
         return NavigationStack {
             Group {
@@ -498,7 +525,8 @@ struct WeekScheduleView: View {
                         Button {
                             conflictCourse = CourseSelection(course: course, termID: conflict.termID)
                         } label: {
-                            courseRow(course)
+                            courseRow(course, active: summary.activeIDs.contains(course.id),
+                                      conflict: summary.conflictIDs.contains(course.id))
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("schedule.conflict.course.\(course.sourceID ?? course.id)")
@@ -547,7 +575,8 @@ struct WeekScheduleView: View {
                             ForEach(daily) { course in
                                 if course.id != daily.first?.id { Divider() }
                                 Button { openCourse(course) } label: {
-                                    courseRow(course, active: plan.activeIDs.contains(course.id))
+                                    courseRow(course, active: plan.activeIDs.contains(course.id),
+                                              conflict: plan.conflictIDs.contains(course.id))
                                 }
                                 .buttonStyle(CampusPressStyle())
                             }
@@ -562,11 +591,12 @@ struct WeekScheduleView: View {
         }
     }
 
-    private func courseRow(_ course: DemoCourse, active: Bool = false) -> some View {
+    private func courseRow(_ course: DemoCourse, active: Bool, conflict: Bool) -> some View {
         let stacked = typeSize >= .xxLarge
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                              : AnyLayout(HStackLayout(spacing: 12))
-        let note = [active ? "上课中" : "", course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
+        let note = [active ? "上课中" : "", conflict ? "时间冲突" : "",
+                    course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
                     course.teacher == "教师待定" ? "" : course.teacher]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 8) {
@@ -602,10 +632,10 @@ struct WeekScheduleView: View {
         .contentShape(.rect)
     }
 
-    @ViewBuilder private func outsideTimetable(_ courses: [DemoCourse]) -> some View {
+    @ViewBuilder private func outsideTimetable(_ courses: [DemoCourse], plan: InkWeek) -> some View {
         if !courses.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("节次外安排").font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("自定义时段").font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 ForEach(courses) { course in
                     Button {
                         openCourse(course)
@@ -614,6 +644,9 @@ struct WeekScheduleView: View {
                             Text(course.title).font(.subheadline.weight(.semibold))
                             Text("\(days[course.weekday]) · \(course.startTime)–\(course.endTime) · \(roomText(course))")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if plan.conflictIDs.contains(course.id) {
+                                Text("时间冲突").font(.caption.weight(.semibold))
+                            }
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(.rect)

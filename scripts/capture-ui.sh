@@ -104,11 +104,17 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink && "${CAMPUS_INK_PHASE:-all}" != interac
       SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=appearance
     capture_ink "08-icons-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_INK_GALLERY=1
     capture_ink "09-detail-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=moved SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=detail
+    capture_ink "detail-regular-$appearance" "$alternate" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=regular SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=detail
+    capture_ink "detail-active-$appearance" cat rich 10:42 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=active SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=detail
     capture_ink "10-week-$appearance" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=week SIMCTL_CHILD_CAMPUS_PREVIEW_LAYOUT=dense
     capture_ink "11-exams-$appearance" "$alternate" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=exams
     capture_ink "12-milestones-$appearance" cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=milestones
     capture_ink "13-import-$appearance" "$alternate" light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET=import
     capture_ink "14-preferences-$appearance" cat rich 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings
+    for section in schedule reminders data widgets; do
+      capture_ink "settings-$section-$appearance" "$hero" rich 9:41 \
+        SIMCTL_CHILD_CAMPUS_PREVIEW_TAB=settings SIMCTL_CHILD_CAMPUS_PREVIEW_SHEET="$section"
+    done
     for gallery in home lock large smart-agenda exam milestone accented; do
       capture_ink "widget-$gallery-$appearance-$hero" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW="$gallery"
     done

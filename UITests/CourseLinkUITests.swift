@@ -2,12 +2,29 @@ import XCTest
 import UIKit
 
 final class CourseLinkUITests: XCTestCase {
+    @MainActor private func openSettingsPage(_ id: String, title: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 12))
+        let link = app.buttons[id]
+        reveal(link, in: app)
+        link.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+    }
+
+    @MainActor private func backToSettings(from title: String, in app: XCUIApplication) {
+        let buttons = app.navigationBars[title].buttons
+        let back = buttons["设置"]
+        let target = back.exists ? back : buttons.firstMatch
+        target.tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
+    }
+
     @MainActor func testNewTermSetupOpensEmptyTermWithImportActions() {
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { app.terminate() }
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings"]
         app.launch()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
         let list = app.buttons["全部学期"]
         XCTAssertTrue(list.waitForExistence(timeout: 12))
         list.tap()
@@ -77,6 +94,7 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(app.buttons["course-task.toggle.跨学期待办"].label, "将跨学期待办标为未完成")
         app.navigationBars["课程待办"].buttons["完成"].tap()
         app.tabBars.buttons["设置"].tap()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
         app.buttons["全部学期"].tap()
         let originalTerm = app.buttons["term.preview-term"]
         XCTAssertTrue(originalTerm.waitForExistence(timeout: 8))
@@ -127,6 +145,46 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(seat.exists && (seat.label + (seat.value as? String ?? "")).contains("17"))
         XCTAssertFalse(app.buttons["保存"].exists)
         capture(app, name: "exam-read-only-details")
+    }
+
+    @MainActor func testCourseActionsCancelDeletionKeepsCourse() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "regular",
+                                 "CAMPUS_PREVIEW_SHEET": "detail"]
+        app.launch()
+        let detail = app.navigationBars["课程详情"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 15))
+        let title = app.staticTexts["course.now.title"]
+        XCTAssertEqual(title.label, "大学英语")
+        let more = app.buttons["course.more"]
+        XCTAssertTrue(more.isHittable)
+        XCTAssertFalse(app.buttons["开始本次实时活动"].exists)
+        let remove = app.buttons["删除整门课程"]
+        XCTAssertFalse(remove.exists)
+        capture(app, name: "ink-course-actions-closed")
+        more.tap()
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["单次停课或调课"].isHittable)
+        XCTAssertTrue(app.buttons["添加一次补课"].isHittable)
+        capture(app, name: "ink-course-actions-open")
+        remove.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "取消", "Cancel")).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        capture(app, name: "ink-course-delete-confirmation")
+        cancel.tap()
+        XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(title.label, "大学英语")
+        detail.buttons["完成"].tap()
+
+        // Reopen through the schedule, so a stale detail sheet cannot mask deletion.
+        let focus = app.buttons["today.focus"]
+        XCTAssertTrue(focus.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        focus.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.label, "大学英语")
+        XCTAssertTrue(more.isHittable)
     }
 
     @MainActor func testCourseTaskAppearsInTodayAndCanBeCompleted() {
@@ -352,6 +410,7 @@ final class CourseLinkUITests: XCTestCase {
         app.tabBars.buttons["设置"].tap()
         selectAppearance("深色", in: app)
         assertBackground(dark: true, in: app)
+        capture(app, name: "appearance-settings-dark")
 
         app.tabBars.buttons["课表"].tap()
         XCTAssertTrue(importButton.waitForExistence(timeout: 8))
@@ -417,6 +476,60 @@ final class CourseLinkUITests: XCTestCase {
         XCTFail("Expected a \(dark ? "dark" : "light") screen background")
     }
 
+    @MainActor func testSettingsCategoriesAndWidgetGuide() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        // The preview fixture skips notification status. Exercise the ordinary route
+        // without requesting permission, changing reminders or enabling cloud sync.
+        app.launchEnvironment = [:]
+        app.launchArguments = ["-appAppearance", "light"]
+        app.launch()
+        let settings = app.tabBars.buttons["设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        XCTAssertTrue(app.buttons["settings.appearance"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["人物与主题"].isHittable)
+        XCTAssertFalse(app.buttons["全部学期"].exists)
+        XCTAssertFalse(app.switches["settings.icloud"].exists)
+        XCTAssertFalse(app.buttons["试发一条提醒"].exists)
+        capture(app, name: "ink-settings-home")
+
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        XCTAssertTrue(app.buttons["全部学期"].isHittable)
+        XCTAssertTrue(app.buttons["导入课表"].isHittable)
+        capture(app, name: "ink-settings-schedule")
+        backToSettings(from: "课表管理", in: app)
+        for (id, title) in [("settings.exams", "考试安排"), ("settings.milestones", "纪念事件")] {
+            openSettingsPage(id, title: title, in: app)
+            capture(app, name: "ink-\(id)-empty")
+            backToSettings(from: title, in: app)
+        }
+
+        openSettingsPage("settings.reminders", title: "提醒与实时活动", in: app)
+        for id in ["settings.reminder.start", "settings.reminder.end", "settings.live"] {
+            reveal(app.switches[id], in: app)
+        }
+        XCTAssertFalse(app.buttons["试发一条提醒"].exists)
+        capture(app, name: "ink-settings-reminders")
+        backToSettings(from: "提醒与实时活动", in: app)
+
+        openSettingsPage("settings.widgets", title: "桌面与锁屏", in: app)
+        let home = app.staticTexts["添加到主屏幕"]
+        let lock = app.staticTexts["添加到锁定屏幕"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(lock.exists)
+        capture(app, name: "ink-settings-widget-home")
+        app.buttons["锁屏"].tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        XCTAssertFalse(home.exists)
+        capture(app, name: "ink-settings-widget-lock")
+        app.buttons["桌面"].tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(lock.exists)
+        backToSettings(from: "桌面与锁屏", in: app)
+    }
+
     @MainActor func testReleaseStartsEmptyAndHasPrivacyPolicy() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -427,9 +540,12 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["还没有课程"].waitForExistence(timeout: 15))
         capture(app, name: "release-empty-timetable")
         app.tabBars.buttons["设置"].tap()
+        openSettingsPage("settings.data", title: "数据与同步", in: app)
         let sync = app.switches["settings.icloud"]
         reveal(sync, in: app)
         XCTAssertTrue(sync.isEnabled)
+        capture(app, name: "release-data-and-sync")
+        backToSettings(from: "数据与同步", in: app)
         let about = app.buttons["settings.about"]
         reveal(about, in: app)
         about.tap()
@@ -754,6 +870,7 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["course.now.title"].label, title)
         XCTAssertEqual(app.textFields.count, 0, "The system entry must not display a course editor")
         XCTAssertFalse(app.buttons["编辑"].exists)
+        XCTAssertFalse(app.buttons["编辑整门课程"].exists)
         capture(app, name: screenshot)
     }
 

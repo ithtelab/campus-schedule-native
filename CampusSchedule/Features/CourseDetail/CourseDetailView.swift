@@ -10,10 +10,8 @@ struct CourseDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editor: Editor?
     @State private var deleting = false
-    @State private var confirmLive = false
     @State private var activityMessage: String?
     @State private var editingTask: CourseTask?
-    @State private var liveStarted = false
 
     private enum Editor: String, Identifiable {
         case series, exception, makeup
@@ -37,16 +35,6 @@ struct CourseDetailView: View {
         CourseDeepLink.occurrence(for: target, in: store.occurrences(in: termID), now: store.now)
     }
 
-    private var activityOccurrence: CourseOccurrence? {
-        occurrence(for: target ?? .init(courseID: courseID, termID: termID))
-    }
-
-    private func canStartActivity(_ item: CourseOccurrence?) -> Bool {
-        guard !store.isPreview, !store.storageReadOnly,
-              let item, termID == store.todayTermID else { return false }
-        return CourseLivePlan.canStartManually(item, now: store.now, lead: store.reminderMinutes)
-    }
-
     var body: some View {
         let selected = tasksOnly ? nil : target.flatMap { occurrence(for: $0) }
         NavigationStack {
@@ -60,22 +48,28 @@ struct CourseDetailView: View {
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if systemTarget != nil {
+                if original != nil, !tasksOnly {
+                    if systemTarget != nil {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("返回课表", systemImage: "chevron.left", action: close)
+                        }
+                        if selected != nil {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                courseMenu(selected: selected)
+                            }
+                        }
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            courseMenu(selected: selected)
+                        }
+                    }
+                }
+                if systemTarget == nil {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成", action: close) }
+                } else if original == nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("返回课表", systemImage: "chevron.left", action: close)
                     }
-                    if selected != nil {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Menu {
-                                courseActions
-                                startButton(selected)
-                            } label: {
-                                Label("课程操作", systemImage: "ellipsis")
-                            }
-                        }
-                    }
-                } else {
-                    ToolbarItem(placement: .confirmationAction) { Button("完成", action: close) }
                 }
             }
             .sheet(item: $editor) { route in
@@ -101,15 +95,11 @@ struct CourseDetailView: View {
                     if store.deleteCourse(courseID, termID: termID) { close() }
                     else { activityMessage = store.errorMessage ?? "未能删除课程。" }
                 }
+                Button("取消", role: .cancel) {}
             } message: {
                 if store.courseTasks(in: termID).contains(where: { $0.courseID == courseID }) {
                     Text("这门课关联的待办也会一起删除。")
                 }
-            }
-            .confirmationDialog("开启课程实时活动？", isPresented: $confirmLive, titleVisibility: .visible) {
-                Button("开启并显示本次课程") { startActivity() }
-            } message: {
-                Text("当前和之后的课程会按课表显示在锁屏和灵动岛，可在设置中关闭。")
             }
         }
         .presentationDetents([.large])
@@ -128,80 +118,107 @@ struct CourseDetailView: View {
 
     private func details(_ original: DemoCourse, selected: CourseOccurrence?) -> some View {
         List {
-            if tasksOnly {
-                HStack(spacing: 12) {
-                    InkBadge(symbol: .course(original.title))
-                    Text(original.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                }
-                .listRowBackground(Color.clear)
-            } else if let selected {
-                CourseSessionHeader(item: selected, original: original, termID: termID)
-                    .accessibilityElement(children: .contain)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            } else {
-                if target != nil {
-                    Label("这次课程已取消或调整，可在单次调整里查看。", systemImage: "calendar.badge.clock")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Section {
-                    HStack(spacing: 12) {
-                        InkBadge(symbol: .course(original.title))
-                        Text(original.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Section {
+                if tasksOnly {
+                    title(original)
+                } else if let selected {
+                    CourseSessionHeader(item: selected, original: original, termID: termID)
+                        .accessibilityElement(children: .contain)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if target != nil {
+                            Label("这次课已调整，以下是整门课的安排。", systemImage: "calendar.badge.clock")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        title(original)
+                        Divider()
+                        seriesInfo(original)
                     }
-                    seriesInfo(original)
+                    .padding(18)
+                    .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23))
                 }
             }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
             CourseTaskSection(editing: $editingTask, courseID: original.id, termID: termID)
             if !tasksOnly {
-                reminderSection(original)
-                if systemTarget == nil {
-                    Section {
-                        courseActions
+                Section {
+                    reminderRow(original)
+                    if systemTarget == nil {
                         if selected != nil {
-                            DisclosureGroup("整门课程 · 原安排") { seriesInfo(original) }
+                            DisclosureGroup {
+                                seriesInfo(original)
+                            } label: {
+                                Label("整门课的安排", systemImage: "calendar")
+                            }
                         }
-                    }
-                    Section {
-                        startButton(selected ?? (target == nil ? activityOccurrence : nil))
-                    } footer: {
-                        Text("在课前 \(store.reminderMinutes) 分钟内或上课中可开启实时活动。")
-                    }
-                    Section {
-                        Button("删除整门课程", role: .destructive) { deleting = true }
+                        Button("编辑整门课程", systemImage: "pencil") { editor = .series }
                             .disabled(store.storageReadOnly)
                     }
                 }
+                .listRowBackground(DesignSystem.inkCard)
             }
         }
         .listStyle(.insetGrouped)
-        .listSectionSpacing(12)
+        .listSectionSpacing(13)
+        .contentMargins(.top, 12, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(DesignSystem.inkCanvas)
         .accessibilityIdentifier(systemTarget == nil ? "course.detail" : "course.now")
     }
 
-    @ViewBuilder private func seriesInfo(_ original: DemoCourse) -> some View {
-        if !original.teacher.isEmpty { LabeledContent("教师", value: original.teacher) }
-        LabeledContent("地点", value: original.room.isEmpty ? "地点待确认" : original.room)
-        LabeledContent("时间", value: "\(original.startTime)–\(original.endTime)")
-        LabeledContent("周次", value: original.weeks.sorted().map(String.init).joined(separator: "、"))
+    private func title(_ course: DemoCourse) -> some View {
+        HStack(spacing: 12) {
+            if store.showsCharacter { InkBadge(symbol: .course(course.title), size: 36) }
+            Text(course.title)
+                .font(.title2.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("course.now.title")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func reminderSection(_ original: DemoCourse) -> some View {
-        Section {
+    @ViewBuilder private func seriesInfo(_ original: DemoCourse) -> some View {
+        let count = store.termContents[termID]?.totalWeeks ?? store.totalWeeks
+        let weeks = CourseSearch.weeksText(original.weeks, totalWeeks: count)
+        let slot = "\(CourseSearch.weekdayName(original.weekday)) · \(original.startTime)–\(original.endTime)"
+        LabeledContent("时间", value: slot)
+        LabeledContent("地点", value: CourseLivePlan.knownRoom(original.room) ?? "地点待确认")
+        if !original.teacher.isEmpty && original.teacher != "教师待定" {
+            LabeledContent("教师", value: original.teacher)
+        }
+        LabeledContent("周次", value: weeks)
+    }
+
+    @ViewBuilder private func reminderRow(_ original: DemoCourse) -> some View {
+        if !store.reminderPreview && !store.endReminder {
+            NavigationLink {
+                ReminderSettingsView()
+            } label: {
+                HStack {
+                    Label("课程提醒", systemImage: "bell")
+                    Spacer(minLength: 6)
+                    Text("未开启").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityHint("前往提醒与实时活动设置")
+        } else {
             Toggle(isOn: Binding(get: { original.remindersEnabled }, set: { enabled in
                 if !store.setCourseReminders(enabled, courseID: original.id, termID: termID) {
                     activityMessage = store.errorMessage ?? "未能保存课程提醒。"
                 }
             })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("此课程允许提醒", systemImage: "bell")
-                    if original.remindersEnabled {
-                        Text(reminderSummary).font(.caption).foregroundStyle(.secondary)
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("这门课的提醒")
+                        if original.remindersEnabled {
+                            Text(reminderSummary).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                }
+                } icon: { Image(systemName: "bell") }
             }
             .tint(DesignSystem.switchTint).disabled(store.storageReadOnly)
         }
@@ -211,34 +228,50 @@ struct CourseDetailView: View {
         var labels: [String] = []
         if store.reminderPreview { labels.append("上课前 \(store.reminderMinutes) 分钟") }
         if store.endReminder { labels.append(store.endLead == 0 ? "下课时" : "下课前 \(store.endLead) 分钟") }
-        return labels.isEmpty ? "请先在设置中打开上课或下课提醒" : labels.joined(separator: " · ")
+        return labels.joined(separator: " · ")
     }
 
-    @ViewBuilder private var courseActions: some View {
-        Button("编辑整门课程", systemImage: "pencil") { editor = .series }
-            .disabled(store.storageReadOnly)
-        Button("单次停课或调课", systemImage: "calendar.badge.clock") { editor = .exception }
-            .disabled(store.storageReadOnly)
-        Button("添加一次补课", systemImage: "calendar.badge.plus") { editor = .makeup }
-            .disabled(store.storageReadOnly)
-    }
-
-    private func startButton(_ item: CourseOccurrence?) -> some View {
-        Button(liveStarted ? "已开启本次实时活动" : "开始本次实时活动", systemImage: "waveform") {
-            if store.liveEnabled { startActivity() } else { confirmLive = true }
+    private func courseMenu(selected: CourseOccurrence?) -> some View {
+        Menu {
+            Section {
+                Button("单次停课或调课", systemImage: "calendar.badge.clock") { editor = .exception }
+                Button("添加一次补课", systemImage: "calendar.badge.plus") { editor = .makeup }
+                if systemTarget != nil {
+                    Button("编辑整门课程", systemImage: "pencil") { editor = .series }
+                }
+            }
+            if let selected, canShowOnLockScreen(selected) {
+                Button("在锁屏显示本次课", systemImage: "rectangle.badge.checkmark") {
+                    showOnLockScreen(selected)
+                }
+            }
+            if systemTarget == nil {
+                Section {
+                    Button("删除整门课程", systemImage: "trash", role: .destructive) { deleting = true }
+                }
+            }
+        } label: {
+            Label("更多", systemImage: "ellipsis")
         }
-        .disabled(!canStartActivity(item) || liveStarted)
+        .disabled(store.storageReadOnly)
+        .accessibilityIdentifier("course.more")
     }
 
-    private func startActivity() {
-        guard let item = activityOccurrence, canStartActivity(item) else {
-            activityMessage = "请核对当前学期和本次上课时间。"
-            return
-        }
+    /// Manual display only fills a gap in an existing opt-in. A course action
+    /// never changes the global preference or reopens a dismissed activity.
+    private func canShowOnLockScreen(_ item: CourseOccurrence) -> Bool {
+        guard !store.isPreview, !store.storageReadOnly, store.liveEnabled,
+              termID == store.todayTermID,
+              CourseLivePlan.canStartManually(item, now: store.now, lead: store.reminderMinutes) else { return false }
+        return CourseLiveActivities.shared.canOfferManualStart(item, termID: termID)
+    }
+
+    private func showOnLockScreen(_ item: CourseOccurrence) {
+        guard let target, let latest = occurrence(for: target), latest == item,
+              canShowOnLockScreen(latest) else { return }
         do {
-            try CourseLiveActivities.shared.start(item, lead: store.reminderMinutes, termID: termID, appearance: store.appearance)
-            if !store.liveEnabled { store.liveEnabled = true }
-            liveStarted = true
+            try CourseLiveActivities.shared.start(latest, lead: store.reminderMinutes,
+                                                  termID: termID, appearance: store.appearance)
         } catch {
             activityMessage = error.localizedDescription
         }

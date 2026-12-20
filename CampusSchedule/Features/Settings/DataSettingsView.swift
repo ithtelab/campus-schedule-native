@@ -1,0 +1,245 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct DataSettingsView: View {
+    @Environment(PreviewStore.self) private var store
+    @State private var confirmingCloudDeletion = false
+    @State private var reviewedConflict: StampedPayload?
+    @State private var showingExporter = false
+    @State private var showingImporter = false
+    @State private var backupDocument: BackupDocument?
+    @State private var importURL: URL?
+    @State private var pendingArchive: ScheduleArchive?
+    @State private var feedback: String?
+    @State private var failure: String?
+
+    var body: some View {
+        Form {
+            if store.storageReadOnly { protectionSection }
+            cloudSection
+            backupSection
+            if store.cloudSyncEnabled && !store.storageReadOnly {
+                cloudDeletion
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(DesignSystem.inkCanvas)
+        .navigationTitle("数据与同步")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(importURL != nil)
+        .overlay {
+            if importURL != nil {
+                ProgressView("正在读取备份…")
+                    .padding(20).background(.regularMaterial, in: .rect(cornerRadius: 16))
+            }
+        }
+        .fileExporter(isPresented: $showingExporter, document: backupDocument,
+                      contentType: backupDocument?.contentType ?? .json,
+                      defaultFilename: backupDocument?.filename ?? "课间册.json") { result in
+            defer { backupDocument = nil }
+            switch result {
+            case .success(let url): feedback = "已导出「\(url.lastPathComponent)」。"
+            case .failure(let error): report(error, action: "导出")
+            }
+        }
+        .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url): importURL = url
+            case .failure(let error): report(error, action: "打开备份")
+            }
+        }
+        .task(id: importURL) {
+            if let importURL { await inspectBackup(at: importURL) }
+        }
+        .alert("恢复备份？", isPresented: Binding(
+            get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }
+        ), presenting: pendingArchive) { archive in
+            Button("替换全部学期和纪念事件", role: .destructive) { restore(archive) }
+            Button("取消", role: .cancel) {}
+        } message: { archive in
+            Text(restoreMessage(for: archive))
+        }
+        .alert("操作未完成", isPresented: Binding(
+            get: { failure != nil }, set: { if !$0 { failure = nil } }
+        ), presenting: failure) { _ in
+            Button("好", role: .cancel) {}
+        } message: { Text($0) }
+    }
+
+    private var cloudSection: some View {
+        @Bindable var settings = store
+        return Section {
+            Toggle("iCloud 同步", isOn: $settings.cloudSyncEnabled)
+                .tint(DesignSystem.switchTint)
+                .accessibilityIdentifier("settings.icloud")
+            if let conflict = store.pendingCloudConflict {
+                Button("解决同步冲突", systemImage: "exclamationmark.icloud") {
+                    reviewedConflict = conflict
+                }
+                .accessibilityIdentifier("settings.icloud.conflict")
+            } else if store.cloudSyncEnabled {
+                Button("立即同步", systemImage: "arrow.clockwise") { store.refreshCloudSync() }
+            }
+        } footer: {
+            Text(store.cloudSyncStatus ?? "在使用同一 Apple 账户的设备上同步课表、考试、待办和纪念事件。")
+        }
+        .disabled(store.storageReadOnly || store.isPreview)
+        .alert("iCloud 与本机都有改动", isPresented: Binding(
+            get: { reviewedConflict != nil }, set: { if !$0 { reviewedConflict = nil } }
+        ), presenting: reviewedConflict) { conflict in
+            Button("使用 iCloud 版本") { resolve(conflict, usingCloud: true) }
+            Button("保留本机版本", role: .destructive) { resolve(conflict, usingCloud: false) }
+            Button("稍后决定", role: .cancel) {}
+        } message: { conflict in
+            Text("iCloud 版本更新于 \(conflict.updatedAt.formatted(date: .abbreviated, time: .shortened))。两份数据无法自动合并，选择保留的版本会覆盖另一份。")
+        }
+    }
+
+    private var cloudDeletion: some View {
+        Section {
+            Button("删除 iCloud 副本", systemImage: "trash", role: .destructive) {
+                confirmingCloudDeletion = true
+            }
+            .confirmationDialog("删除 iCloud 课表副本？", isPresented: $confirmingCloudDeletion,
+                                titleVisibility: .visible) {
+                Button("删除 iCloud 副本", role: .destructive) { store.removeCloudCopy() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("本机数据会保留，并关闭同步。其他设备收到变更后会暂停同步。请先在仍使用旧版课间册的设备上关闭同步，以免再次上传。")
+            }
+        }
+    }
+
+    private var backupSection: some View {
+        Section {
+            Button("导出备份", systemImage: "square.and.arrow.up") {
+                export(filename: "课间册-\(Self.timestamp()).json") { try store.makeArchive().encoded() }
+            }
+            .disabled(store.storageReadOnly || store.isPreview)
+            Button("从备份恢复", systemImage: "square.and.arrow.down") {
+                feedback = nil
+                showingImporter = true
+            }
+            NavigationLink(value: SettingsRoute.backupHistory) {
+                Label("备份记录与学期恢复", systemImage: "clock.arrow.circlepath")
+            }
+            Button("导出修改前的副本", systemImage: "doc.on.doc") {
+                export(filename: "课间册-修改前备份.json") { try store.previousBackupForExport() }
+            }
+            .disabled(store.isPreview)
+        } header: {
+            Text("备份与恢复")
+        } footer: {
+            if let feedback {
+                Text(feedback)
+            } else if store.storageReadOnly {
+                Text("数据保护期间只能恢复完整备份。也可以先导出修改前的副本，再选择该文件恢复。")
+            } else {
+                Text("备份包含全部学期和纪念事件。只恢复一个学期，请打开备份记录。")
+            }
+        }
+    }
+
+    private var protectionSection: some View {
+        Section {
+            Label(store.storageIssue ?? "课表读取失败，已停止写入。", systemImage: "exclamationmark.shield")
+                .font(.subheadline)
+            Button("导出原始数据", systemImage: "doc.badge.arrow.up") {
+                export(filename: "课间册-原始数据.bin", type: .data) { try store.recoveryDataForExport() }
+            }
+        } header: {
+            Text("原始数据已保护")
+        } footer: {
+            Text("建议先保存原始文件，再从完整的 JSON 备份恢复。原始文件仅用于保留数据，不能直接导入。")
+        }
+    }
+
+    private func resolve(_ conflict: StampedPayload, usingCloud: Bool) {
+        // 等待用户决定期间，另一台设备可能再次修改或删除了云端版本。
+        guard store.cloudSyncEnabled, !store.storageReadOnly, store.pendingCloudConflict == conflict else {
+            failure = "同步状态已变化，请重新查看当前版本。"
+            return
+        }
+        if usingCloud { store.resolveConflictUsingCloud() }
+        else { store.resolveConflictKeepingLocal() }
+    }
+
+    private func export(filename: String, type: UTType = .json, data: () throws -> Data) {
+        feedback = nil
+        do {
+            backupDocument = BackupDocument(data: try data(), filename: filename, contentType: type)
+            showingExporter = true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            failure = type == .data ? "暂时无法取得原始文件。" : "还没有可导出的修改前副本。"
+        } catch { report(error, action: "导出") }
+    }
+
+    private static func timestamp() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        return formatter.string(from: Date())
+    }
+
+    private func inspectBackup(at url: URL) async {
+        defer { importURL = nil }
+        do {
+            // 文件可能位于 iCloud 云盘，等待下载时让界面保持响应。
+            let data = try await Task.detached(priority: .userInitiated) {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return try Data(contentsOf: url)
+            }.value
+            try Task.checkCancellation()
+            pendingArchive = try PreviewStore.inspectArchive(data)
+        } catch {
+            if !Task.isCancelled { report(error, action: "读取备份") }
+        }
+    }
+
+    private func restoreMessage(for archive: ScheduleArchive) -> String {
+        let names = archive.semesters.map(\.name).joined(separator: "、")
+        let date = archive.exportedAt.formatted(date: .abbreviated, time: .shortened)
+        let contents = "\(date) 的备份包含 \(archive.semesters.count) 个学期（\(names)）、\(archive.courseCount) 门课程和 \(archive.milestones.count) 个纪念事件。"
+        let warning = store.storageReadOnly
+            ? "本机数据暂时无法读取，恢复会替换全部学期和纪念事件。"
+            : "将覆盖本机全部 \(store.terms.count) 个学期和 \(store.milestones.count) 个纪念事件。"
+        let sync = store.cloudSyncEnabled ? "\n恢复后的数据也会参与 iCloud 同步。" : ""
+        return "\(warning)会先保留原始副本，无法保留时将停止恢复。\(sync)\n\n\(contents)"
+    }
+
+    private func restore(_ archive: ScheduleArchive) {
+        do {
+            try store.restore(from: archive)
+            feedback = "已恢复 \(archive.semesters.count) 个学期和 \(archive.milestones.count) 个纪念事件。"
+        } catch { report(error, action: "恢复备份") }
+    }
+
+    private func report(_ error: any Error, action: String) {
+        if let error = error as? CocoaError, error.code == .userCancelled { return }
+        failure = "未能\(action)。\(error.localizedDescription)"
+    }
+
+}
+
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json, .data] }
+    let data: Data
+    let filename: String
+    let contentType: UTType
+
+    init(data: Data, filename: String, contentType: UTType) {
+        self.data = data
+        self.filename = filename
+        self.contentType = contentType
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.init(data: data, filename: configuration.file.filename ?? "课间册.json", contentType: configuration.contentType)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}

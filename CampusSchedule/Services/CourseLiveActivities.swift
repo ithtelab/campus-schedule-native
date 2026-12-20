@@ -53,6 +53,13 @@ private extension CourseActivityAttributes {
         }
     }
 
+    func canOfferManualStart(_ item: CourseOccurrence, termID: String) -> Bool {
+        let key = item.occurrenceKey.resolvingTerm(termID)
+        return ActivityAuthorizationInfo().areActivitiesEnabled
+            && !suppressed.contains(key.dismissalID)
+            && !activities.contains { $0.attributes.represents(item, fallbackTermID: termID) }
+    }
+
     func start(_ item: CourseOccurrence, scheduledAt: Date? = nil, lead: Int = 10, termID: String? = nil,
                appearance: AppearancePreferences? = nil) throws {
         let now = Date()

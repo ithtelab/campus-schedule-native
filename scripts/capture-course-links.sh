@@ -20,6 +20,11 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceSwitchesAndDarkImport
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekNavigationReturnsToFocusAndExpandsWeekend
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekDayOpensCourseAndSupportsAddingAnotherCourse
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSettingsCategoriesAndWidgetGuide
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseActionsCancelDeletionKeepsCourse
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseTaskAppearsInTodayAndCanBeCompleted
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testNewTermSetupOpensEmptyTermWithImportActions
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
   )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == ink ]]; then
   # Run the entire suite, including widget destinations, ordinary course editing,
@@ -46,7 +51,7 @@ else
   )
 fi
 
-if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|ink|course-links|exam-tasks)$ ]]; then
+if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|ink|week-ink|course-links|exam-tasks)$ ]]; then
   data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
   proof="$data_path/Documents/data-reliability-smoke.txt"
   if [[ -f "$proof" ]]; then printf WAIT > "$proof"; fi

@@ -4,6 +4,7 @@ import SwiftUI
 /// Previewing a different week must never show a countdown for today's class.
 struct WeekInkHeader: View {
     let plan: InkWeek
+    let week: Int
     let now: Date
     let open: (CourseOccurrence) -> Void
     @Environment(PreviewStore.self) private var store
@@ -76,11 +77,19 @@ struct WeekInkHeader: View {
     private var overview: some View {
         let total = plan.items.count
         let teachingDays = (0..<7).filter { plan.count(on: $0) > 0 }.count
-        let title = total == 0 ? "这周没有课" : plan.completed == total ? "这周的课上完了" : "这周有 \(total) 次课"
+        let title: String = if plan.isThisWeek {
+            total == 0 ? "这周没有课" : "这周的课上完了"
+        } else if total == 0 {
+            "第 \(week) 周没有课"
+        } else if plan.completed == total {
+            "第 \(week) 周已结束"
+        } else {
+            "第 \(week) 周 · \(total) 次课"
+        }
         return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.title3.weight(.bold))
             if teachingDays > 0 {
-                Text("\(teachingDays) 天有课 · \(7 - teachingDays) 天空闲")
+                Text("\(teachingDays) 天有课 · \(7 - teachingDays) 天无课")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.85))
             }

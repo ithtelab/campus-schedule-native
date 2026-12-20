@@ -66,6 +66,48 @@ struct InkWeekTests {
         #expect(handoff.completed == 1)
     }
 
+    @Test func overlappingSemesterDoesNotAdvertiseAnotherLiveCourse() {
+        let summary = InkWeek(occurrences: [lesson("old", 0, 9)], week: 1,
+                              semesterStart: date(0), now: date(0, 9, 10), isCurrentTerm: false)
+        #expect(summary.items.count == 1)
+        #expect(summary.count(on: 0) == 1)
+        #expect(summary.focus == nil)
+        #expect(summary.activeIDs.isEmpty)
+        #expect(!summary.isThisWeek)
+    }
+
+    @Test func nestedOverlapsDoNotMarkAdjacentOrUnrelatedLessons() {
+        let schedule = summary([lesson("short", 0, 9), lesson("before", 0, 8),
+                                lesson("long", 0, 9, minutes: 180), lesson("late", 0, 11),
+                                lesson("after", 0, 12), lesson("tomorrow", 1, 9)], at: date(0, 9))
+        #expect(schedule.conflictIDs == Set(["short", "long", "late"]))
+        #expect(schedule.completedIDs == Set(["before"]))
+    }
+
+    @Test func mondayFollowsTheActualWeekAndPreservesManualBrowsing() {
+        func afterMidnight(_ week: Int, total: Int = 20) -> Int {
+            InkWeek.followingWeek(selected: week, previousDay: date(6), newDay: date(7),
+                                  semesterStart: date(0), totalWeeks: total)
+        }
+        #expect(afterMidnight(1) == 2)
+        #expect(afterMidnight(3) == 3)
+        #expect(afterMidnight(1, total: 1) == 1)
+    }
+
+    @Test func pagedSemesterMatchesFullScanForEveryWeek() {
+        let terms = (0..<53).flatMap { week in
+            [lesson("first\(week)", week * 7, 0), lesson("last\(week)", week * 7 + 6, 23)]
+        }
+        for number in 1...53 {
+            let page = InkWeek(sortedSemester: terms, week: number, semesterStart: date(0, 12),
+                               now: date(35), isCurrentTerm: true)
+            let scan = summary(terms, at: date(35), week: number)
+            #expect(page.items == scan.items)
+            #expect(page.focus == scan.focus)
+            #expect(page.completedIDs == scan.completedIDs)
+        }
+    }
+
     @Test func viewingAnotherWeekNeverClaimsACurrentClass() {
         let lessons = [lesson("first", 0, 8), lesson("second", 7, 8)]
         let past = summary(lessons, at: date(7, 8))

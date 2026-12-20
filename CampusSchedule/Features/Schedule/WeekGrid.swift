@@ -67,9 +67,10 @@ struct WeekGrid {
     }
 
     func contains(_ course: DemoCourse) -> Bool {
-        guard let first = slots.first, let last = slots.last else { return false }
-        return course.startTime >= first.start && course.endTime <= last.end
-            && position(course.startTime) < position(course.endTime, end: true)
+        // The abbreviated axis only communicates regular period times. Show
+        // adjusted hours explicitly, including a lesson starting at lunch.
+        course.startTime < course.endTime && slots.contains { $0.start == course.startTime }
+            && slots.contains { $0.end == course.endTime }
     }
 
     func bounds(_ course: DemoCourse) -> (top: CGFloat, height: CGFloat) {
@@ -93,7 +94,7 @@ struct WeekGrid {
                 blocks[last].items.append(contentsOf: group)
                 blocks[last].bottom = max(previous.bottom, bottom)
                 // Very short adjacent courses can share a hit target without conflicting in time.
-                blocks[last].conflict = false
+                blocks[last].conflict = previous.conflict || group.count > 1
             } else {
                 blocks.append(Block(id: first.id, items: group, top: top, bottom: bottom, conflict: group.count > 1))
             }
@@ -111,6 +112,7 @@ struct WeekLessonTile: View {
     let emphasized: Bool
     let active: Bool
     let ended: Bool
+    let conflict: Bool
     let usesColor: Bool
     let decorated: Bool
     @Environment(\.colorScheme) private var scheme
@@ -122,6 +124,7 @@ struct WeekLessonTile: View {
     private var note: Color { foreground.opacity(emphasized ? 0.86 : 0.74) }
     private var badge: String? { course.wasRescheduled ? "调课" : course.weekPattern.badge }
     private var tag: String? {
+        if conflict { return "冲突" }
         guard let badge else { return nil }
         if badge == "部分周" { return compact ? "指定" : badge }
         return badge + (badge.count == 1 ? "周" : "")
@@ -140,7 +143,7 @@ struct WeekLessonTile: View {
 
     var body: some View {
         let showSymbol = decorated && !short && (!compact || tag == nil)
-        let hasTop = !short && (showSymbol || tag != nil || active)
+        let hasTop = !short && (showSymbol || tag != nil || (active && !compact))
         let showEnd = height >= 112 && !compact && course.title.count <= 8
         VStack(alignment: .leading, spacing: short ? 1 : 3) {
             if hasTop {
@@ -173,9 +176,12 @@ struct WeekLessonTile: View {
             if usesColor && !emphasized { course.color.accentColor.opacity(ended ? 0.045 : 0.15) }
         }
         .overlay(alignment: .topTrailing) {
-            if course.wasRescheduled && short {
-                Image(systemName: "arrow.turn.up.right").font(.system(size: 8, weight: .heavy))
-                    .foregroundStyle(background).padding(2).background(foreground, in: Circle())
+            if (course.wasRescheduled || conflict) && short {
+                Image(systemName: conflict ? "exclamationmark" : "arrow.turn.up.right")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(emphasized ? Color.primary : DesignSystem.inverse)
+                    .frame(width: 12, height: 12).background(foreground, in: Circle())
+                    .padding(2)
             }
         }
         .clipShape(.rect(cornerRadius: compact ? 9 : 12, style: .continuous))
