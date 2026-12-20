@@ -30,7 +30,16 @@ capture_ink() {
     SIMCTL_CHILD_CAMPUS_PREVIEW_DENSITY="$density" "$@" \
     xcrun simctl launch --terminate-running-process booted "$bundle_id"
   sleep 2
-  xcrun simctl io booted screenshot "screenshots/ink-$name.png"
+  local image="screenshots/ink-$name.png"
+  for attempt in 1 2 3 4; do
+    xcrun simctl io booted screenshot "$image"
+    if build/check-ink-frame "$image"; then break; fi
+    if [[ $attempt -eq 4 ]]; then
+      echo "FAIL: no app content was visible in $image" >&2
+      return 1
+    fi
+    sleep 1
+  done
   # The gallery writes a new layout report for each persona. Keep all three.
   if [[ "$name" == live-1-* || "$name" == live-cat ]]; then
     local report="screenshots/ink-$name-layout.txt"
@@ -38,6 +47,17 @@ capture_ink() {
     cp "$ink_data_path/Documents/live-layout-smoke.txt" "$report" || echo 'FAIL: missing layout report' > "$report"
   fi
 }
+
+if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(ink|release-check)$ && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
+  xcrun swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
+fi
+
+if [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then
+  xcrun simctl ui booted appearance light
+  capture_ink 06-empty-light girl light 9:41 SIMCTL_CHILD_CAMPUS_PREVIEW_SCENE=empty
+  # Restore the ordinary cold launch used by the first-install test.
+  xcrun simctl terminate booted "$bundle_id"
+fi
 
 if [[ "${CAMPUS_UI_FOCUS:-full}" == ink && "${CAMPUS_INK_PHASE:-all}" != interactions ]]; then
   ink_data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)

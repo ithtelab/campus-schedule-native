@@ -330,6 +330,35 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "release-privacy")
     }
 
+    @MainActor func testInkEmptyTodayOffersBothCourseActions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-appAppearance", "light"]
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "empty",
+                                 "CAMPUS_PREVIEW_DENSITY": "light", "CAMPUS_PREVIEW_PERSONA": "girl"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["开始安排这个学期"].waitForExistence(timeout: 15))
+        let importButton = app.buttons["导入课表"]
+        let manual = app.buttons["手动添加"]
+        XCTAssertTrue(importButton.isHittable && manual.isHittable)
+        XCTAssertEqual(importButton.frame.width, manual.frame.width, accuracy: 1)
+        XCTAssertEqual(importButton.frame.height, manual.frame.height, accuracy: 1)
+        assertBackground(dark: false, in: app)
+        capture(app, name: "ink-empty-today-light")
+
+        importButton.tap()
+        let sheet = app.navigationBars["导入课表"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        sheet.buttons["取消"].tap()
+        XCTAssertTrue(manual.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        manual.tap()
+        let editor = app.navigationBars["添加课程"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["取消"].tap()
+        XCTAssertTrue(importButton.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    }
+
     @MainActor func testInkTodayStripReturnsToTheActualDay() {
         continueAfterFailure = false
         let app = XCUIApplication()

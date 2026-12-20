@@ -20,7 +20,10 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == appearance-check ]]; then
   xcrun simctl ui booted appearance light
   tests=(-only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceSwitchesAndDarkImport)
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then
-  tests=(-only-testing:CampusCourseLinkUITests/CourseLinkUITests/testReleaseStartsEmptyAndHasPrivacyPolicy)
+  tests=(
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testReleaseStartsEmptyAndHasPrivacyPolicy
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testInkEmptyTodayOffersBothCourseActions
+  )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == campus-style ]]; then
   tests=(
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAppearanceRehearsalAndStaticMode
