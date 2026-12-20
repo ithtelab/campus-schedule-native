@@ -125,7 +125,7 @@ final class CourseLinkUITests: XCTestCase {
         for id in ["exam.reminder.day-before", "exam.reminder.before-start"] {
             let option = app.switches[id]
             reveal(option, in: app)
-            enableSwitch(option)
+            enableSwitch(id, in: app)
         }
         capture(app, name: "exam-reminder-options")
         save.tap()
@@ -210,7 +210,11 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 8))
         title.tap()
         title.typeText("Read chapter")
-        enableSwitch(app.switches["course-task.has-due"])
+        enableSwitch("course-task.has-due", in: app)
+        let deadline = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "截止时间")).firstMatch
+        XCTAssertTrue(deadline.exists || app.datePickers.firstMatch.waitForExistence(timeout: 15))
+        capture(app, name: "course-task-deadline-enabled")
         app.navigationBars["课程待办"].buttons["保存"].tap()
 
         let detail = app.navigationBars["课程详情"]
@@ -238,14 +242,18 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertFalse(due.exists)
     }
 
-    @MainActor private func enableSwitch(_ option: XCUIElement) {
+    @MainActor private func enableSwitch(_ id: String, in app: XCUIApplication) {
+        let option = app.switches[id]
         XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8))
         // The accessibility frame includes the row's label. Aim at the switch
         // inside its trailing edge, independent of the form's available width.
         option.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
             .withOffset(CGVector(dx: -min(42, option.frame.width / 2), dy: 0)).tap()
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: option)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed)
+        // Match the live hierarchy after SwiftUI inserts the conditional row.
+        // Waiting on the previous row can time out even with the picker visible.
+        let enabled = app.switches.matching(NSPredicate(format: "identifier == %@ AND value == %@", id, "1"))
+            .firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 30), "\(id) did not turn on")
     }
 
     @MainActor func testWeekNavigationReturnsToFocusAndExpandsWeekend() {
