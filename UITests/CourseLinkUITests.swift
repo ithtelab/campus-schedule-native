@@ -172,10 +172,15 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.buttons["添加一次补课"].isHittable)
         capture(app, name: "ink-course-actions-open")
         remove.tap()
-        let cancel = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "取消", "Cancel")).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "大学英语")).firstMatch.exists)
+        XCTAssertTrue(confirmation.buttons["删除"].isHittable)
+        let cancel = confirmation.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "取消", "Cancel")).firstMatch
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 8))
         capture(app, name: "ink-course-delete-confirmation")
         cancel.tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 8))
         XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertEqual(title.label, "大学英语")
         detail.buttons["完成"].tap()

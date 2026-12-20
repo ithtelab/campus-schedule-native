@@ -33,8 +33,8 @@ struct BackupHistoryView: View {
         }
         .navigationTitle("备份记录")
         .task { reload() }
-        .confirmationDialog("恢复此学期？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-                            titleVisibility: .visible, presenting: pending) { term in
+        .alert("恢复此学期？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { term in
             let replacesExisting = store.termContents[term.id] != nil
             Button(replacesExisting ? "替换此学期" : "恢复此学期", role: replacesExisting ? .destructive : nil) {
                 do {

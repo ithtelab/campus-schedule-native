@@ -135,11 +135,11 @@ struct AcademicSettingsView: View {
                 weeks = store.totalWeeks; periods = store.periods
                 termID = store.activeTermID
             }
-            .confirmationDialog("部分课程超出新作息或教学周", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-                Button("移除 \(affected.count) 门课程并保存", role: .destructive) { save() }
+            .alert("有 \(affected.count) 门课程超出新作息或教学周", isPresented: $confirmingRemoval) {
+                Button("移除并保存", role: .destructive) { save() }
                 Button("继续编辑", role: .cancel) {}
             } message: {
-                Text("将移除：\(affected.joined(separator: "、"))。关联的待办及调停课也会移除。保存前会保留副本，可从「备份记录与学期恢复」恢复。")
+                Text("将移除\(affected.joined(separator: "、"))及关联的待办和调停课记录。保存前会保留副本，可从「数据与同步」恢复。")
             }
         }
         .presentationDetents([.large])

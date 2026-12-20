@@ -74,7 +74,7 @@ struct ExamListView: View {
             .id(selection.id)
             .environment(store)
         }
-        .confirmationDialog("删除这场考试？", isPresented: .init(
+        .alert("删除这场考试？", isPresented: .init(
             get: { pendingDeletion != nil },
             set: { if !$0 { pendingDeletion = nil } }
         ), presenting: pendingDeletion) { selection in

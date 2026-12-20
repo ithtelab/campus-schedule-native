@@ -169,7 +169,7 @@ struct ImportView: View {
         }
         .searchable(text: $query, prompt: "搜索学校名称或教务地址")
         .onChange(of: query) { _, _ in resultLimit = 60 }
-        .confirmationDialog("关闭教务检查？", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
+        .alert("关闭教务检查？", isPresented: $confirmingDisconnect) {
             Button("关闭并清除会话", role: .destructive) { refresh.disconnect() }
             Button("取消", role: .cancel) {}
         } message: {

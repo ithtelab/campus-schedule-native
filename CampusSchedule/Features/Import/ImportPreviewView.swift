@@ -152,7 +152,8 @@ struct ImportArchiveReview: View {
             .navigationTitle("预览备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-            .confirmationDialog("恢复备份并替换本机数据？", isPresented: $confirming, titleVisibility: .visible) {
+            .alert("恢复备份并替换本机数据？", isPresented: $confirming) {
+                Button("取消", role: .cancel) {}
                 Button("替换本机数据", role: .destructive) {
                     do { try restore() }
                     catch { self.error = store.errorMessage ?? error.localizedDescription }
@@ -221,8 +222,9 @@ struct AcademicChangesView: View {
                 removalConfirmation = nil
                 feedback = nil
             }
-            .confirmationDialog("应用选中的教务变更？", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-                Button("应用并移除缺少的课程", role: .destructive) {
+            .alert("应用选中的教务变更？", isPresented: $confirmingRemoval) {
+                Button("取消", role: .cancel) {}
+                Button("应用并移除", role: .destructive) {
                     if let removalConfirmation, let connection = refresh.connection,
                        connection.id == removalConfirmation.connectionID, connection.latest == removalConfirmation.latest {
                         apply(removalConfirmation.changes, to: connection)

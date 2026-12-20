@@ -100,8 +100,7 @@ struct DataSettingsView: View {
             Button("删除 iCloud 副本", systemImage: "trash", role: .destructive) {
                 confirmingCloudDeletion = true
             }
-            .confirmationDialog("删除 iCloud 课表副本？", isPresented: $confirmingCloudDeletion,
-                                titleVisibility: .visible) {
+            .alert("删除 iCloud 课表副本？", isPresented: $confirmingCloudDeletion) {
                 Button("删除 iCloud 副本", role: .destructive) { store.removeCloudCopy() }
                 Button("取消", role: .cancel) {}
             } message: {

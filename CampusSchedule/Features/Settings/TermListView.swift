@@ -61,17 +61,17 @@ struct TermListView: View {
                 }
                 Button("取消", role: .cancel) { renaming = nil }
             }
-            .confirmationDialog("删除这个学期？", isPresented: .init(
+            .alert("删除这个学期？", isPresented: .init(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
             ), presenting: pendingDeletion) { term in
-                Button("删除「\(term.name)」", role: .destructive) {
+                Button("删除", role: .destructive) {
                     store.deleteTerm(term.id)
                     pendingDeletion = nil
                 }
                 Button("取消", role: .cancel) { pendingDeletion = nil }
             } message: { term in
-                Text("将删除该学期的课程、作息、调停课、考试和待办。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
+                Text("将删除「\(term.name)」的课程、作息、调停课、考试和待办。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
             }
             .sheet(isPresented: $showingNewTerm) { NewTermView() }
         }

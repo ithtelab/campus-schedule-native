@@ -65,7 +65,7 @@ struct MilestoneListView: View {
                 .id(item.id)
                 .environment(store)
         }
-        .confirmationDialog("删除这个纪念事件？", isPresented: .init(
+        .alert("删除这个纪念事件？", isPresented: .init(
             get: { pendingDeletion != nil },
             set: { if !$0 { pendingDeletion = nil } }
         ), presenting: pendingDeletion) { item in

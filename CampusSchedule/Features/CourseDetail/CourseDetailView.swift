@@ -9,13 +9,28 @@ struct CourseDetailView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var editor: Editor?
-    @State private var deleting = false
+    @State private var pendingDeletion: Removal?
     @State private var activityMessage: String?
     @State private var editingTask: CourseTask?
 
     private enum Editor: String, Identifiable {
         case series, exception, makeup
         var id: String { rawValue }
+    }
+
+    /// A sync or an edit can arrive while the confirmation is open.
+    private struct Removal: Equatable {
+        let termID: String
+        let course: DemoCourse
+        let tasks: [CourseTask]
+        let adjustments: [CourseException]
+    }
+
+    private var removal: Removal? {
+        guard let original, let term = store.termContents[termID] else { return nil }
+        return Removal(termID: termID, course: original,
+                       tasks: term.courseTasks.filter { $0.courseID == courseID },
+                       adjustments: term.exceptions.filter { $0.courseID == courseID })
     }
 
     private var termID: String { linkedTermID ?? store.activeTermID }
@@ -90,16 +105,22 @@ struct CourseDetailView: View {
             .alert("未能完成操作", isPresented: Binding(get: { activityMessage != nil }, set: { if !$0 { activityMessage = nil } })) {
                 Button("好") { activityMessage = nil }
             } message: { Text(activityMessage ?? "") }
-            .confirmationDialog("删除课程及其所有安排？", isPresented: $deleting, titleVisibility: .visible) {
+            .alert("删除整门课程？", isPresented: Binding(
+                get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+            ), presenting: pendingDeletion) { request in
+                Button("取消", role: .cancel) {}
                 Button("删除", role: .destructive) {
-                    if store.deleteCourse(courseID, termID: termID) { close() }
+                    guard removal == request else {
+                        activityMessage = "课程或关联内容已更新，请核对后再删除。"
+                        return
+                    }
+                    if store.deleteCourse(request.course.id, termID: request.termID) { close() }
                     else { activityMessage = store.errorMessage ?? "未能删除课程。" }
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if store.courseTasks(in: termID).contains(where: { $0.courseID == courseID }) {
-                    Text("这门课关联的待办也会一起删除。")
-                }
+            } message: { request in
+                Text(request.tasks.isEmpty
+                     ? "将删除「\(request.course.title)」本学期的全部课次。只想停这一次课，可在「更多」里选择「单次停课或调课」。"
+                     : "将删除「\(request.course.title)」本学期的全部课次和 \(request.tasks.count) 项关联待办。")
             }
         }
         .presentationDetents([.large])
@@ -247,7 +268,7 @@ struct CourseDetailView: View {
             }
             if systemTarget == nil {
                 Section {
-                    Button("删除整门课程", systemImage: "trash", role: .destructive) { deleting = true }
+                    Button("删除整门课程", systemImage: "trash", role: .destructive) { pendingDeletion = removal }
                 }
             }
         } label: {
