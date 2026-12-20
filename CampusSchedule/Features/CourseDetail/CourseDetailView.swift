@@ -289,7 +289,7 @@ struct CourseExceptionView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID = ""
-    @State private var action: Adjustment?
+    @State private var action: Adjustment = .reschedule
     @State private var start = Date()
     @State private var end = Date()
     @State private var room = ""
@@ -322,7 +322,7 @@ struct CourseExceptionView: View {
                 return "请修改上课时间或教室。"
             }
         }
-        if let conflict = occurrences.first(where: { $0.id != selectedID && $0.start < end && $0.end > start }) {
+        if let conflict = ScheduleRules.newConflict(in: occurrences, replacing: selectedID, start: start, end: end) {
             return "时间与「\(conflict.title)」\(store.time(conflict.start))–\(store.time(conflict.end)) 重叠。"
         }
         return nil
@@ -351,19 +351,30 @@ struct CourseExceptionView: View {
                             Text("\(item.start.formatted(courseDateStyle)) \(store.time(item.start))").tag(item.id)
                         }
                     }
-                    Picker("操作", selection: $action) {
-                        Text("请选择").tag(nil as Adjustment?)
-                        ForEach(Adjustment.allCases) { value in Text(value.rawValue).tag(Optional(value)) }
+                }
+                if chosen != nil {
+                    Section {
+                        Picker("操作", selection: $action) {
+                            ForEach(Adjustment.allCases) { value in Text(value.rawValue).tag(value) }
+                        }
+                        .pickerStyle(.segmented)
+                        if action == .reschedule {
+                            DatePicker("开始时间", selection: newStart)
+                            DatePicker("结束时间", selection: $end)
+                            TextField("新的教室", text: $room)
+                                .accessibilityLabel("新的教室")
+                                .accessibilityIdentifier("course.adjustment.room")
+                        }
+                    } footer: {
+                        if action == .cancel {
+                            Text("只停这一次课，其他周照常。可在「已调整的课程」里恢复。")
+                        } else if let validationMessage {
+                            Text(validationMessage)
+                        } else {
+                            Text("只调整选中的这一次课，其他周照常。")
+                        }
                     }
-                    .disabled(chosen == nil)
                 }
-                if action == .reschedule {
-                    DatePicker("新的开始时间", selection: newStart)
-                    DatePicker("新的结束时间", selection: $end)
-                    TextField("新的教室", text: $room)
-                }
-                Text("只影响选中的这一次课程，其他教学周保持不变。")
-                if let validationMessage { Text(validationMessage).foregroundStyle(.secondary) }
                 if !exceptions.isEmpty {
                     Section("已调整的课程") {
                         ForEach(exceptions.sorted { $0.day < $1.day }) { item in
@@ -391,8 +402,8 @@ struct CourseExceptionView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: saveSelection)
-                    .disabled(chosen == nil || action == nil || validationMessage != nil || store.storageReadOnly)
+                    Button(action == .cancel ? "确认停课" : "保存", action: saveSelection)
+                        .disabled(chosen == nil || validationMessage != nil || store.storageReadOnly)
                 }
             }
             .task {
@@ -421,17 +432,15 @@ struct CourseExceptionView: View {
     }
 
     private func load() {
-        guard let chosen else { action = nil; return }
-        let day = originalDay(of: chosen)
-        let existing = exceptions.last { ScheduleRules.calendar.isDate($0.day, inSameDayAs: day) }
-        action = existing.map { $0.cancelled ? .cancel : .reschedule }
+        action = .reschedule
+        guard let chosen else { return }
         start = chosen.start
         end = chosen.end
         room = chosen.room
     }
 
     private func saveSelection() {
-        guard let chosen, let action, validationMessage == nil else { return }
+        guard let chosen, validationMessage == nil else { return }
         let cancelled = action == .cancel
         let day = originalDay(of: chosen)
         let room = room.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -7,6 +7,7 @@ actor CourseNotifications {
     @MainActor private(set) static var refillDeadline: Date?
     private var scheduledWork: Task<Void, Error>?
     private var scheduleError: String?
+    private var clearedLegacyTestReminder = false
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     struct Status: Sendable {
@@ -103,6 +104,10 @@ actor CourseNotifications {
         let settings = await center.notificationSettings()
         try Task.checkCancellation()
         let legacyID = "reminder.test"
+        if !clearedLegacyTestReminder {
+            center.removeDeliveredNotifications(withIdentifiers: [legacyID])
+            clearedLegacyTestReminder = true
+        }
         let requests = pendingRequests.filter { $0.identifier != legacyID }
         if requests.count != pendingRequests.count {
             center.removePendingNotificationRequests(withIdentifiers: [legacyID])

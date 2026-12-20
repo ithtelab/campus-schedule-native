@@ -20,6 +20,31 @@ struct InkWeekTests {
         InkWeek(occurrences: lessons, week: week, semesterStart: date(0, 14, 30), now: now)
     }
 
+    @Test func roomChangeAndSmallerImportedOverlapRemainEditable() {
+        let a = lesson("a", 0, 8, minutes: 95)
+        let b = lesson("b", 0, 9, minutes: 60)
+        let schedule = [a, b]
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: a.id, start: a.start, end: a.end) == nil)
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: a.id, start: date(0, 7), end: date(0, 9, 10)) == nil)
+        let wider = ScheduleRules.newConflict(in: schedule, replacing: a.id, start: a.start, end: date(0, 9, 36))
+        #expect(wider?.id == b.id)
+        // A shorter collision in a different part of the day is still a new collision.
+        let shifted = ScheduleRules.newConflict(in: schedule, replacing: a.id, start: date(0, 9, 31), end: date(0, 9, 39))
+        #expect(shifted?.id == b.id)
+    }
+
+    @Test func newAndRestoredLessonsCannotInheritAnotherSlotsConflict() {
+        let a = lesson("a", 0, 8)
+        var other = lesson("b", 0, 9)
+        other.courseID = a.courseID
+        let schedule = [a, other]
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: nil, start: a.start, end: a.end)?.id == a.id)
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: "cancelled", start: other.start, end: other.end)?.id == other.id)
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: a.id, start: other.start, end: other.end)?.id == other.id)
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: a.id, start: a.start, end: other.start) == nil)
+        #expect(ScheduleRules.newConflict(in: schedule, replacing: nil, start: other.end, end: date(0, 11)) == nil)
+    }
+
     @Test func midnightBelongsToExactlyOneWeek() {
         let lessons = [lesson("next", 7, 0), lesson("before", -1, 23),
                        lesson("sun", 6, 23), lesson("mon", 0, 0)]

@@ -108,6 +108,7 @@ struct ReminderSettingsView: View {
             switch status.permission {
             case .needsRequest:
                 LabeledContent("系统通知", value: "尚未授权")
+                    .accessibilityIdentifier("settings.notification.status")
                 if store.reminderPreview || store.endReminder {
                     Button("允许发送通知", systemImage: "bell", action: requestPermission)
                         .disabled(requesting || store.storageReadOnly)
@@ -115,11 +116,13 @@ struct ReminderSettingsView: View {
                 }
             case .denied:
                 LabeledContent("系统通知", value: "未允许")
+                    .accessibilityIdentifier("settings.notification.status")
                 Button("打开系统通知设置", systemImage: "gear") {
                     openSettings(UIApplication.openNotificationSettingsURLString)
                 }
             case .quiet, .allowed:
                 LabeledContent("系统通知", value: status.permission == .quiet ? "静默送达" : "已允许")
+                    .accessibilityIdentifier("settings.notification.status")
                 if status.permission == .quiet {
                     Button("更改通知方式", systemImage: "gear") {
                         openSettings(UIApplication.openNotificationSettingsURLString)

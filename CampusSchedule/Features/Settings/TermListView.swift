@@ -71,7 +71,7 @@ struct TermListView: View {
                 }
                 Button("取消", role: .cancel) { pendingDeletion = nil }
             } message: { term in
-                Text("将删除该学期的课程、作息、调停课、考试和待办。删除前会备份，可从设置里的「备份记录与学期恢复」恢复。")
+                Text("将删除该学期的课程、作息、调停课、考试和待办。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
             }
             .sheet(isPresented: $showingNewTerm) { NewTermView() }
         }

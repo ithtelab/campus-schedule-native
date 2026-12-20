@@ -214,9 +214,14 @@ import Foundation
         check(store.updateCourseException(roomOnly, termID: term), "change room before importing conflict")
         store.courses = [base, added]
         check(restore(roomOnly) && store.exceptions.isEmpty, "restore room without enlarging imported conflict")
+        check(store.updateCourseException(roomOnly, termID: term)
+              && store.occurrences(in: term).first { $0.courseID == base.id }?.room == "D301",
+              "a retained import conflict must still allow a one-time room change")
         var shorter = roomOnly
         shorter.end = end.addingTimeInterval(-600)
-        store.exceptions = [shorter]
+        check(store.updateCourseException(shorter, termID: term), "existing overlap can shrink")
+        check(!store.updateCourseException(roomOnly, termID: term) && store.exceptions == [shorter]
+              && store.errorMessage?.contains(added.title) == true, "editing cannot expand overlap")
         check(!restore(shorter) && store.errorMessage?.contains(added.title) == true && store.exceptions == [shorter],
               "restoration cannot enlarge an existing overlap")
     }

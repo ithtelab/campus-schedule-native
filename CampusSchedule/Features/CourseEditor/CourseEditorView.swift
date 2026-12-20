@@ -60,13 +60,7 @@ struct CourseEditorView: View {
             guard let start = ScheduleRules.date(day: day, time: selectedPeriods.start.start),
                   let end = ScheduleRules.date(day: day, time: selectedPeriods.end.end) else { continue }
             let editingID = editing.map { "\($0.id):\(Int(day.timeIntervalSince1970))" }
-            for other in others where other.id != editingID && other.start < end && other.end > start {
-                if let editing, editing.weekday == weekday, editing.weeks.contains(week),
-                   let oldStart = ScheduleRules.date(day: day, time: editing.startTime),
-                   let oldEnd = ScheduleRules.date(day: day, time: editing.endTime),
-                   oldStart <= max(start, other.start), oldEnd >= min(end, other.end) {
-                    continue
-                }
+            if let other = ScheduleRules.newConflict(in: others, replacing: editingID, start: start, end: end) {
                 return "第 \(week) 周与「\(other.title)」\(ScheduleRules.time(other.start))–\(ScheduleRules.time(other.end)) 重叠，请调整时间或周次。"
             }
         }

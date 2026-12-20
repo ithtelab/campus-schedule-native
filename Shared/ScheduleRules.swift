@@ -71,6 +71,21 @@ enum WeekPattern: String, Codable, Sendable {
 }
 
 enum ScheduleRules {
+    /// 由同一学期的实际课次判断。导入时已保留的冲突允许原样保留或缩短，
+    /// 但不能占用原本不重叠的时间。已停课或新增的课次没有可保留的区间。
+    static func newConflict(in schedule: [CourseOccurrence], replacing id: String?,
+                            start: Date, end: Date) -> CourseOccurrence? {
+        let current = id.flatMap { key in schedule.first { $0.id == key } }
+        return schedule.first { other in
+            guard other.id != id else { return false }
+            let lower = max(start, other.start)
+            let upper = min(end, other.end)
+            guard lower < upper else { return false }
+            guard let current else { return true }
+            return lower < current.start || upper > current.end
+        }
+    }
+
     static func time(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

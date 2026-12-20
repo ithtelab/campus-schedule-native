@@ -224,14 +224,8 @@ final class PreviewStore {
                 errorMessage = "原上课时间无效，请检查课程设置。"
                 return false
             }
-            let schedule = occurrences(in: termID)
-            let current = schedule.first { $0.id == occurrenceID }
-            if let conflict = schedule.first(where: { other in
-                guard other.id != occurrenceID, other.start < end, other.end > start else { return false }
-                // 停课没有原占用。已导入的重叠只在恢复扩大重叠区间时阻止，允许单独恢复教室。
-                guard let current else { return true }
-                return current.start > max(start, other.start) || current.end < min(end, other.end)
-            }) {
+            if let conflict = ScheduleRules.newConflict(in: occurrences(in: termID), replacing: occurrenceID,
+                                                        start: start, end: end) {
                 errorMessage = "恢复后会与「\(conflict.title)」\(time(conflict.start))–\(time(conflict.end)) 重叠，请先调整冲突课程。"
                 return false
             }
@@ -242,8 +236,9 @@ final class PreviewStore {
                 errorMessage = "调课须在本学期内，开始和结束时间须在同一天。"
                 return false
             }
-            guard !occurrences(in: termID).contains(where: { $0.id != occurrenceID && $0.start < end && $0.end > start }) else {
-                errorMessage = "调课后的时间与另一堂课重叠。"
+            if let conflict = ScheduleRules.newConflict(in: occurrences(in: termID), replacing: occurrenceID,
+                                                        start: start, end: end) {
+                errorMessage = "调课后会与「\(conflict.title)」\(time(conflict.start))–\(time(conflict.end)) 重叠。"
                 return false
             }
         }

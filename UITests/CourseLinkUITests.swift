@@ -161,11 +161,13 @@ final class CourseLinkUITests: XCTestCase {
         let more = app.buttons["course.more"]
         XCTAssertTrue(more.isHittable)
         XCTAssertFalse(app.buttons["开始本次实时活动"].exists)
+        XCTAssertFalse(app.buttons["在锁屏显示本次课"].exists)
         let remove = app.buttons["删除整门课程"]
         XCTAssertFalse(remove.exists)
         capture(app, name: "ink-course-actions-closed")
         more.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["在锁屏显示本次课"].exists)
         XCTAssertTrue(app.buttons["单次停课或调课"].isHittable)
         XCTAssertTrue(app.buttons["添加一次补课"].isHittable)
         capture(app, name: "ink-course-actions-open")
@@ -364,6 +366,30 @@ final class CourseLinkUITests: XCTestCase {
         app.buttons["schedule.conflict.course.layout-conflict"].tap()
         XCTAssertTrue(app.navigationBars["课程详情"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["学术写作"].exists)
+        // A pre-existing collision must not prevent a one-off room correction.
+        app.buttons["course.more"].tap()
+        app.buttons["单次停课或调课"].tap()
+        let editor = app.navigationBars["单次调整"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        let room = app.textFields["course.adjustment.room"]
+        XCTAssertTrue(room.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(editor.buttons["保存"].isEnabled)
+        app.buttons["停课"].tap()
+        XCTAssertTrue(editor.buttons["确认停课"].waitForExistence(timeout: 5))
+        XCTAssertFalse(room.exists)
+        app.buttons["调课"].tap()
+        XCTAssertTrue(room.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        room.tap()
+        room.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "D301")
+        let save = editor.buttons["保存"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        capture(app, name: "week-room-edit")
+        save.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        let updated = app.staticTexts["course.now.room"].firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 5))
+        XCTAssertTrue(updated.label.contains("D301"))
+        capture(app, name: "week-room-saved")
     }
 
     @MainActor func testWeekSearchFindsCompactAndRescheduledRooms() {
@@ -507,6 +533,8 @@ final class CourseLinkUITests: XCTestCase {
         }
 
         openSettingsPage("settings.reminders", title: "提醒与实时活动", in: app)
+        let permission = app.descendants(matching: .any)["settings.notification.status"].firstMatch
+        XCTAssertTrue(permission.waitForExistence(timeout: 8))
         for id in ["settings.reminder.start", "settings.reminder.end", "settings.live"] {
             reveal(app.switches[id], in: app)
         }
