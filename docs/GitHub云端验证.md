@@ -21,10 +21,12 @@
 1. 用 Node 生成并检查 Xcode 工程。
 2. `swift test` 验证共享规则。
 3. Xcode 编译主 APP 与 Widget Extension，模拟器构建不使用签名。
-4. 启动已安装的 iOS 27+ iPhone 模拟器，执行 `capture-ui.sh`。
-5. 上传模拟器 APP、截图、检查结果和日志，产物保留三天。
+4. 单独记录模拟器启动结果，再执行 `capture-ui.sh`。
+5. 上传模拟器 App、截图、检查结果和日志后关闭模拟器，产物保留三天。
 
-工作流使用 `xcode-27` 镜像，运行时记录实际 Xcode 与模拟器版本。墨间截图和首启检查会在启动模拟器前编译画面检查工具。每个作业最多 55 分钟，其中截图、交互和导出附件共用 45 分钟。
+默认 `runtime=ios27` 使用 `xcode-27` 镜像，要求 iOS 27 或更新的 SDK 和模拟器。另选 `ios26` 时在 `macos-26` 上验证 iOS 26 兼容性。两个选项分别检查 SDK 与模拟器版本，所选环境缺失时会停止。这个选项只用于界面验证，TestFlight 签名任务继续使用 Xcode 27。
+
+墨间截图和首启检查会在启动模拟器前编译画面检查工具。每个作业最多 55 分钟，其中启动最多 12 分钟，截图、交互和导出附件共用 45 分钟。
 
 ## 早期环境记录
 
@@ -44,6 +46,7 @@
 
 ## 官方来源
 
+- [GitHub macOS 26 镜像与模拟器列表](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md)
 - [GitHub Xcode 27 镜像公告](https://github.com/actions/runner-images/issues/14404)
 - [checkout 官方说明](https://github.com/actions/checkout)
 - [upload-artifact 官方说明](https://github.com/actions/upload-artifact)

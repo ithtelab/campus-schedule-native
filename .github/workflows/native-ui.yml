@@ -11,13 +11,20 @@ on:
         type: choice
         options: [full, ink, week-ink, course-links, campus-style, release-check, appearance-check, exam-tasks, smart-agenda]
         default: full
+      runtime:
+        description: 'Simulator only. Select iOS 26 for a separate compatibility pass.'
+        type: choice
+        options: [ios27, ios26]
+        default: ios27
 
 permissions:
   contents: read
 
 jobs:
   native-ui:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runtime == 'ios26' && 'macos-26' || 'xcode-27' }}
+    env:
+      CAMPUS_UI_RUNTIME: ${{ inputs.runtime || 'ios27' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -39,14 +46,18 @@ jobs:
       - name: Prepare the screenshot check before starting the simulator
         if: matrix.phase == 'gallery' || inputs.focus == 'release-check'
         run: xcrun --sdk macosx swiftc scripts/check-ink-frame.swift -o build/check-ink-frame
-      - name: Capture native UI and verify interactions
+      - name: Boot the selected iPhone simulator
+        timeout-minutes: 12
+        run: bash scripts/github-screenshots.sh --boot-only 2>&1 | tee native-ui.log
+      - name: ${{ matrix.phase == 'interactions' && 'Run native interaction tests' || matrix.phase == 'gallery' && 'Capture native screen gallery' || 'Capture native UI and verify interactions' }}
         # Native tests also export the xcresult attachments. This can take
         # several minutes after XCTest reports its last result.
         timeout-minutes: 45
         env:
           CAMPUS_UI_FOCUS: ${{ inputs.focus }}
           CAMPUS_INK_PHASE: ${{ matrix.phase }}
-        run: bash scripts/github-screenshots.sh 2>&1 | tee native-ui.log
+          CAMPUS_SIMULATOR_READY: '1'
+        run: bash scripts/capture-ui.sh 2>&1 | tee -a native-ui.log
       - name: Save lightweight Ink review images
         if: always() && matrix.phase == 'gallery'
         uses: actions/upload-artifact@v7
@@ -83,3 +94,8 @@ jobs:
             build/course-links.xcresult
           retention-days: 3
           if-no-files-found: warn
+      - name: Shut down the simulator after saving results
+        if: always() && env.CAMPUS_SIMULATOR_ID != ''
+        timeout-minutes: 2
+        continue-on-error: true
+        run: xcrun simctl shutdown "$CAMPUS_SIMULATOR_ID"
