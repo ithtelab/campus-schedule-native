@@ -1,5 +1,27 @@
 # TestFlight 真机测试
 
+## 课间册 1.0（117.1）内部测试
+
+2026-12-21 01:06（北京时间）核对。已从 `master` 的 [`f0fab8b`](https://github.com/ithtelab/campus-schedule-native/commit/f0fab8b9798157ea9d9e81ce01533e36ad80e440) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861)。Apple 返回 `VALID`，构建未过期，「本人真机测试」组为 `IN_BETA_TESTING`。本次仅供内部测试。
+
+「今日」的插画铺到卡片两侧，文字和按钮保留内边距。从课表点开日期后，列表中的课程图标与标题同色，课程详情中的提醒时间和换教室信息提高了对比度。
+
+签名构建通过 40 组共 500 项规则测试。[iOS 26.5 模拟器](https://github.com/ithtelab/campus-schedule-native/actions/runs/50648475829)通过 23 项交互测试和 42 项锁屏实时活动尺寸检查。灵动岛使用模拟容器预览。课前、课中、临时换教室、待办、放学和空课表这六种场景的深色截图中，插画与卡片齐边，左右均距屏幕边缘 15 点。
+
+[iOS 27.2 专项](https://github.com/ithtelab/campus-schedule-native/actions/runs/50648547417)首轮通过了 13 项中的 12 项。待办截止时间已在录屏中展开，测试等待开关状态时超时。随后只调整了界面测试的等待方式，App 和组件源码未变。[复测](https://github.com/ithtelab/campus-schedule-native/actions/runs/50651712592)通过 4 项，涵盖课程待办、考试提醒、新建学期和智能组件跳转。两次验证使用的都是 iPhone 17 模拟器。
+
+[116.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50651831740) 在 GitHub 排队时已经取消，没有开始签名或上传。请核对 TestFlight 中的构建号为 117.1。
+
+可在 TestFlight 直接覆盖安装，保留现有课表。真机显示、系统组件刷新和后台行为按[真机内测清单](真机内测清单.md)核对。
+
+## 课间册 1.0（115.1）内部测试
+
+2026-12-21 00:00（北京时间）核对。由 [`db01b85`](https://github.com/ithtelab/campus-schedule-native/commit/db01b852f78527ce8437d8ccf55f03b21e2c95f0) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50646700599)。Apple 确认构建有效、未过期，已在「本人真机测试」组开启内测。没有提交外测或正式上架审核。
+
+浅色模式下，课表、当天安排和课程详情使用浅底深字。当前课程用描边突出。深色时保留深灰卡片和浅色文字，为插画单独提亮纸面。设置和今日的人物也放大了。删除前会列出课程名、影响范围和明确的取消操作。
+
+本次签名构建通过 500 项规则测试。[模拟器截图](https://github.com/ithtelab/campus-schedule-native/actions/runs/50645475963)包含 71 张界面和 42 项锁屏实时活动尺寸检查。
+
 ## 课间册 1.0（114.1）内部测试
 
 2026-12-20 22:50（北京时间）核对。源代码为 `master` 的 [`4971075`](https://github.com/ithtelab/campus-schedule-native/commit/4971075eebe7ddb25ca1663b0240e5dfbee9f1ac)。[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50638511465)成功。Apple 返回 `VALID`、未过期，已关联「本人真机测试」组，内部状态为 `IN_BETA_TESTING`。外部状态为 `READY_FOR_BETA_SUBMISSION`，本次没有提交外测或正式上架审核。

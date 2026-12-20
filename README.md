@@ -1,8 +1,8 @@
 # 课间册 · iOS 原生工程
 
-**内部测试 1.0（114.1）** 于 2026-12-20 从 `master` 的 [`4971075`](https://github.com/ithtelab/campus-schedule-native/commit/4971075eebe7ddb25ca1663b0240e5dfbee9f1ac) 上传。App Store Connect 已确认构建有效，「本人真机测试」组正在测试。此次未提交公开外测或 App Store 审核。[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50638511465) · [测试记录](docs/TestFlight发布.md) · [真机验收清单](docs/真机内测清单.md)
+**内部测试 1.0（117.1）** 于 2026-12-21 从 `master` 的 [`f0fab8b`](https://github.com/ithtelab/campus-schedule-native/commit/f0fab8b9798157ea9d9e81ce01533e36ad80e440) 上传。App Store Connect 已确认构建有效，「本人真机测试」组正在测试。此次未提交公开外测或 App Store 审核。[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861) · [测试记录](docs/TestFlight发布.md) · [真机验收清单](docs/真机内测清单.md)
 
-通过 iPhone 上的 TestFlight 打开「课间册」，核对版本后点「更新」即可覆盖安装。优先检查周课表、设置分类、课程详情与调课后的教室。上一次内部构建为 [113.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50630340908)。
+通过 iPhone 上的 TestFlight 打开「课间册」，核对版本后点「更新」即可覆盖安装。「今日」的插画与卡片左右齐平。在「课表」里点日期，再点课程，可以核对深浅模式下的图标、时间、地点和人物。上一次内部构建为 [115.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50646700599)。
 
 正式构建初次启动为空课表，使用 SwiftData 保存个人数据。模拟器可显式启用独立样例用于截图验收。课表、考试、待办及纪念事件接入各自的提醒或组件入口，教务网页导入兼容性按学校实际验证。课程提醒续排与实时活动在后台的执行时机由 iOS 调度。历史实施记录见 [第二批实施记录](docs/第二批实施记录.md)。
 
