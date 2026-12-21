@@ -10,10 +10,13 @@ import Foundation
 
     static func run(_ check: Check) {
         do { try checkReview(check) } catch { check(false, "academic review setup or commit") }
+        do { try checkIgnoredAdditions(check) } catch { check(false, "academic ignored addition setup or commit") }
         do { try checkConflicts(check) } catch { check(false, "academic conflict setup") }
         do { try checkRooms(check) } catch { check(false, "academic room adjustment setup or commit") }
+        do { try checkConfirmedRooms(check) } catch { check(false, "academic confirmed room adjustment setup or commit") }
         do { try checkProtections(check) } catch { check(false, "academic local protections setup") }
         do { try checkRecovery(check) } catch { check(false, "academic transaction recovery setup") }
+        do { try checkSourceAndRestoration(check) } catch { check(false, "academic source and restore setup") }
     }
 
     private static func row(_ room: String, weeks: Set<Int> = [7, 8, 9]) -> ParsedCourse {
@@ -143,6 +146,66 @@ import Foundation
               && (try? f.prepare()) == nil, "manually edited course requires a fresh match")
     }
 
+    private static func checkIgnoredAdditions(_ check: Check) throws {
+        let f = try Fixture(automatic: true)
+        let original = f.store.termContents
+        let math = row("A302")
+        var new = row("B101")
+        new.title = "统计学"
+        new.weekday = 1
+        let first = try f.receive([math, new])
+        check(f.refresh.markReviewed(id: first.id, latest: first.latest,
+              changes: first.diff.changes(totalWeeks: first.totalWeeks)), "decline a newly added class")
+        var later = new
+        later.room = "B102"
+        let second = try f.receive([math, later])
+        check(f.refresh.markReviewed(id: second.id, latest: second.latest,
+              changes: second.diff.changes(totalWeeks: second.totalWeeks)), "decline its next change")
+        let saved = try JSONEncoder().encode(f.connection())
+        let restored = try JSONDecoder().decode(Connection.self, from: saved)
+        f.refresh.installForTesting(restored, store: f.store)
+        check(restored.review?.ignoredAdditions == Set([later]) && f.store.termContents == original,
+              "retain only the most recent declined row across restart")
+        var latest = later
+        latest.room = "B103"
+        try f.receive([math, latest])
+        let automatic = try f.candidate()
+        let insert = try f.prepare()
+        check(automatic == nil && insert.after.courses.count == 2 && insert.after.courses.last?.room == "B103"
+              && insert.next.ignoredAdditions == nil && f.store.termContents == original,
+              "a later update can be explicitly previewed as an addition but never auto-applied")
+        check(f.refresh.apply(insert, in: f.store) && f.store.courses.count == 2
+              && f.refresh.connection?.review?.links[latest]?.courseID == f.store.courses.last?.id
+              && !f.refresh.apply(insert, in: f.store), "accept a declined addition once and bind its new local ID")
+        check(f.refresh.undo(in: f.store) && f.store.termContents == original
+              && f.refresh.connection?.review?.wasIgnoredAddition(later) == true,
+              "undo an accepted addition and recover its declined state")
+
+        let pending = try f.connection()
+        var legacy = pending
+        legacy.review?.ignoredAdditions = nil
+        f.refresh.installForTesting(try JSONDecoder().decode(Connection.self, from: JSONEncoder().encode(legacy)), store: f.store)
+        check((try? f.prepare()) == nil, "an unlinked legacy course is not evidence that its addition was declined")
+        f.refresh.installForTesting(pending, store: f.store)
+        let personal = DemoCourse(id: "personal-stats", title: new.title, room: "L102", teacher: "", weekday: 2,
+                                  startPeriod: 1, endPeriod: 2, startTime: "08:00", endTime: "09:35",
+                                  color: .green, weeks: [8])
+        f.store.courses.append(personal)
+        let local = f.store.termContents
+        check((try? f.prepare()) == nil && f.store.termContents == local,
+              "a local namesake prevents inserting a declined class")
+        try f.receive([row("C406")])
+        let mixed = try f.prepare()
+        check(mixed.after.courses.count == 2 && mixed.after.courses.last == personal
+              && mixed.after.courses.first?.room == "C406" && mixed.next.ignoredAdditions == nil,
+              "review a withdrawal with a real change without deleting the local namesake")
+        let withdrawn = try f.receive([math])
+        check((try? f.prepare()) == nil && f.refresh.markReviewed(id: withdrawn.id, latest: withdrawn.latest,
+              changes: withdrawn.diff.changes(totalWeeks: withdrawn.totalWeeks))
+              && f.refresh.connection?.review?.ignoredAdditions == nil && f.store.termContents == local,
+              "acknowledge a withdrawn addition without mutating the schedule")
+    }
+
     private static func checkConflicts(_ check: Check) throws {
         let f = try Fixture()
         let personal = DemoCourse(id: "personal", title: "阅读", room: "D111", teacher: "李老师",
@@ -200,6 +263,48 @@ import Foundation
               "automatic room changes can be undone together")
     }
 
+    private static func checkConfirmedRooms(_ check: Check) throws {
+        let f = try Fixture()
+        let original = f.store.termContents
+        let remaining = row("A302", weeks: [7, 9])
+        let moved = row("B205", weeks: [8])
+        let pending = try f.receive([remaining, moved])
+        guard let review = pending.review else { throw Missing.review }
+        let raw = pending.diff.changes(totalWeeks: pending.totalWeeks)
+        let automatic = try f.candidate()
+        check(automatic == nil && raw.count == 3 && raw.allSatisfy { change in
+            (try? f.refresh.prepare([change], in: f.store)) == nil
+        }, "reject a single school row in a split series, including a week-specific addition")
+        let edit = try f.prepare()
+        check(!edit.receipt.automatic && edit.receipt.roomChanges.map(\.week) == [8]
+              && edit.before.courses == edit.after.courses && edit.before.courseTasks == edit.after.courseTasks
+              && Set(edit.next.links.values.map(\.courseID)) == ["local-math"] && edit.next.links.count == 2
+              && f.store.termContents == original,
+              "one manually confirmed lesson moves without replacing the course, tasks or local IDs")
+        check(f.refresh.apply(edit, in: f.store) && f.rooms() == ["A302", "B205", "A302"]
+              && f.refresh.connection?.mode == .review && f.refresh.connection?.diff.isEmpty == true,
+              "manual approval of the split batch never enables automatic updates")
+        check(f.refresh.undo(in: f.store) && f.store.termContents == original
+              && f.refresh.connection?.review == review,
+              "undo restores the confirmed adjustment, bindings and checked rows")
+
+        var otherTask = pending
+        otherTask.latestSource = AcademicVerifiedSource(studentTag: "fixture-student", termTag: "fixture-term",
+            tasks: [remaining: "fixture-math", moved: "another-task"])
+        check(f.store.confirmedRoomEdit(connection: otherTask, previous: review, changes: raw, now: f.day) == nil,
+              "a task substitution cannot be accepted as a room change")
+        guard let start = ScheduleRules.date(day: f.day, time: "08:00") else { throw Missing.fixture }
+        check(f.store.confirmedRoomEdit(connection: pending, previous: review, changes: raw, now: start) == nil,
+              "a split row cannot rewrite the lesson once it starts")
+        let all = try f.receive([row("C406")])
+        let changes = all.diff.changes(totalWeeks: all.totalWeeks)
+        guard let future = f.store.confirmedRoomEdit(connection: all, previous: review, changes: changes, now: start)
+        else { throw Missing.candidate }
+        check(future.receipt.roomChanges.map(\.week) == [9] && future.before.courses == future.after.courses
+              && future.after.exceptions.count == 1 && f.store.termContents == original,
+              "a confirmed full-series move excludes past lessons and the one in progress")
+    }
+
     private static func checkProtections(_ check: Check) throws {
         let f = try Fixture(automatic: true)
         let incoming = try f.receive([row("B205")])
@@ -228,6 +333,47 @@ import Foundation
         let edited = try f.candidate()
         check(edited == nil && f.store.exceptions.first?.room == "F709" && !f.refresh.canUndo(in: f.store),
               "a user-edited room exception cannot be replaced by automatic updates or undo")
+    }
+
+    private static func checkSourceAndRestoration(_ check: Check) throws {
+        let f = try Fixture(automatic: true)
+        let initial = try f.connection()
+        var changed = initial
+        let rowA = row("A302")
+        let rebound = AcademicVerifiedSource(studentTag: "fixture-student", termTag: "fixture-term",
+                                             tasks: [rowA: "another-task"])
+        AcademicRefreshService.updateEvidence(&changed, rows: [rowA], source: rebound, checkedAt: Date())
+        check(changed.mode == .review && changed.warning != nil && changed.review?.source == initial.review?.source,
+              "unchanged visible rows with a new school task revoke automatic authority")
+        let next = row("B205")
+        let different = AcademicVerifiedSource(studentTag: "fixture-student", termTag: "fixture-term",
+                                               tasks: [next: "another-task"])
+        AcademicRefreshService.updateEvidence(&changed, rows: [next], source: different, checkedAt: Date())
+        f.refresh.installForTesting(changed, store: f.store)
+        check((try? f.prepare()) == nil && f.store.courseTasks.count == 1 && f.store.courses.first?.room == "A302",
+              "same name but different school task cannot inherit local assignments")
+
+        f.refresh.installForTesting(initial, store: f.store)
+        let backup = try f.store.archiveForTesting()
+        try f.store.restore(from: backup, now: f.day)
+        f.refresh.localDataReplaced(in: f.store)
+        check(f.refresh.connection?.mode == .classrooms && f.refresh.connection?.needsLogin == false,
+              "restoring the same timetable keeps the verified session")
+        try f.receive([row("A302", weeks: [7, 9]), row("B205", weeks: [8])])
+        guard let change = try f.candidate(), f.refresh.apply(change, in: f.store),
+              let archivedTerm = backup.semesters.first else { throw Missing.candidate }
+        let last = try f.connection()
+        try f.store.restoreSemester(archivedTerm)
+        // Even if the app exits between the local save and clearing Keychain, a
+        // new reader detects the persistent local revision before doing any work.
+        let restart = AcademicRefreshService(testingInMemory: true)
+        restart.installForTesting(last, store: f.store)
+        check(restart.connection?.needsLogin == true && restart.connection?.cookies.isEmpty == true
+              && restart.connection?.mode == .review && restart.connection?.lastCommit == nil
+              && restart.connection?.baseline == [rowA] && restart.connection?.diff.isEmpty == false
+              && !restart.apply(change, in: f.store) && !restart.canUndo(in: f.store)
+              && f.rooms() == ["A302", "A302", "A302"],
+              "restoring the pre-change semester invalidates stale writes and preserves its original baseline")
     }
 
     private static func checkRecovery(_ check: Check) throws {

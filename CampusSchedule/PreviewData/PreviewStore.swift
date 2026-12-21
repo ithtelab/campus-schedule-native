@@ -99,8 +99,11 @@ final class PreviewStore {
         var calendarConfirmed = false
         var role: ScheduleRole = .student
         var teachingRecords: [TeachingRecord] = []
+        // Local-only marker. A restored or cloud-replaced school timetable
+        // cannot silently reuse a verified session from a different revision.
+        var schoolRevision: UUID?
 
-        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, calendarConfirmed, role, teachingRecords }
+        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, calendarConfirmed, role, teachingRecords, schoolRevision }
 
         init(name: String, startDate: Date, totalWeeks: Int, periods: [DemoPeriod],
              courses: [DemoCourse], exceptions: [CourseException] = [], exams: [Exam] = [], courseTasks: [CourseTask] = []) {
@@ -129,6 +132,7 @@ final class PreviewStore {
             calendarConfirmed = try container.decodeIfPresent(Bool.self, forKey: .calendarConfirmed) ?? true
             role = try container.decodeIfPresent(ScheduleRole.self, forKey: .role) ?? .student
             teachingRecords = try container.decodeIfPresent([TeachingRecord].self, forKey: .teachingRecords) ?? []
+            schoolRevision = try container.decodeIfPresent(UUID.self, forKey: .schoolRevision)
         }
     }
 
@@ -1448,6 +1452,17 @@ final class PreviewStore {
     /// 把全部学期导出为可存档的格式。
     func makeArchive(exportedAt: Date = Date()) throws -> ScheduleArchive {
         guard !isPreview else { throw ArchiveError.emptySemesterList }
+        return try assembledArchive(exportedAt: exportedAt)
+    }
+
+    #if targetEnvironment(simulator)
+    func archiveForTesting() throws -> ScheduleArchive {
+        guard isPreview else { throw ArchiveError.emptySemesterList }
+        return try assembledArchive(exportedAt: now)
+    }
+    #endif
+
+    private func assembledArchive(exportedAt: Date) throws -> ScheduleArchive {
         let semesters = allTerms.compactMap { summary -> ArchivedSemester? in
             guard let content = termContents[summary.id] else { return nil }
             return ArchivedSemester(
@@ -1491,7 +1506,7 @@ final class PreviewStore {
         guard !validated.semesters.isEmpty else { throw ArchiveError.emptySemesterList }
 
         let restored = try Dictionary(uniqueKeysWithValues: validated.semesters.map { term in
-            (term.id, try Self.decodeTerm(term))
+            (term.id, try decodedRestoration(term))
         })
         if persistence == nil && !isPreview { persistence = try LocalPersistence() }
         // 包括读取失败的原始载荷；副本失败则整个恢复停止。
@@ -1506,8 +1521,10 @@ final class PreviewStore {
             let role = restored.values.contains(where: { $0.role == previousRole }) ? previousRole
                 : (validated.semesters.first?.role ?? .student)
             activeTermID = systemTermID(at: now, role: role) ?? validated.semesters[0].id
-            academicReceipt = nil
-            academicTransactionID = nil
+            if let receipt = academicReceipt, restored[receipt.termID] != receipt.after {
+                academicReceipt = nil
+                academicTransactionID = nil
+            }
             milestones = validated.milestones
             selectedWeek = min(totalWeeks, max(1, ScheduleRules.week(on: now, semesterStart: semesterStart)))
         }) else {
@@ -1515,6 +1532,7 @@ final class PreviewStore {
             throw CocoaError(.fileWriteUnknown)
         }
         originalRecoveryData = nil; errorMessage = nil
+        if !isPreview { AcademicRefreshService.shared.localDataReplaced(in: self) }
         if previousRole != activeRole { roleNavigationRevision += 1 }
     }
 
@@ -1523,14 +1541,36 @@ final class PreviewStore {
         if termContents[semester.id] == nil && termContents.count >= ScheduleArchive.maximumSemesters {
             throw ArchiveError.tooManySemesters(termContents.count + 1)
         }
-        let content = try Self.decodeTerm(semester)
+        let content = try decodedRestoration(semester)
         let previousRole = activeRole
         try backupBeforeReplacing()
         guard commitBatch({
             termContents[semester.id] = content
+            if let receipt = academicReceipt, receipt.termID == semester.id, content != receipt.after {
+                academicReceipt = nil
+                academicTransactionID = nil
+            }
             if activeTermID == semester.id { selectedWeek = min(content.totalWeeks, max(1, selectedWeek)) }
         }) else { throw CocoaError(.fileWriteUnknown) }
+        if !isPreview { AcademicRefreshService.shared.localDataReplaced(in: self) }
         if previousRole != activeRole { roleNavigationRevision += 1 }
+    }
+
+    private func decodedRestoration(_ semester: ArchivedSemester) throws -> TermContent {
+        var result = try Self.decodeTerm(semester)
+        guard result.role == .student else { return result }
+        if let old = termContents[semester.id], old.role == .student,
+           old.startDate == result.startDate, old.totalWeeks == result.totalWeeks, old.periods == result.periods,
+           old.exceptions.sorted(by: { $0.id.uuidString < $1.id.uuidString }) == result.exceptions.sorted(by: { $0.id.uuidString < $1.id.uuidString }),
+           old.courses.count == result.courses.count {
+            let prior = Dictionary(uniqueKeysWithValues: old.courses.map { ($0.id, Self.parsedCourse($0)) })
+            if result.courses.allSatisfy({ prior[$0.id] == Self.parsedCourse($0) }) {
+                result.schoolRevision = old.schoolRevision
+                return result
+            }
+        }
+        result.schoolRevision = UUID()
+        return result
     }
 
     private static func decodeTerm(_ term: ArchivedSemester) throws -> TermContent {

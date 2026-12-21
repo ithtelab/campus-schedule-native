@@ -104,6 +104,37 @@ struct AcademicRefreshDiff: Equatable, Sendable {
         !Set(baseline.map(\.title)).isDisjoint(with: latest.map(\.title))
     }
 
+    /// A school may rename the only subject. Verifying the same task in the
+    /// same account and term permits a comparison, never an automatic rename.
+    static func hasContinuity(baseline: Set<ParsedCourse>, latest: Set<ParsedCourse>,
+                              previous: AcademicVerifiedSource?, incoming: AcademicVerifiedSource?) -> Bool {
+        guard let previous else { return hasContinuity(baseline: baseline, latest: latest) }
+        guard let incoming, previous.sameAccountAndTerm(as: incoming) else { return false }
+        if hasContinuity(baseline: baseline, latest: latest) { return true }
+        guard Set(previous.tasks.keys) == baseline, Set(incoming.tasks.keys) == latest else { return false }
+        return !Set(previous.tasks.values.filter { !$0.isEmpty }).isDisjoint(with: incoming.tasks.values)
+    }
+
+    /// Replacing part of a recurring course with a second row can otherwise
+    /// appear as a harmless addition and hide the original row's dependents.
+    func affectedByReshaping(_ selection: [AcademicRefreshChange], totalWeeks: Int) -> Bool {
+        guard !appeared.isEmpty, !missing.isEmpty, totalWeeks > 0 else { return false }
+        let all = Set(1...totalWeeks)
+        func intersects(_ a: ParsedCourse, _ b: ParsedCourse) -> Bool {
+            guard a.weekday == b.weekday, a.startPeriod == b.startPeriod, a.endPeriod == b.endPeriod,
+                  a.title == b.title, a.teacher == b.teacher else { return false }
+            return !(a.weeks.isEmpty ? all : a.weeks).isDisjoint(with: b.weeks.isEmpty ? all : b.weeks)
+        }
+        let selected = Set(selection.flatMap { [$0.before, $0.after].compactMap { $0 } })
+        func touched(_ rows: [ParsedCourse], _ other: [ParsedCourse]) -> Bool {
+            rows.contains { row in
+                let matches = other.filter { intersects(row, $0) }
+                return matches.count > 1 && (selected.contains(row) || !selected.isDisjoint(with: matches))
+            }
+        }
+        return touched(missing, appeared) || touched(appeared, missing)
+    }
+
     private static func earlier(_ lhs: ParsedCourse, _ rhs: ParsedCourse) -> Bool {
         let lhsSlot = (lhs.weekday, lhs.startPeriod, lhs.endPeriod)
         let rhsSlot = (rhs.weekday, rhs.startPeriod, rhs.endPeriod)

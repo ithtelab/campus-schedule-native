@@ -284,6 +284,13 @@ struct AcademicChangesView: View {
     @State private var selectedSource: Source?
     @State private var confirmation: Confirmation?
     @State private var feedback: String?
+    @State private var batch = ReviewBatch()
+
+    private struct ReviewBatch {
+        var rows: [AcademicRefreshChange] = []
+        var moves: [AcademicRoomChange] = []
+        var validUntil: Date?
+    }
 
     // Even a successful refresh with identical rows invalidates a previous selection.
     // Keep only the comparison inputs here, never the school's login session.
@@ -297,19 +304,31 @@ struct AcademicChangesView: View {
         let activeID: String
         let local: PreviewStore.TermContent?
         let needsLogin: Bool
+        let needsReconnect: Bool
+        let pending: Bool
+        let expires: Date
         let cloudConflict: Bool
         let warning: String?
     }
 
     private struct Confirmation: Identifiable {
-        enum Action { case apply(AcademicEdit), ignore, undo(AcademicReceipt) }
+        enum Action { case apply(AcademicEdit), ignore([AcademicRoomChange]), undo(AcademicReceipt) }
         let id = UUID()
         let source: Source
         let action: Action
         let changes: [AcademicRefreshChange]
 
+        var moves: [AcademicRoomChange] {
+            switch action {
+            case .apply(let edit): edit.receipt.roomChanges
+            case .ignore(let preview): preview
+            case .undo: []
+            }
+        }
+
         var removals: Int {
-            changes.filter { $0.after == nil && source.review?.isIgnoredWithdrawal($0) != true }.count
+            guard moves.isEmpty else { return 0 }
+            return changes.filter { $0.after == nil && source.review?.isIgnoredWithdrawal($0) != true }.count
         }
 
         var onlyWithdrawals: Bool {
@@ -318,7 +337,7 @@ struct AcademicChangesView: View {
 
         var title: String {
             switch action {
-            case .apply: "确认课表变更"
+            case .apply: moves.isEmpty ? "确认课表变更" : "确认更换教室"
             case .ignore: onlyWithdrawals ? "已核对这些安排？" : "忽略所选变更？"
             case .undo: "撤销上次更新？"
             }
@@ -327,9 +346,12 @@ struct AcademicChangesView: View {
         var buttonTitle: String {
             switch action {
             case .apply(let edit):
+                if !moves.isEmpty { return "更新 \(moves.count) 个课次的教室" }
                 if removals > 0 { return "应用并移除 \(removals) 条安排" }
                 return edit.conflicts.isEmpty ? "应用 \(changes.count) 条变更" : "保留重叠并应用"
-            case .ignore: return onlyWithdrawals ? "标为已核对" : "忽略这 \(changes.count) 条"
+            case .ignore:
+                if !moves.isEmpty { return "忽略本次换教室" }
+                return onlyWithdrawals ? "标为已核对" : "忽略这 \(changes.count) 条"
             case .undo: return "撤销上次更新"
             }
         }
@@ -345,24 +367,42 @@ struct AcademicChangesView: View {
         return Source(id: connection.id, checkedAt: connection.checkedAt, baseline: connection.baseline, review: connection.review,
                       latest: connection.latest, termID: connection.termID, activeID: store.activeTermID,
                       local: connection.termID.flatMap { store.termContents[$0] },
-                      needsLogin: connection.needsLogin, cloudConflict: store.pendingCloudConflict != nil,
+                      needsLogin: connection.needsLogin, needsReconnect: refresh.requiresReconnect(connection),
+                      pending: connection.pending != nil, expires: connection.expires,
+                      cloudConflict: store.pendingCloudConflict != nil,
                       warning: connection.warning)
     }
 
-    private var changes: [AcademicRefreshChange] {
-        guard let connection = refresh.connection, !refresh.requiresReconnect(connection) else { return [] }
-        return connection.diff.changes(totalWeeks: connection.totalWeeks)
+    /// Resolve a split timetable only when its inputs change. Tapping a check
+    /// mark, expanding history or drawing a list row must not rerun the plan.
+    private func reloadBatch() {
+        if !selection.isEmpty || confirmation != nil { invalidate() }
+        guard let connection = refresh.connection, !refresh.requiresReconnect(connection) else {
+            batch = ReviewBatch()
+            return
+        }
+        let rows = connection.diff.changes(totalWeeks: connection.totalWeeks)
+        guard !rows.isEmpty, let state = connection.review,
+              let edit = store.confirmedRoomEdit(connection: connection, previous: state, changes: rows),
+              let first = edit.receipt.roomChanges.first,
+              let course = edit.before.courses.first(where: { $0.id == first.courseID }),
+              let start = ScheduleRules.date(day: first.day, time: course.startTime) else {
+            batch = ReviewBatch(rows: rows)
+            return
+        }
+        batch = ReviewBatch(rows: rows, moves: edit.receipt.roomChanges, validUntil: min(start, connection.expires))
     }
 
     var body: some View {
         NavigationStack {
             List {
                 if let connection = refresh.connection {
-                    let rows = changes
                     sourceSection(connection)
                     if let receipt = refresh.receipt(in: store) { lastUpdate(receipt) }
-                    if !rows.isEmpty {
-                        changeList(rows)
+                    if !batch.moves.isEmpty {
+                        roomGroup
+                    } else if !batch.rows.isEmpty {
+                        changeList(batch.rows)
                     } else if refresh.requiresReconnect(connection) {
                         Text("绑定的学期已变化，请返回导入页核对并重新连接。")
                     } else if connection.warning == nil && !connection.needsLogin && !refresh.busy {
@@ -378,8 +418,9 @@ struct AcademicChangesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
             .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
-            .onChange(of: source) { _, _ in
-                if !selection.isEmpty || confirmation != nil { invalidate() }
+            .onChange(of: source, initial: true) { _, _ in reloadBatch() }
+            .onChange(of: store.clockDate) { _, now in
+                if let deadline = batch.validUntil, now >= deadline { reloadBatch() }
             }
             .sheet(item: $confirmation) { request in review(request) }
         }
@@ -420,7 +461,40 @@ struct AcademicChangesView: View {
     }
 
     private var reviewBlocked: Bool {
-        refresh.busy || store.storageReadOnly || store.pendingCloudConflict != nil || refresh.connection?.needsLogin != false
+        refresh.busy || store.storageReadOnly || store.pendingCloudConflict != nil
+            || refresh.connection?.needsLogin != false || refresh.connection?.pending != nil
+    }
+
+    private var roomGroup: some View {
+        let picked = !selection.isEmpty
+        return Section {
+            Button {
+                guard let current = source else { return }
+                selection = picked ? [] : Set(batch.rows)
+                selectedSource = picked ? nil : current
+                feedback = nil
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                        .font(.title3).accessibilityHidden(true)
+                    Text(batch.moves.count == 1 ? "更新这次上课的教室" : "同时更新 \(batch.moves.count) 个课次的教室")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(picked ? DesignSystem.inkSelected : DesignSystem.inkCard)
+            .accessibilityAddTraits(picked ? [.isSelected] : [])
+            .accessibilityHint(picked ? "取消选择" : "选择本次教室调整")
+            .accessibilityIdentifier("academic.review.change.0")
+            .disabled(reviewBlocked)
+            roomRows(batch.moves, term: source?.local)
+        } header: {
+            Text("待核对 · 仅换教室")
+        } footer: {
+            Text("保留原课程、时间和待办，已开课的记录不变。")
+        }
     }
 
     private func changeList(_ rows: [AcademicRefreshChange]) -> some View {
@@ -481,7 +555,7 @@ struct AcademicChangesView: View {
                         .accessibilityIdentifier("academic.review.ignore")
                         if !onlyWithdrawals {
                             Button { prepare(ignore: false) } label: {
-                                Text("核对并应用 \(selection.count) 条")
+                                Text(batch.moves.isEmpty ? "核对并应用 \(selection.count) 条" : "核对 \(batch.moves.count) 个课次")
                                     .font(.headline).multilineTextAlignment(.center)
                                     .padding(.horizontal, 14).padding(.vertical, 10)
                                     .frame(maxWidth: .infinity, minHeight: 46)
@@ -505,7 +579,7 @@ struct AcademicChangesView: View {
                 history(receipt)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(receipt.automatic ? "已自动更新教室 · \(receipt.roomChanges.count) 个课次" : "已应用 \(receipt.changes.count) 条变更")
+                    Text(updateTitle(receipt))
                         .font(.headline)
                     Text("\(receipt.school) · \(receipt.date, format: .dateTime.month().day().hour().minute())")
                         .font(.footnote).foregroundStyle(DesignSystem.inkNote)
@@ -523,18 +597,31 @@ struct AcademicChangesView: View {
         } header: { Text("上次写入课表") }
     }
 
-    @ViewBuilder private func history(_ receipt: AcademicReceipt) -> some View {
-        if receipt.automatic {
-            ForEach(receipt.roomChanges.indices, id: \.self) { index in
-                let change = receipt.roomChanges[index]
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(change.title).font(.headline)
-                    Text(change.day, format: .dateTime.year().month().day().weekday())
-                        .font(.footnote).foregroundStyle(DesignSystem.inkNote)
-                    Text("\(change.from) → \(change.to)").font(.subheadline.weight(.medium))
-                }
-                .accessibilityElement(children: .combine)
+    private func updateTitle(_ receipt: AcademicReceipt) -> String {
+        guard !receipt.roomChanges.isEmpty else { return "已应用 \(receipt.changes.count) 条变更" }
+        let prefix = receipt.automatic ? "已自动更新教室" : "已确认换教室"
+        return "\(prefix) · \(receipt.roomChanges.count) 个课次"
+    }
+
+    private func roomRows(_ moves: [AcademicRoomChange], term: PreviewStore.TermContent?) -> some View {
+        let times = Dictionary((term?.courses ?? []).map { ($0.id, $0.startTime) },
+                               uniquingKeysWith: { first, _ in first })
+        return ForEach(moves.indices, id: \.self) { index in
+            let change = moves[index]
+            VStack(alignment: .leading, spacing: 5) {
+                Text(change.title).font(.headline)
+                Text("第 \(change.week) 周 · \(change.day, format: .dateTime.month().day().weekday()) \(times[change.courseID] ?? "")")
+                    .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                Text("\(change.from) → \(change.to)").font(.subheadline.weight(.medium))
+                    .accessibilityLabel("从\(change.from)换到\(change.to)")
             }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder private func history(_ receipt: AcademicReceipt) -> some View {
+        if !receipt.roomChanges.isEmpty {
+            roomRows(receipt.roomChanges, term: receipt.before)
         } else {
             let rows = localHistory(receipt)
             ForEach(rows.indices, id: \.self) { index in changeRow(rows[index], includeLocal: false) }
@@ -565,6 +652,9 @@ struct AcademicChangesView: View {
                     }
                     switch request.action {
                     case .apply(let edit):
+                        if !request.moves.isEmpty {
+                            Text("只改下列课次的教室。原课程、时间、待办和已开课的记录都会保留。")
+                        }
                         if request.removals > 0 {
                             Label("将从本机课表移除 \(request.removals) 条安排。确认学校已停课或删除安排后再继续。",
                                   systemImage: "exclamationmark.triangle")
@@ -586,6 +676,10 @@ struct AcademicChangesView: View {
                 }
                 if case .undo(let receipt) = request.action {
                     Section("将撤销的更新") { history(receipt) }
+                } else if !request.moves.isEmpty {
+                    Section("本次换教室 · \(request.moves.count) 个课次") {
+                        roomRows(request.moves, term: request.source.local)
+                    }
                 } else {
                     Section("所选变更") {
                         ForEach(request.changes) { change in changeRow(change, includeLocal: true) }
@@ -615,11 +709,19 @@ struct AcademicChangesView: View {
 
     private func prepare(ignore: Bool) {
         guard let source, selectedSource == source, !reviewBlocked else { invalidate(); return }
-        let chosen = changes.filter { selection.contains($0) }
+        if let deadline = batch.validUntil, Date() >= deadline { reloadBatch(); return }
+        let chosen = batch.rows.filter { selection.contains($0) }
         guard chosen.count == selection.count, !chosen.isEmpty,
               refresh.canReview(id: source.id, latest: source.latest, changes: chosen) else { invalidate(); return }
         do {
-            let action: Confirmation.Action = ignore ? .ignore : .apply(try refresh.prepare(chosen, in: store))
+            let action: Confirmation.Action
+            if ignore {
+                action = .ignore(batch.moves)
+            } else {
+                let edit = try refresh.prepare(chosen, in: store)
+                guard batch.moves.isEmpty || edit.receipt.roomChanges == batch.moves else { reloadBatch(); return }
+                action = .apply(edit)
+            }
             feedback = nil
             confirmation = Confirmation(source: source, action: action, changes: chosen)
         } catch { feedback = error.localizedDescription }
@@ -630,16 +732,19 @@ struct AcademicChangesView: View {
             invalidate()
             return
         }
+        if !request.moves.isEmpty, let deadline = batch.validUntil, Date() >= deadline { reloadBatch(); return }
         confirmation = nil
         let saved: Bool
         let success: String
         switch request.action {
         case .apply(let edit):
             saved = refresh.apply(edit, in: store)
-            success = "已应用 \(request.changes.count) 条变更。"
+            success = request.moves.isEmpty ? "已应用 \(request.changes.count) 条变更。" : "已更新 \(request.moves.count) 个课次的教室。"
         case .ignore:
             saved = refresh.markReviewed(id: request.source.id, latest: request.source.latest, changes: request.changes)
-            success = request.onlyWithdrawals ? "已核对，本机课表保持原样。" : "已忽略 \(request.changes.count) 条变更，本机课表保持原样。"
+            if !request.moves.isEmpty { success = "已忽略本次教室调整，本机课表保持原样。" }
+            else if request.onlyWithdrawals { success = "已核对，本机课表保持原样。" }
+            else { success = "已忽略 \(request.changes.count) 条变更，本机课表保持原样。" }
         case .undo(let receipt):
             guard refresh.receipt(in: store)?.id == receipt.id, refresh.canUndo(in: store) else {
                 invalidate()

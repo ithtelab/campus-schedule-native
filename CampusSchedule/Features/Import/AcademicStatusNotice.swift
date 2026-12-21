@@ -34,8 +34,7 @@ struct AcademicStatusNotice: View {
                           hint: "打开教务连接，重新登录学校系统", route: .sources)
         }
         if connection.latest != connection.baseline {
-            let count = connection.diff.changes(totalWeeks: connection.totalWeeks).count
-            return Notice(symbol: .moved, title: "\(count) 项教务变更待核对", detail: nil,
+            return Notice(symbol: .moved, title: "有教务变更待核对", detail: nil,
                           hint: "逐项比较学校和本机安排", route: .changes)
         }
         if connection.warning != nil {

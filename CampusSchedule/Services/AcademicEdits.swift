@@ -17,6 +17,65 @@ struct AcademicReviewState: Codable, Equatable {
     /// A missing link alone may mean a legacy snapshot or a deleted course.
     /// Only an explicitly declined addition permits a later manual insert.
     var ignoredAdditions: Set<ParsedCourse>?
+    /// During a partial review there is no single source for every row. Keep
+    /// the already validated task IDs so a later same-name row cannot inherit
+    /// the original notes and assignments from another class.
+    var reviewedTaskTags: [ParsedCourse: String]?
+
+    func tag(for row: ParsedCourse) -> String? { reviewedTaskTags?[row] ?? source?.tasks[row] }
+
+    func changedTask(in incoming: AcademicVerifiedSource?) -> Bool {
+        guard let incoming else { return false }
+        return baseline.contains { row in
+            guard let old = tag(for: row), let new = incoming.tasks[row] else { return false }
+            return old != new
+        }
+    }
+
+    @MainActor func allowsRoomUpdates(for local: PreviewStore.TermContent) -> Bool {
+        guard local.role == .student, let source, Set(source.tasks.keys) == baseline,
+              !baseline.isEmpty, ignoredAdditions?.isEmpty != false, Set(links.keys) == baseline,
+              !links.values.contains(where: { $0.keptLocal }),
+              periods == local.periods.map({ ArchivedPeriod(index: $0.id, start: $0.start, end: $0.end) }) else { return false }
+        let courses = Dictionary(uniqueKeysWithValues: local.courses.map { ($0.id, PreviewStore.parsedCourse($0)) })
+        guard links.values.allSatisfy({ courses[$0.courseID] == $0.local }) else { return false }
+        let ids = Set(links.values.map(\.courseID))
+        let adjustments = local.exceptions.filter { ids.contains($0.courseID) }
+        return overrides.count == adjustments.count && overrides.allSatisfy { adjustments.contains($0) }
+    }
+
+    /// If a backup predates a room change, use the restored local room as
+    /// the comparison baseline. Never match an unrelated class by its name.
+    @MainActor func afterRestoring(_ term: PreviewStore.TermContent) -> Self {
+        var safe = self
+        safe.source = nil
+        safe.reviewedTaskTags = reviewedTaskTags ?? source?.tasks
+        safe.overrides = []
+        safe.links = [:]
+        safe.periods = term.periods.map { ArchivedPeriod(index: $0.id, start: $0.start, end: $0.end) }
+        guard term.role == .student else { return safe }
+        let local = Dictionary(uniqueKeysWithValues: term.courses.map { ($0.id, PreviewStore.parsedCourse($0)) })
+        let prior = Dictionary(grouping: links.keys, by: { links[$0]?.courseID })
+        for (key, rows) in prior {
+            guard let id = key, let row = local[id], let first = rows.first, let binding = links[first],
+                  rows.allSatisfy({ links[$0]?.keptLocal == false }),
+                  !term.exceptions.contains(where: { $0.courseID == id }),
+                  row.title == binding.local.title, row.teacher == binding.local.teacher,
+                  row.weekday == binding.local.weekday, row.startPeriod == binding.local.startPeriod,
+                  row.endPeriod == binding.local.endPeriod, row.weeks == binding.local.weeks,
+                  !baseline.subtracting(rows).contains(row) else { continue }
+            let knownTags = Set(rows.compactMap { tag(for: $0) })
+            guard knownTags.count <= 1, safe.links[row] == nil else { continue }
+            for old in rows {
+                safe.baseline.remove(old)
+                safe.reviewedTaskTags?.removeValue(forKey: old)
+            }
+            safe.baseline.insert(row)
+            safe.links[row] = AcademicBinding(courseID: id, local: row)
+            safe.reviewedTaskTags?[row] = knownTags.first
+        }
+        return safe
+    }
 
     func wasIgnoredAddition(_ row: ParsedCourse) -> Bool {
         baseline.contains(row) && links[row] == nil && ignoredAdditions?.contains(row) == true
@@ -45,17 +104,38 @@ struct AcademicReviewState: Codable, Equatable {
     mutating func advance(_ changes: [AcademicRefreshChange], latest: Set<ParsedCourse>,
                           source latestSource: AcademicVerifiedSource?, ignoring: Bool) {
         var ignored = ignoredAdditions ?? []
+        var tags = reviewedTaskTags ?? source?.tasks ?? [:]
+        let existing = links
+        let outgoing = changes.compactMap(\.before)
         for change in changes {
             var binding: AcademicBinding?
             let unaccepted = change.before.map { wasIgnoredAddition($0) } ?? true
             if let old = change.before {
                 baseline.remove(old)
+                tags.removeValue(forKey: old)
                 ignored.remove(old)
                 binding = links.removeValue(forKey: old)
             }
             if let row = change.after {
                 baseline.insert(row)
+                tags[row] = latestSource?.tasks[row]
+                if ignoring && binding == nil {
+                    // A declined split is still part of the original local
+                    // course. Do not treat a later edit as a brand-new lesson.
+                    let candidates = outgoing.compactMap { old -> AcademicBinding? in
+                        guard old.title == row.title, old.teacher == row.teacher,
+                              old.weekday == row.weekday, old.startPeriod == row.startPeriod,
+                              old.endPeriod == row.endPeriod,
+                              old.weeks.isEmpty || row.weeks.isEmpty || !old.weeks.isDisjoint(with: row.weeks)
+                        else { return nil }
+                        return existing[old]
+                    }
+                    if let first = candidates.first, candidates.allSatisfy({ $0.courseID == first.courseID }) {
+                        binding = first
+                    }
+                }
                 if ignoring, var binding {
+                    if let old = change.before, let oldTag = tag(for: old) { tags[row] = oldTag }
                     binding.keptLocal = true
                     links[row] = binding
                 } else if ignoring && unaccepted {
@@ -65,7 +145,8 @@ struct AcademicReviewState: Codable, Equatable {
         }
         ignoredAdditions = ignored.isEmpty ? nil : ignored
         // Only a complete verified snapshot can support a later automatic update.
-        source = baseline == latest ? latestSource : nil
+        source = baseline == latest && latestSource?.tasks == tags ? latestSource : nil
+        reviewedTaskTags = source == nil && !tags.isEmpty ? tags : nil
     }
 }
 
@@ -116,6 +197,9 @@ extension PreviewStore {
         guard !changes.allSatisfy({ previous.isIgnoredWithdrawal($0) }) else {
             throw AcademicEditFailure("这些安排上次已忽略，只需标为已核对。")
         }
+        if connection.diff.affectedByReshaping(changes, totalWeeks: before.totalWeeks) {
+            throw AcademicEditFailure("教务拆分或合并了这门课的周次。请整组核对上课地点，或在课程详情里单独调整。")
+        }
         var after = before
         var next = previous
         next.advance(changes, latest: connection.latest, source: connection.latestSource, ignoring: false)
@@ -136,6 +220,10 @@ extension PreviewStore {
                     throw AcademicEditFailure("本机已有同名课程「\(old.title)」。请先核对课表，避免重复添加。")
                 }
             } else if let old = change.before {
+                if let row = change.after, let oldTask = previous.tag(for: old),
+                   let newTask = connection.latestSource?.tasks[row], oldTask != newTask {
+                    throw AcademicEditFailure("「\(old.title)」的教学任务已更换。为保留原课的待办和调课，请分别核对两门课。")
+                }
                 guard let binding = previous.links[old],
                       previous.links.values.filter({ $0.courseID == binding.courseID }).count == 1,
                       (old.weeks.isEmpty ? allWeeks : old.weeks) == binding.local.weeks,
@@ -199,8 +287,27 @@ extension PreviewStore {
 
     func automaticRoomEdit(connection: AcademicRefreshService.Connection, previous: AcademicReviewState,
                            now: Date = Date()) -> AcademicEdit? {
+        guard connection.mode == .classrooms else { return nil }
+        return roomEdit(connection: connection, previous: previous, automatic: true, now: now)
+    }
+
+    /// A school may split one class into several rows for a single new room.
+    /// Only explicit confirmation of the entire verified difference can take
+    /// the per-occurrence path. Keep this separate from automatic permission.
+    func confirmedRoomEdit(connection: AcademicRefreshService.Connection, previous: AcademicReviewState,
+                           changes: [AcademicRefreshChange], now: Date = Date()) -> AcademicEdit? {
+        guard connection.mode != .importOnly, connection.pending == nil,
+              connection.review == previous, previous.baseline == connection.baseline,
+              !changes.isEmpty else { return nil }
+        let expected = connection.diff.changes(totalWeeks: connection.totalWeeks)
+        guard expected.count == changes.count, Set(expected) == Set(changes) else { return nil }
+        return roomEdit(connection: connection, previous: previous, automatic: false, now: now)
+    }
+
+    private func roomEdit(connection: AcademicRefreshService.Connection, previous: AcademicReviewState,
+                          automatic: Bool, now: Date) -> AcademicEdit? {
         guard !storageReadOnly, pendingCloudConflict == nil,
-              connection.mode == .classrooms, !connection.scope.usesHTTP,
+              !connection.scope.usesHTTP,
               connection.expires > now, !connection.needsLogin, connection.warning == nil,
               let termID = connection.termID, let before = termContents[termID], before.role == .student,
               before.startDate == connection.termStart, before.totalWeeks == connection.totalWeeks,
@@ -269,7 +376,7 @@ extension PreviewStore {
         guard Self.isValid(after) else { return nil }
         let changes = connection.diff.changes(totalWeeks: before.totalWeeks)
         let receipt = AcademicReceipt(id: UUID(), connectionID: connection.id, termID: termID,
-            school: connection.school, date: now, automatic: true, roomChanges: moves,
+            school: connection.school, date: now, automatic: automatic, roomChanges: moves,
             changes: changes, before: before, after: after)
         return AcademicEdit(receipt: receipt, previousTransactionID: academicTransactionID,
                             checkedAt: connection.checkedAt, previous: previous,

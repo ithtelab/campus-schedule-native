@@ -262,6 +262,10 @@ struct ImportView: View {
                     }
                     Button("关闭检查并清除会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
                 }
+                if refresh.unreadableConnection, refresh.connection == nil {
+                    Button("清除无法读取的教务会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
+                        .disabled(refresh.busy)
+                }
                 if refresh.busy { ProgressView("正在检查教务课表…") }
                 if let message = refresh.message, message != refresh.connection?.warning {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
