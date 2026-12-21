@@ -12,6 +12,7 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == exam-tasks ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseTaskAppearsInTodayAndCanBeCompleted
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testNewTermSetupOpensEmptyTermWithImportActions
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunTeacherImportsCombinedClassTemplate
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTeacherImportExtendsCalendarWithoutLosingDraftOrDuplicatingCourse
   )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == week-ink ]]; then

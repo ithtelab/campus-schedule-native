@@ -1298,7 +1298,8 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(app.switches["teacher.prepared"].value as? String, "1")
     }
 
-    @MainActor private func previewTeachingTemplate(_ source: String, in app: XCUIApplication) {
+    @MainActor private func previewTeachingTemplate(_ source: String, in app: XCUIApplication,
+                                                    dismissKeyboard: Bool = false) {
         let input = app.textViews["teacher.import.text"].firstMatch
         XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 8))
         let preview = app.buttons["teacher.import.preview"]
@@ -1306,6 +1307,15 @@ final class CourseLinkUITests: XCTestCase {
         input.tap()
         input.typeText(source)
         XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        if dismissKeyboard {
+            let close = app.buttons["teacher.import.dismissKeyboard"]
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            capture(app, name: "teacher-template-editing")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(input.value as? String, source)
+            XCTAssertTrue(preview.isEnabled)
+        }
         preview.tap()
     }
 
@@ -1345,7 +1355,7 @@ final class CourseLinkUITests: XCTestCase {
         defer { app.terminate() }
         startTeacherSetup(in: app, importing: true)
         let source = "Design,2401/2402,2,11,12,1-22,B205,East,T01"
-        previewTeachingTemplate(source, in: app)
+        previewTeachingTemplate(source, in: app, dismissKeyboard: true)
         let extend = app.buttons["teacher.import.extend"]
         let input = app.textViews["teacher.import.text"].firstMatch
         let course = app.staticTexts["teacher.import.course.0"].firstMatch

@@ -424,6 +424,7 @@ struct AcademicChangesView: View {
             }
             .sheet(item: $confirmation) { request in review(request) }
         }
+        .tint(DesignSystem.accent)
     }
 
     private func sourceSection(_ connection: AcademicRefreshService.Connection) -> some View {

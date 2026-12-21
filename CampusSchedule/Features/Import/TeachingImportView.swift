@@ -102,9 +102,24 @@ struct TeachingImportView: View {
                             .accessibilityIdentifier("teacher.import.preview")
                     }
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("完成") { editing = false }
+            }
+            // Keep dismissal in the sheet's safe area. On iOS 27 the keyboard
+            // accessory toolbar can receive an invalid width as focus changes.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if editing && plan == nil {
+                    Button {
+                        editing = false
+                    } label: {
+                        Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("teacher.import.dismissKeyboard")
+                    .padding(.horizontal)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .background(.bar)
                 }
             }
             .confirmationDialog("有安排时间重叠，仍要保留吗？", isPresented: $confirmingConflict,
