@@ -330,7 +330,23 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 8))
         title.tap()
         title.typeText("Read chapter")
-        enableSwitch("course-task.has-due", in: app)
+        let dueRow = app.buttons["course-task.has-due"]
+        let reminder = app.descendants(matching: .any)["course-task.reminder"].firstMatch
+        XCTAssertTrue(dueRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(dueRow.value as? String, "已关闭")
+        XCTAssertFalse(reminder.exists)
+        // A single tap while the keyboard is still up must open the date and
+        // reminder controls. Closing and reopening must preserve the draft.
+        dueRow.tap()
+        XCTAssertTrue(reminder.waitForExistence(timeout: 8))
+        XCTAssertEqual(dueRow.value as? String, "已开启")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        dueRow.tap()
+        XCTAssertTrue(reminder.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(dueRow.value as? String, "已关闭")
+        dueRow.tap()
+        XCTAssertTrue(reminder.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.value as? String, "Read chapter")
         let deadline = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "截止时间")).firstMatch
         XCTAssertTrue(deadline.exists || app.datePickers.firstMatch.waitForExistence(timeout: 15))

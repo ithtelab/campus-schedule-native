@@ -126,6 +126,7 @@ struct CourseTaskEditor: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
+    @FocusState private var titleFocused: Bool
     @State private var hasDue: Bool
     @State private var due: Date
     @State private var reminder: CourseTaskReminder?
@@ -185,12 +186,28 @@ struct CourseTaskEditor: View {
                     Text(ownerTitle).font(.subheadline).foregroundStyle(.secondary)
                 }
                 TextField(ownerRole == .teacher ? "例如准备讲义、批改作业" : "例如交作业、带实验服", text: $title)
+                    .focused($titleFocused)
                     .accessibilityIdentifier("course-task.title")
             }
             Section {
-                Toggle("设置截止时间", isOn: $hasDue)
-                    .tint(DesignSystem.switchTint)
-                    .accessibilityIdentifier("course-task.has-due")
+                Button {
+                    titleFocused = false
+                    hasDue.toggle()
+                } label: {
+                    HStack(spacing: 12) {
+                        Text("设置截止时间")
+                        Spacer(minLength: 0)
+                        Image(systemName: hasDue ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(hasDue ? "已开启" : "已关闭")
+                .accessibilityHint(hasDue ? "关闭后保存将移除截止时间和待办提醒" : "显示日期、时间和提醒选项")
+                .accessibilityIdentifier("course-task.has-due")
                 if hasDue {
                     DatePicker("截止时间", selection: $due)
                     Picker("待办提醒", selection: $reminder) {
