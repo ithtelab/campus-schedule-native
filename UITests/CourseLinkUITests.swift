@@ -1099,6 +1099,7 @@ final class CourseLinkUITests: XCTestCase {
         )).firstMatch.exists)
         XCTAssertFalse(app.buttons["academic.review.change.1"].exists)
         XCTAssertTrue(move.exists)
+        XCTAssertTrue(move.label.contains("周一") || move.label.contains("星期一"), move.label)
         XCTAssertFalse(apply.exists || ignore.exists || undo.exists)
         change.tap()
         XCTAssertTrue(apply.wait(for: \.isHittable, toEqual: true, timeout: 5))

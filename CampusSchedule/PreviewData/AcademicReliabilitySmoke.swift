@@ -41,6 +41,7 @@ import WebKit
                     fixture.refresh.installForTesting(settings, store: fixture.store)
                 }
             }
+            .environment(\.timeZone, ScheduleRules.calendar.timeZone)
             .task {
                 guard fixture == nil, let value = try? Fixture(), let term = value.store.terms.first,
                       let page = try? value.receive([AcademicReliabilitySmoke.row("A302", weeks: [7, 9]),

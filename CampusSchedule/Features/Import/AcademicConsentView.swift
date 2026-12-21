@@ -52,7 +52,7 @@ struct AcademicConsentView: View {
                     LabeledContent("教务网站", value: draft.scope.page.host ?? "")
                     LabeledContent("当前学期", value: draft.term.name)
                     LabeledContent("第一周周一") {
-                        Text(draft.term.startDate, format: .dateTime.year().month().day())
+                        Text(ScheduleRules.lessonDay(draft.term.startDate, includeYear: true, includeWeekday: false))
                     }
                 } footer: {
                     if draft.reconnecting {

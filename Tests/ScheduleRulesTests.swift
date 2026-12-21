@@ -11,6 +11,18 @@ struct ScheduleRulesTests {
     }
 
     let start = ScheduleRules.calendar.date(from: DateComponents(year: 2026, month: 9, day: 7))!
+    @Test func academicDayUsesTheTimetableZoneAtMidnight() throws {
+        // Sunday in UTC, Monday on the school timetable.
+        let instant = try #require(ISO8601DateFormatter().date(from: "2026-12-27T16:00:00Z"))
+        let label = ScheduleRules.lessonDay(instant)
+        #expect(label.contains("12月28日"))
+        #expect(label.contains("周一") || label.contains("星期一"))
+        #expect(ScheduleRules.lessonDay(instant, includeYear: true, includeWeekday: false) == "2026年12月28日")
+        let before = ScheduleRules.lessonDay(instant.addingTimeInterval(-1))
+        #expect(before.contains("12月27日"))
+        #expect(before.contains("周日") || before.contains("星期日"))
+    }
+
     @Test func weekBoundaries() {
         #expect(ScheduleRules.week(on: start, semesterStart: start) == 1)
         #expect(ScheduleRules.week(on: start.addingTimeInterval(-1), semesterStart: start) == 0)

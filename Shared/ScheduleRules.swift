@@ -95,6 +95,19 @@ enum ScheduleRules {
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
     }
+
+    /// School dates are midnight in the timetable's calendar. A device in
+    /// another time zone must not turn a Monday room change into Sunday.
+    static func lessonDay(_ date: Date, includeYear: Bool = false, includeWeekday: Bool = true) -> String {
+        var style = Date.FormatStyle.dateTime.month().day()
+        if includeYear { style = style.year() }
+        if includeWeekday { style = style.weekday(.abbreviated) }
+        style.locale = Locale(identifier: "zh_Hans_CN")
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
+
     static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!

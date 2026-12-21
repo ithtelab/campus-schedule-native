@@ -613,7 +613,7 @@ struct AcademicChangesView: View {
             let change = moves[index]
             VStack(alignment: .leading, spacing: 5) {
                 Text(change.title).font(.headline)
-                Text("第 \(change.week) 周 · \(change.day, format: .dateTime.month().day().weekday()) \(times[change.courseID] ?? "")")
+                Text("第 \(change.week) 周 · \(ScheduleRules.lessonDay(change.day)) \(times[change.courseID] ?? "")")
                     .font(.footnote).foregroundStyle(DesignSystem.inkNote)
                 Text("\(change.from) → \(change.to)").font(.subheadline.weight(.medium))
                     .accessibilityLabel("从\(change.from)换到\(change.to)")

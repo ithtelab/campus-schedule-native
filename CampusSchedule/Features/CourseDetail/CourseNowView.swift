@@ -42,13 +42,8 @@ struct CourseSessionHeader: View {
     }
 
     private func shortDate(_ day: Date) -> String {
-        var style = Date.FormatStyle.dateTime.month().day().weekday(.abbreviated)
-        style.locale = Locale(identifier: "zh_Hans_CN")
-        style.calendar = ScheduleRules.calendar
-        style.timeZone = ScheduleRules.calendar.timeZone
-        let calendar = ScheduleRules.calendar
-        return calendar.isDate(day, equalTo: store.now, toGranularity: .year)
-            ? day.formatted(style) : day.formatted(style.year())
+        let anotherYear = !ScheduleRules.calendar.isDate(day, equalTo: store.now, toGranularity: .year)
+        return ScheduleRules.lessonDay(day, includeYear: anotherYear)
     }
 
     private var dateLabel: String {
