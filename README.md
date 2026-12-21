@@ -1,12 +1,10 @@
 # 课间册 · iOS 原生工程
 
-**开发中**　本分支增加了首次使用引导、教务变更核对和独立授课表。首次进入可从「我上课」「我授课」或旧备份开始。原有学期按学生身份保留。[使用路径与升级验收](docs/首次使用与双身份验收.md)列出自动换教室的条件、登录期限、授课模板与双身份提醒规则。
+## TestFlight 内部测试 1.0（132.1）
 
-## 上一次内部测试
+从 `master` 的 [`18da527`](https://github.com/ithtelab/campus-schedule-native/commit/18da527db99c434e674695f3c58380386e55366e) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50820103671)，Apple 已向「本人真机测试」组开放此构建。上一次内部构建为 [117.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861)。[发布记录](docs/TestFlight发布.md) · [真机内测清单](docs/真机内测清单.md)
 
-**内部测试 1.0（117.1）** 于 2026-12-21 从 `master` 的 [`f0fab8b`](https://github.com/ithtelab/campus-schedule-native/commit/f0fab8b9798157ea9d9e81ce01533e36ad80e440) 上传。App Store Connect 已确认构建有效，「本人真机测试」组正在测试。此次未提交公开外测或 App Store 审核。[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861) · [测试记录](docs/TestFlight发布.md) · [真机验收清单](docs/真机内测清单.md)
-
-通过 iPhone 上的 TestFlight 打开「课间册」，核对版本后点「更新」即可覆盖安装。「今日」的插画与卡片左右齐平。在「课表」里点日期，再点课程，可以核对深浅模式下的图标、时间、地点和人物。上一次内部构建为 [115.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50646700599)。
+在 iPhone 的 TestFlight 中打开「课间册」，点「更新」覆盖安装。已有课表可从「设置 → 关于课间册 → 重新查看使用引导」体验首用流程。创建独立的授课表请进入「设置 → 课表身份」。学生导入时默认仅导入一次，可自选持续检查教务变更。详见[首次使用与双身份验收](docs/首次使用与双身份验收.md)。
 
 正式构建初次启动为空课表，使用 SwiftData 保存个人数据。模拟器可显式启用独立样例用于截图验收。课表、考试、待办及纪念事件接入各自的提醒或组件入口，教务网页导入兼容性按学校实际验证。课程提醒续排与实时活动在后台的执行时机由 iOS 调度。历史实施记录见 [第二批实施记录](docs/第二批实施记录.md)。
 

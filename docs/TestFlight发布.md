@@ -1,5 +1,15 @@
 # TestFlight 真机测试
 
+## 课间册 1.0（132.1）内部测试
+
+2026-12-21 22:24（北京时间）核对。从 `master` 的 [`18da527`](https://github.com/ithtelab/campus-schedule-native/commit/18da527db99c434e674695f3c58380386e55366e) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50820103671)。Apple 返回 `VALID`，构建未过期，内部状态为 `IN_BETA_TESTING`。该构建仅分配给「本人真机测试」组，简体中文测试说明已核对。保留 117.1，未提交公开外测或 App Store 审核。
+
+这版加入首次引导、教学周与作息校准、独立授课表和教务变更核对。仅为符合条件的未来课次提供自动换教室选项。修复了待办截止时间首次点击未展开、授课模板输入后收起键盘和跨时区显示课次日期的问题。
+
+签名构建通过 54 组共 617 项规则测试，主应用、组件签名、共享组、隐私清单和 iCloud 权限均通过归档检查。同一源码在 [iOS 26.5](https://github.com/ithtelab/campus-schedule-native/actions/runs/50812306510) 和 [iOS 27.2](https://github.com/ithtelab/campus-schedule-native/actions/runs/50812291528) 上分别通过相同的 8 项专项交互测试。[此前 35 项全量回归](https://github.com/ithtelab/campus-schedule-native/actions/runs/50799974551)使用 `37c8020`。
+
+按[首次使用与双身份验收](首次使用与双身份验收.md)检查覆盖升级、学校账号与变更、授课模板和双身份提醒。真实设备安装、iCloud 跨设备同步和锁屏后台刷新仍需实测。
+
 ## 课间册 1.0（117.1）内部测试
 
 2026-12-21 01:06（北京时间）核对。已从 `master` 的 [`f0fab8b`](https://github.com/ithtelab/campus-schedule-native/commit/f0fab8b9798157ea9d9e81ce01533e36ad80e440) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861)。Apple 返回 `VALID`，构建未过期，「本人真机测试」组为 `IN_BETA_TESTING`。本次仅供内部测试。
