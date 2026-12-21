@@ -89,6 +89,11 @@ public enum ShareCodeParser {
     }
 
     /// 解析「1-16」「1,3,5」「1-8,10-16」这类不含「周」字的周次列表。
+    static func parseBareWeekList(_ text: String) -> [Int] {
+        var clipped = false
+        return parseBareWeekList(text, clipped: &clipped)
+    }
+
     private static func parseBareWeekList(_ text: String, clipped: inout Bool) -> [Int] {
         let normalized = text
             .replacingOccurrences(of: "，", with: ",")
