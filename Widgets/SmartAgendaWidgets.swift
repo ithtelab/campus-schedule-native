@@ -11,6 +11,9 @@ struct SmartAgendaConfiguration: WidgetConfigurationIntent {
         IntentDescription("根据课表、考试、待办与纪念事件自动挑出现在最该看的一条。")
     }
 
+    @Parameter(title: "课表身份", default: .current)
+    var timetableRole: WidgetRoleChoice
+
     @Parameter(title: "显示待办")
     var allowTasks: Bool?
 
@@ -26,6 +29,8 @@ struct SmartAgendaEntry: TimelineEntry {
     var date: Date
     var selection: SmartAgendaSelection
     var appearance = AppearancePreferences()
+    var fixedRole: ScheduleRole? = nil
+    var unavailable = false
 }
 
 struct SmartAgendaProvider: AppIntentTimelineProvider {
@@ -35,22 +40,28 @@ struct SmartAgendaProvider: AppIntentTimelineProvider {
 
     func snapshot(for configuration: SmartAgendaConfiguration, in context: Context) async -> SmartAgendaEntry {
         let now = Date()
-        let payload = SystemSnapshot.readPayload()
+        let role = configuration.timetableRole.role
+        let payload = SystemSnapshot.readPayload(role: role)
         let options = resolveOptions(configuration, lockScreen: context.family.isInkAccessory)
-        return entry(at: now, payload: payload, options: options)
+        return entry(at: now, payload: payload, role: role, options: options)
     }
 
     func timeline(for configuration: SmartAgendaConfiguration, in context: Context) async -> Timeline<SmartAgendaEntry> {
         let now = Date()
-        let payload = SystemSnapshot.readPayload()
+        let role = configuration.timetableRole.role
+        let payload = SystemSnapshot.readPayload(role: role)
         let options = resolveOptions(configuration, lockScreen: context.family.isInkAccessory)
+        guard let payload else {
+            return Timeline(entries: [entry(at: now, payload: nil, role: role, options: options)],
+                            policy: .after(now.addingTimeInterval(900)))
+        }
         let dates = SmartAgenda.switchDates(
-            courses: payload?.courses ?? [], exams: payload?.exams ?? [],
-            tasks: payload?.tasks ?? [], milestones: payload?.milestones ?? [],
-            now: now, leadMinutes: payload?.reminderLeadMinutes ?? 10,
+            courses: payload.courses, exams: payload.exams,
+            tasks: payload.tasks, milestones: payload.milestones,
+            now: now, leadMinutes: payload.reminderLeadMinutes ?? 10,
             options: options, limit: 20)
         // 每次求值都用同一个配置与快照，保证切换点之间状态连续。
-        let entries = dates.map { entry(at: $0, payload: payload, options: options) }
+        let entries = dates.map { entry(at: $0, payload: payload, role: role, options: options) }
         return Timeline(entries: entries, policy: .atEnd)
     }
 
@@ -62,13 +73,13 @@ struct SmartAgendaProvider: AppIntentTimelineProvider {
             milestoneID: configuration.milestone?.id)
     }
 
-    private func entry(at date: Date, payload: SystemSnapshot.Payload?, options: SmartAgendaOptions) -> SmartAgendaEntry {
-        let selection = SmartAgenda.select(
-            courses: payload?.courses ?? [], exams: payload?.exams ?? [],
-            tasks: payload?.tasks ?? [], milestones: payload?.milestones ?? [],
-            now: date, leadMinutes: payload?.reminderLeadMinutes ?? 10,
-            options: options, courseTermID: payload?.termID)
-        return SmartAgendaEntry(date: date, selection: selection, appearance: payload?.appearance ?? .init())
+    private func entry(at date: Date, payload: SystemSnapshot.Payload?, role: ScheduleRole?,
+                       options: SmartAgendaOptions) -> SmartAgendaEntry {
+        let selection = payload?.agendaSelection(at: date, options: options)
+            ?? SmartAgendaSelection(primary: nil, secondary: nil, overdueCount: 0)
+        return SmartAgendaEntry(date: date, selection: selection,
+                                appearance: payload?.appearance ?? SystemSnapshot.readAppearance() ?? .init(),
+                                fixedRole: role, unavailable: payload == nil)
     }
 }
 
@@ -77,7 +88,12 @@ private struct SmartAgendaWidgetView: View {
     let entry: SmartAgendaEntry
 
     var body: some View {
-        SmartAgendaWidgetContent(family: family, selection: entry.selection, appearance: entry.appearance)
+        if let role = entry.fixedRole, entry.unavailable {
+            WidgetRoleEmpty(role: role, appearance: entry.appearance)
+        } else {
+            SmartAgendaWidgetContent(family: family, selection: entry.selection,
+                                     appearance: entry.appearance, fixedRole: entry.fixedRole)
+        }
     }
 }
 
@@ -89,7 +105,7 @@ struct SmartAgendaWidget: Widget {
             SmartAgendaWidgetView(entry: entry)
         }
         .configurationDisplayName("智能课间")
-        .description("根据时间展示考试、课程、待办或纪念日。")
+        .description("可固定课表身份，根据时间展示考试、课程、待办或纪念日。")
         .supportedFamilies([.systemSmall, .systemMedium,
                             .accessoryInline, .accessoryCircular, .accessoryRectangular])
     }

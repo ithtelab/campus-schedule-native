@@ -14,36 +14,28 @@ struct CourseSearchView: View {
         var occurrence = false
     }
 
-    /// 允许输入 B205 来查找「教学楼 B · 205」。
-    nonisolated private static func compactRoom(_ value: String) -> String {
-        value.filter { !$0.isWhitespace && $0 != "·" && $0 != "•" }
+    private func assignment(for item: CourseOccurrence) -> TeachingAssignment? {
+        guard store.activeRole == .teacher else { return nil }
+        return store.course(withID: item.courseID, in: item.termID ?? store.activeTermID)?.teaching
     }
 
     private func results() -> (courses: [CourseSearch.Hit], changes: [CourseOccurrence]) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let roomText = Self.compactRoom(text)
-        func matches(title: String, teacher: String, room: String) -> Bool {
-            let room = CourseDisplay.room(room) ?? ""
-            return text.isEmpty || title.localizedCaseInsensitiveContains(text)
-                || CourseDisplay.teacher(teacher)?.localizedCaseInsensitiveContains(text) == true
-                || room.localizedCaseInsensitiveContains(text)
-                || (!roomText.isEmpty && Self.compactRoom(room).localizedCaseInsensitiveContains(roomText))
-        }
-        let relevant = store.courses.filter {
-            matches(title: $0.title, teacher: $0.teacher, room: $0.room)
-        }.map {
-            SearchableCourse(id: $0.id, title: $0.title, teacher: $0.teacher, room: $0.room,
+        let teaching = store.activeRole == .teacher
+        let relevant = store.courses.map {
+            SearchableCourse(id: $0.id, title: $0.title, teacher: teaching ? "" : $0.teacher, room: $0.room,
                              weekday: $0.weekday, startPeriod: $0.startPeriod,
-                             endPeriod: $0.endPeriod, weeks: $0.weeks)
+                             endPeriod: $0.endPeriod, weeks: $0.weeks, teaching: teaching ? $0.teaching : nil)
         }
         // 结果页没有分页入口，不能用搜索组件默认的前 40 组。
-        let hits = CourseSearch.search(relevant, query: "", totalWeeks: store.totalWeeks, limit: relevant.count)
+        let hits = CourseSearch.search(relevant, query: text, totalWeeks: store.totalWeeks, limit: relevant.count)
         guard !store.exceptions.isEmpty, !text.isEmpty else { return (hits, []) }
         let changes = store.occurrences.filter { item in
             guard item.wasRescheduled else { return false }
-            if matches(title: item.title, teacher: item.teacher, room: item.room) { return true }
+            if CourseSearch.matches(query: text, title: item.title, teacher: teaching ? "" : item.teacher,
+                                    room: item.room, teaching: assignment(for: item)) { return true }
             guard let previous = item.originalRoom else { return false }
-            return matches(title: "", teacher: "", room: previous)
+            return CourseSearch.matches(query: text, title: "", teacher: "", room: previous)
         }
         return (hits, changes)
     }
@@ -78,7 +70,9 @@ struct CourseSearchView: View {
                                         selection = Selection(id: variant.id, termID: store.activeTermID)
                                     } label: { row(variant) }
                                         .buttonStyle(.plain)
-                                        .accessibilityLabel(CourseDisplay.details([hit.title, variant.slot, variant.weeksText, hit.teacher, hit.room], separator: "，"))
+                                        .accessibilityLabel(CourseDisplay.details([hit.title, hit.teaching?.weekCaption,
+                                            variant.slot, variant.weeksText, hit.teacher,
+                                            CourseDisplay.weekLocation(hit.room, teaching: hit.teaching)], separator: "，"))
                                         .accessibilityIdentifier("schedule.search.course.\(variant.id)")
                                 }
                             } header: {
@@ -91,7 +85,8 @@ struct CourseSearchView: View {
             }
             .navigationTitle("搜索课程")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "课程名、教师或教室")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: store.activeRole == .teacher ? "课程、教学班、校区、教室或任务号" : "课程名、教师或教室")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
             }
@@ -123,7 +118,10 @@ struct CourseSearchView: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(hit.title).font(.headline).foregroundStyle(.primary)
-                let description = [hit.teacher, hit.room].filter { !$0.isEmpty }.joined(separator: " · ")
+                if let caption = hit.teaching?.weekCaption, !caption.isEmpty {
+                    Text(caption).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                }
+                let description = CourseDisplay.details([hit.teacher, CourseDisplay.weekLocation(hit.room, teaching: hit.teaching)])
                 if !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(.secondary) }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -135,10 +133,14 @@ struct CourseSearchView: View {
         let calendar = ScheduleRules.calendar
         let month = calendar.component(.month, from: item.start)
         let day = calendar.component(.day, from: item.start)
-        let room = CourseDisplay.room(item.room) ?? "地点待确认"
+        let teaching = assignment(for: item)
+        let room = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "地点待确认", teaching: teaching)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.headline)
+                if let caption = teaching?.weekCaption, !caption.isEmpty {
+                    Text(caption).font(.subheadline.weight(.medium))
+                }
                 Text("\(month)月\(day)日 · \(store.time(item.start))–\(store.time(item.end))")
                     .font(.subheadline.monospacedDigit())
                 Text(room).font(.subheadline.weight(.medium))

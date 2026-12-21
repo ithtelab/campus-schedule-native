@@ -52,8 +52,8 @@ import Foundation
                 periods: PreviewStore.defaultPeriods, courses: [course], courseTasks: [task])
             term.calendarConfirmed = true
             store.termContents = [store.activeTermID: term]
-            let original: Set<ParsedCourse> = [row("A302")]
-            let source = verified(original)
+            let original: Set<ParsedCourse> = [AcademicReliabilitySmoke.row("A302")]
+            let source = AcademicReliabilitySmoke.verified(original)
             let cookie = AcademicRefreshCookie(name: "fixture", value: "in-memory", domain: "registrar.example",
                                                 path: "/", expires: nil, secure: true)
             var snapshot = Connection(id: UUID(), school: "示例学校", term: term.name, termID: store.activeTermID,
@@ -80,7 +80,7 @@ import Foundation
         func receive(_ rows: Set<ParsedCourse>) throws -> Connection {
             var snapshot = try connection()
             snapshot.latest = rows
-            snapshot.latestSource = verified(rows)
+            snapshot.latestSource = AcademicReliabilitySmoke.verified(rows)
             snapshot.checkedAt = snapshot.checkedAt.addingTimeInterval(1)
             snapshot.attemptedAt = snapshot.checkedAt
             refresh.installForTesting(snapshot, store: store)
@@ -130,6 +130,8 @@ import Foundation
         check(f.store.termContents == initial && reopened.baseline == kept.baseline
               && reopened.latest == applied.latest && !reopened.diff.isEmpty && !f.refresh.canUndo(in: f.store),
               "undo restores the exact local data and previous school baseline")
+        check(!f.refresh.apply(edit, in: f.store) && f.store.termContents == initial,
+              "undo invalidates the old confirmation even when the timetable looks identical")
 
         let pending = try f.prepare()
         _ = f.store.setCourseReminders(true, courseID: "local-math", termID: f.termID)
@@ -160,11 +162,15 @@ import Foundation
         try f.receive([row("C406")])
         check(!f.refresh.apply(edit, in: f.store) && f.store.termContents == snapshot,
               "newer school data invalidates an old confirmation")
+        try f.receive([])
+        check((try? f.prepare()) == nil && f.store.termContents == snapshot,
+              "even a confirmed school removal cannot orphan existing tasks")
     }
 
     private static func checkRooms(_ check: Check) throws {
         let f = try Fixture(automatic: true)
         let original = f.store.occurrences
+        _ = f.store.systemReminderOccurrences(at: f.day)
         let remaining = row("A302", weeks: [7, 9])
         try f.receive([remaining, row("B205", weeks: [8])])
         guard let first = try f.candidate() else { throw Missing.candidate }
@@ -196,7 +202,14 @@ import Foundation
 
     private static func checkProtections(_ check: Check) throws {
         let f = try Fixture(automatic: true)
-        try f.receive([row("B205")])
+        let incoming = try f.receive([row("B205")])
+        var changedAccount = incoming
+        changedAccount.latestSource = AcademicVerifiedSource(studentTag: "different", termTag: "fixture-term",
+            tasks: [row("B205"): "fixture-math"])
+        f.refresh.installForTesting(changedAccount, store: f.store)
+        let blockedByIdentity = try f.candidate()
+        check(blockedByIdentity == nil, "identical course details cannot substitute for a verified account")
+        f.refresh.installForTesting(incoming, store: f.store)
         f.store.exams = [Exam(courseTitle: "测验", date: f.day, startTime: "09:00", endTime: "10:00")]
         let blockedByExam = try f.candidate()
         check(blockedByExam == nil && f.store.exceptions.isEmpty, "one exam blocks the entire automatic batch")

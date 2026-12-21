@@ -1,11 +1,25 @@
 import SwiftUI
 
+private struct CombinedTodayKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// 合并只影响从今日页进入的课次。课表和组件仍以它们自己的身份为准。
+    var combinedToday: Bool {
+        get { self[CombinedTodayKey.self] }
+        set { self[CombinedTodayKey.self] = newValue }
+    }
+}
+
 struct TodayView: View {
     var permitsPreviewSheets = true
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.campusSuppressMotion) private var suppressMotion
+    @AppStorage("campus.combineAgenda") private var combineAgenda = false
+    @State private var previewCombined = false
     @State private var selection: Date?
     @State private var pickingDate = false
     @State private var draftDate = Date()
@@ -31,14 +45,34 @@ struct TodayView: View {
         var termID: String
     }
 
+    private struct DayScope: Equatable {
+        let date: Date
+        let role: ScheduleRole
+        let combined: Bool
+    }
+
     private var calendar: Calendar { ScheduleRules.calendar }
     private var date: Date { selection ?? store.now }
+    private var combineSelection: Binding<Bool> { store.isPreview ? $previewCombined : $combineAgenda }
+    private var combined: Bool { store.hasBothRoles && combineSelection.wrappedValue }
+    private var teachingOnly: Bool { !combined && store.activeRole == .teacher }
+    private var freeToday: String { teachingOnly ? "今天没有授课安排" : "今天没课" }
     private var termID: String { store.isPreview ? store.activeTermID : store.systemTermID(at: date) }
     private var term: TermSummary? { store.terms.first { $0.id == termID } }
+    private var visibleTerms: [TermSummary] {
+        guard combined else { return term.map { [$0] } ?? [] }
+        return ScheduleRole.allCases.compactMap { role in
+            guard let id = store.systemTermID(at: date, role: role) else { return nil }
+            return store.allTerms.first { $0.id == id }
+        }
+    }
+    private func roleLabel(for id: String) -> String? {
+        combined ? store.termContents[id]?.role.title : nil
+    }
     private var motion: Animation? { reduceMotion || suppressMotion ? nil : .easeInOut(duration: 0.21) }
 
     var body: some View {
-        let plan = store.inkDay(on: date)
+        let plan = store.inkDay(on: date, combined: combined)
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -94,7 +128,7 @@ struct TodayView: View {
                         pinned(lesson)
                     }
                 }
-                .onChange(of: plan.date) {
+                .onChange(of: DayScope(date: plan.date, role: store.activeRole, combined: combined)) {
                     expanded = false
                     focusHidden = false
                     undo = nil
@@ -133,13 +167,14 @@ struct TodayView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("待办总览", systemImage: "checklist") { showingTaskOverview = true }
-                    Button("添加课程", systemImage: "plus") {
+                    Button(store.activeRole == .teacher ? "添加授课" : "添加课程", systemImage: "plus") {
                         if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { showingEditor = true }
                     }.disabled(store.storageReadOnly)
                 }
             }
             .sheet(item: $detail) { selected in
                 CourseDetailView(course: selected.course, linkedTermID: selected.termID)
+                    .environment(\.combinedToday, combined)
             }
             .sheet(isPresented: $showingEditor) {
                 CourseEditorView(targetTermID: termID, suggestedDay: selection)
@@ -147,7 +182,7 @@ struct TodayView: View {
             .sheet(item: $importDestination) { destination in
                 ImportView(showChangesOnOpen: destination == .changes)
             }
-            .sheet(isPresented: $showingTaskOverview) { CourseTaskOverviewView() }
+            .sheet(isPresented: $showingTaskOverview) { CourseTaskOverviewView(combined: combined) }
             .sheet(isPresented: $pickingDate) { dateSheet }
             .alert("待办未更新", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("知道了", role: .cancel) { message = nil }
@@ -163,6 +198,7 @@ struct TodayView: View {
     }
 
     private var weekCaption: String {
+        if combined { return dayLabel(date) }
         let month = calendar.component(.month, from: date)
         guard let term else { return "\(month)月" }
         let week = ScheduleRules.week(on: date, semesterStart: term.startDate)
@@ -182,9 +218,11 @@ struct TodayView: View {
             ScrollView {
                 DatePicker("查看日期", selection: $draftDate, displayedComponents: [.date])
                     .datePickerStyle(.graphical).padding(.horizontal, 12)
-                if let term {
-                    Button("查看学期第一周") { select(term.startDate); pickingDate = false }
-                        .buttonStyle(.bordered)
+                ForEach(visibleTerms, id: \.id) { term in
+                    Button(CourseDisplay.details([roleLabel(for: term.id), "查看学期第一周"])) {
+                        select(term.startDate)
+                        pickingDate = false
+                    }.buttonStyle(.bordered)
                 }
             }
             .navigationTitle("选择日期").navigationBarTitleDisplayMode(.inline)
@@ -241,6 +279,15 @@ struct TodayView: View {
                 }
                 .padding(.horizontal, 5)
             }
+            if store.hasBothRoles {
+                Picker("查看安排", selection: combineSelection) {
+                    Text(store.activeRole.title).tag(false)
+                    Text("合并查看").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("today.combined")
+                .accessibilityHint("合并显示上课与授课安排，新增课程仍归当前身份。")
+            }
         }
     }
 
@@ -248,14 +295,16 @@ struct TodayView: View {
         if let focus = plan.focus {
             switch focus {
             case .course(let course):
-                TodayCourseFocus(course: course, now: store.now) { open(course) }
+                let source = course.termID ?? termID
+                let info = store.lessonInfo(for: course, in: source, combined: combined)
+                TodayCourseFocus(course: course, now: store.now, info: info, dayCourses: plan.courses) { open(course) }
                     .onGeometryChange(for: Bool.self) {
                         $0.frame(in: .named("todayScroll")).maxY < 5
                     } action: { focusHidden = $0 }
             case .task(let task):
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text(plan.courses.isEmpty ? "今天没课" : "今日待办").font(.headline)
+                        Text(plan.courses.isEmpty ? freeToday : "今日待办").font(.headline)
                         Spacer()
                         Text("\(plan.taskCount) 项待办").font(.subheadline).foregroundStyle(.secondary)
                     }.padding(.horizontal, 5)
@@ -269,7 +318,8 @@ struct TodayView: View {
                                 .frame(height: 118)
                         }
                         VStack(spacing: 8) {
-                            Text(session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考")
+                            let status = session.start <= store.now ? "正在考试" : "今天 \(ScheduleRules.time(session.start)) 开考"
+                            Text(CourseDisplay.details([roleLabel(for: session.termID), status]))
                                 .font(.subheadline)
                             Text(session.title).font(.title.weight(.semibold))
                             if !session.location.isEmpty { Text(session.location).font(.headline) }
@@ -284,7 +334,7 @@ struct TodayView: View {
                     .contentShape(.rect)
                 }.buttonStyle(CampusPressStyle()).accessibilityIdentifier("today.focus")
             }
-        } else if plan.isToday && store.courses(in: termID).isEmpty {
+        } else if plan.isToday && visibleTerms.allSatisfy({ store.courses(in: $0.id).isEmpty }) {
             firstCourse
         } else if plan.remaining.isEmpty {
             VStack(spacing: 0) {
@@ -300,22 +350,24 @@ struct TodayView: View {
 
     private func emptyTitle(_ plan: InkDay) -> String {
         if !plan.isToday { return "这天没有安排" }
-        if !plan.courses.isEmpty { return "今天的课上完了" }
-        if plan.overdueCount > 0 { return "今天没课" }
-        let hasCompleted = store.courseTasks(in: termID).contains { task in
-            task.isCompleted && task.due.map { calendar.isDate($0, inSameDayAs: plan.date) } == true
+        if !plan.courses.isEmpty { return teachingOnly ? "今天的授课已结束" : "今天的课上完了" }
+        if plan.overdueCount > 0 { return freeToday }
+        let hasCompleted = visibleTerms.contains { term in
+            store.courseTasks(in: term.id).contains { task in
+                task.isCompleted && task.due.map { calendar.isDate($0, inSameDayAs: plan.date) } == true
+            }
         }
-        return hasCompleted ? "今天就到这里" : "今天没课"
+        return hasCompleted ? "今天就到这里" : freeToday
     }
 
     private var firstCourse: some View {
         VStack(spacing: 0) {
             TodayInkScene(kind: .empty, height: 106)
-            Text("开始安排这个学期").font(.title3.weight(.semibold))
+            Text(store.activeRole == .teacher ? "安排这个学期的授课" : "开始安排这个学期").font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 16)
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
-                Button("导入课表") {
+                Button(store.activeRole == .teacher ? "导入授课表" : "导入课表") {
                     if termID != store.activeTermID { store.selectTerm(termID) }
                     if !store.beginCalendarIfNeeded(.school) { importDestination = .sources }
                 }
@@ -373,11 +425,11 @@ struct TodayView: View {
                 case .task(let task):
                     taskCard(task, featured: false)
                 case .course(let course):
-                    let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
+                    let info = store.lessonInfo(for: course, in: course.termID ?? termID, combined: combined)
                     let moved = CourseLivePlan.changedFrom(course) != nil
                     Button { open(course) } label: {
                         rowContent(symbol: moved ? .moved : .course(course.title), title: course.title,
-                                   note: moved ? "改到 \(room)" : course.wasRescheduled ? "已调课 · \(room)" : room,
+                                   note: info.rowNote(for: course),
                                    time: ScheduleRules.time(course.start))
                     }
                     .buttonStyle(CampusPressStyle())
@@ -386,7 +438,8 @@ struct TodayView: View {
                     let time = ScheduleRules.time(exam.start)
                     let sameDay = calendar.isDate(exam.start, inSameDayAs: date)
                     NavigationLink { ExamSessionView(session: exam) } label: {
-                        rowContent(symbol: .exam, title: exam.title, note: exam.location.isEmpty ? "考试" : "考试 · \(exam.location)",
+                        rowContent(symbol: .exam, title: exam.title,
+                            note: CourseDisplay.details([roleLabel(for: exam.termID), "考试", exam.location]),
                             time: sameDay ? time : "\(exam.dateLabel(relativeTo: store.now)) \(time)")
                     }
                     .buttonStyle(CampusPressStyle())
@@ -434,32 +487,39 @@ struct TodayView: View {
 
     private func nextDay(_ next: CourseOccurrence) -> some View {
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: store.now) ?? store.now
-        let label = calendar.isDate(next.start, inSameDayAs: tomorrow) ? "明天第一节" : "\(dayLabel(next.start)) · 下一节课"
+        let nextClass = teachingOnly ? "下一次授课" : "下一节课"
+        let label = calendar.isDate(next.start, inSameDayAs: tomorrow) ? "明天第一节" : "\(dayLabel(next.start)) · \(nextClass)"
         return group(label, rows: [.course(next)])
     }
 
     @ViewBuilder private var summary: some View {
-        if store.appearance.density.showsStats, let term {
-            let stats = ScheduleSummary.make(occurrences: store.occurrences(in: termID), now: store.now,
-                                             semesterStart: term.startDate)
-            if stats.weekSessions + stats.monthSessions > 0 && term.contains(store.now) {
-                Text("本周 \(stats.weekSessions) 节 · 本月已结束 \(stats.monthCompleted)/\(stats.monthSessions) 节")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        if store.appearance.density.showsStats {
+            ForEach(visibleTerms, id: \.id) { term in
+                let stats = ScheduleSummary.make(occurrences: store.occurrences(in: term.id), now: store.now,
+                                                 semesterStart: term.startDate)
+                if stats.weekSessions + stats.monthSessions > 0 && term.contains(store.now) {
+                    let counts = "本周 \(stats.weekSessions) 节 · 本月已结束 \(stats.monthCompleted)/\(stats.monthSessions) 节"
+                    Text(CourseDisplay.details([roleLabel(for: term.id), counts]))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                }
             }
         }
     }
 
     private func pinned(_ course: CourseOccurrence) -> some View {
         let model = CourseLivePresentation(course: course, now: store.now)
+        let info = store.lessonInfo(for: course, in: course.termID ?? termID, combined: combined)
+        let action = info.role == .teacher ? "授课" : "上课"
         return Button { open(course) } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.headline).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(model.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(CourseDisplay.details([info.roleLabel, model.headline])).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(CourseDisplay.details([model.detail, info.campus, info.groups]))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(course.start <= store.now ? "\(ScheduleRules.time(course.end)) 下课" : "\(ScheduleRules.time(course.start)) 上课")
+                Text(course.start <= store.now ? "\(ScheduleRules.time(course.end)) 下课" : "\(ScheduleRules.time(course.start)) \(action)")
                     .font(.subheadline.monospacedDigit())
                 chevron
             }
@@ -478,7 +538,8 @@ struct TodayView: View {
 
     private func taskCard(_ item: AgendaTask, featured: Bool) -> some View {
         let source = item.termID ?? termID
-        return TodayTaskCard(task: item, now: store.now, featured: featured, displayedDate: date) {
+        return TodayTaskCard(task: item, now: store.now, featured: featured, displayedDate: date,
+                             roleLabel: roleLabel(for: source)) {
             if let owner = store.course(withID: item.courseID, in: source) {
                 detail = Detail(course: owner, termID: source)
             }

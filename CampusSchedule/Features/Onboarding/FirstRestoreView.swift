@@ -49,7 +49,7 @@ struct FirstRestoreView: View {
                         Text("你的课表存在哪儿？")
                             .font(.title2.bold()).foregroundStyle(DesignSystem.inkTitle)
                             .accessibilityAddTraits(.isHeader)
-                        Text("先预览学期和课程，确认后才会替换本机数据。")
+                        Text("先核对「我上课」和「我授课」的学期与备课记录，确认后才会替换本机数据。")
                             .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                     }
                     .multilineTextAlignment(.center)

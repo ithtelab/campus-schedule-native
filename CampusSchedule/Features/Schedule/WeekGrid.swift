@@ -141,11 +141,11 @@ struct WeekLessonTile: View {
         return place
     }
 
-    var body: some View {
+    private var ordinaryContent: some View {
         let showSymbol = decorated && !short && (!compact || tag == nil)
         let hasTop = !short && (showSymbol || tag != nil || (active && !compact))
         let showEnd = height >= 112 && !compact && course.title.count <= 8
-        VStack(alignment: .leading, spacing: short ? 1 : 3) {
+        return VStack(alignment: .leading, spacing: short ? 1 : 3) {
             if hasTop {
                 topLine(symbol: showSymbol)
             }
@@ -169,6 +169,58 @@ struct WeekLessonTile: View {
             }
         }
         .padding(.vertical, short ? 3 : 6)
+    }
+
+    /// 单节最短只有 44 点。班名保留尾号，双节优先把校区和教室拆行。
+    private func teachingContent(_ assignment: TeachingAssignment) -> some View {
+        let showSymbol = decorated && height >= 130 && (!compact || tag == nil)
+        let hasTop = !short && (showSymbol || tag != nil || (active && !compact))
+        let group = assignment.groupLabel.isEmpty ? assignment.taskCode : assignment.groupLabel
+        let campus = CourseDisplay.weekCampus(assignment, room: room) ?? ""
+        let separate = !campus.isEmpty && (group.isEmpty || height >= (hasTop ? 108 : 86))
+        let compactCampus = campus.hasSuffix("校区") && campus.count > 2 ? String(campus.dropLast(2)) : campus
+        let location = separate || campus.isEmpty ? room : "\(compactCampus)·\(room.replacingOccurrences(of: " ", with: ""))"
+        let textSize: CGFloat = short ? 10 : compact ? 10.5 : 11.5
+        return VStack(alignment: .leading, spacing: short ? 0 : 2) {
+            if hasTop { topLine(symbol: showSymbol) }
+            Text(course.title)
+                .font(.system(size: short ? 11.5 : compact ? 12 : 14, weight: emphasized ? .bold : .semibold))
+                .foregroundStyle(ended ? DesignSystem.inkNote : foreground)
+                .lineLimit(short ? 1 : height >= 148 ? 3 : 2).minimumScaleFactor(0.84)
+                .padding(.trailing, short && (course.wasRescheduled || conflict) ? 11 : 0)
+            if !group.isEmpty {
+                let compactGroup = group.filter { !$0.isWhitespace }
+                // 极窄列若只剩「计…班」，两个班就无法区分。为班号让出最后一位。
+                let brief = compactGroup.hasSuffix("班") && compactGroup.count > 1
+                    ? String(compactGroup.dropLast()) : compactGroup
+                ViewThatFits(in: .horizontal) {
+                    Text(group).fixedSize()
+                    Text(brief).lineLimit(height >= 130 ? 2 : 1)
+                        .truncationMode(.middle).minimumScaleFactor(0.78)
+                }
+                .font(.system(size: textSize, weight: .semibold)).foregroundStyle(foreground)
+                .layoutPriority(2)
+            }
+            if separate {
+                Text(campus).font(.system(size: textSize)).foregroundStyle(note)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Text(location)
+                .font(.system(size: textSize, weight: course.wasRescheduled || emphasized ? .semibold : .regular))
+                .foregroundStyle(note).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.78)
+                .layoutPriority(1)
+        }
+        .padding(.vertical, short ? 2 : 3)
+    }
+
+    var body: some View {
+        Group {
+            if let teaching = course.teaching {
+                teachingContent(teaching)
+            } else {
+                ordinaryContent
+            }
+        }
         .padding(.horizontal, inset)
         .frame(width: width, height: height, alignment: .topLeading)
         .background {

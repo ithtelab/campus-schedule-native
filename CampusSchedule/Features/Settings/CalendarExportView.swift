@@ -15,8 +15,13 @@ struct CalendarExportView: View {
 
     private var term: TermSummary? { store.terms.first { $0.id == termID } }
 
+    private var filename: String {
+        let role = store.hasBothRoles ? "\(store.activeRole.title)-" : ""
+        return "课间册-\(role)\(term?.name ?? "日程").ics"
+    }
+
     private var events: [CalendarExport.Event] {
-        guard let content = store.termContents[termID], end >= start else { return [] }
+        guard let content = store.termContents[termID], content.role == store.activeRole, end >= start else { return [] }
         let calendar = ScheduleRules.calendar
         let first = calendar.startOfDay(for: start)
         let last = calendar.startOfDay(for: end)
@@ -34,8 +39,9 @@ struct CalendarExportView: View {
     }
 
     var body: some View {
+        let preview = events
         Form {
-            Section("选择范围") {
+            Section(store.hasBothRoles ? "选择范围 · \(store.activeRole.title)" : "选择范围") {
                 Picker("学期", selection: $termID) {
                     ForEach(store.terms) { term in Text(term.name).tag(term.id) }
                 }
@@ -48,29 +54,46 @@ struct CalendarExportView: View {
                 Toggle("包含教室与考场", isOn: $includeLocations)
             }
             Section {
-                if events.isEmpty { Text("所选范围内没有可导出的安排").foregroundStyle(.secondary) }
+                if preview.isEmpty { Text("所选范围内没有可导出的安排").foregroundStyle(.secondary) }
                 else {
-                    Text("共 \(events.count) 项安排")
-                    ForEach(events.prefix(3), id: \.id) { event in
+                    Text("共 \(preview.count) 项安排")
+                    ForEach(preview.prefix(3), id: \.id) { event in
                         LabeledContent(event.title) {
                             Text(event.start, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
                         }
                     }
                     Button("导出日历文件", systemImage: "square.and.arrow.up") {
-                        document = CalendarExportDocument(data: CalendarExport.data(events: events, includeLocations: includeLocations))
+                        let selected = events
+                        guard !selected.isEmpty else {
+                            exportError = "已选学期或安排发生了变化，请重新确认导出范围。"
+                            return
+                        }
+                        document = CalendarExportDocument(data: CalendarExport.data(events: selected, includeLocations: includeLocations))
                         presentingExporter = true
                     }
                 }
             } header: { Text("导出预览") }
-            footer: { Text("将生成可导入系统日历的 .ics 文件。文件保存后可自行分享。") }
+            footer: {
+                Text(store.activeRole == .teacher
+                     ? "可将 .ics 文件导入系统日历。文件不含教学班、备课记录和考试备注。"
+                     : "将生成可导入系统日历的 .ics 文件。文件保存后可自行分享。")
+            }
         }
         .navigationTitle("导出到日历")
         .environment(\.timeZone, ScheduleRules.calendar.timeZone)
         .onAppear { if termID.isEmpty { termID = store.activeTermID; updateDates() } }
+        .onChange(of: store.terms) { _, terms in
+            if !terms.contains(where: { $0.id == termID }) {
+                presentingExporter = false
+                document = nil
+                termID = store.activeTermID
+            }
+        }
         .onChange(of: termID) { _, _ in updateDates() }
         .onChange(of: start) { _, value in if end < value { end = value } }
         .fileExporter(isPresented: $presentingExporter, document: document,
-                      contentType: CalendarExportDocument.type, defaultFilename: "课间册-\(term?.name ?? "日程").ics") { result in
+                      contentType: CalendarExportDocument.type, defaultFilename: filename) { result in
+            document = nil
             if case .failure(let error) = result { exportError = error.localizedDescription }
         }
         .alert("导出失败", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {

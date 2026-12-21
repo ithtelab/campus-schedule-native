@@ -20,6 +20,10 @@ struct CourseSessionHeader: View {
     let termID: String
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.combinedToday) private var combinedToday
+
+    private var role: ScheduleRole { store.termContents[termID]?.role ?? store.activeRole }
+    private var combined: Bool { store.hasBothRoles && combinedToday }
 
     private var previousRoom: String? {
         guard item.wasRescheduled, let previous = item.originalRoom,
@@ -62,19 +66,23 @@ struct CourseSessionHeader: View {
            let last = periods.first(where: { $0.end == ScheduleRules.time(item.end) }) {
             pieces.append(first.id == last.id ? "第 \(first.id) 节" : "第 \(first.id)–\(last.id) 节")
         }
-        if let teacher = CourseDisplay.teacher(item.teacher) { pieces.append(teacher) }
+        if role == .student, let teacher = CourseDisplay.teacher(item.teacher) { pieces.append(teacher) }
         return pieces.joined(separator: " · ")
     }
 
-    private var isLiveTerm: Bool { termID == store.todayTermID }
+    private var isLiveTerm: Bool {
+        if role == store.activeRole { return termID == store.todayTermID }
+        return termID == store.systemTermID(at: store.now, role: role)
+    }
 
     var body: some View {
         let now = store.now
+        let lesson = store.lessonInfo(for: item, in: termID, combined: combined)
         let ongoing = isLiveTerm && now >= item.start && now < item.end
         let time = "\(store.time(item.start))–\(store.time(item.end))"
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(dateLabel)
+                Text(CourseDisplay.details([store.hasBothRoles ? role.title : nil, dateLabel]))
                     .font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
                 HStack(alignment: .center, spacing: 13) {
                     if store.showsCharacter && !typeSize.isAccessibilitySize {
@@ -85,6 +93,12 @@ struct CourseSessionHeader: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("course.now.title")
+                }
+                if let groups = lesson.groups {
+                    Text(groups)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("course.now.groups")
                 }
                 let info = courseInfo
                 let layout = typeSize >= .xxLarge
@@ -104,6 +118,10 @@ struct CourseSessionHeader: View {
 
             if let previousRoom {
                 Divider().padding(.horizontal, 18)
+                if let campus = lesson.campus {
+                    Text(campus).font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 19).padding(.top, 12)
+                }
                 CourseRoomChange(previous: previousRoom, current: item.room, appearance: store.appearance)
                     .padding(.horizontal, 15).padding(.vertical, 14)
             } else {
@@ -113,7 +131,7 @@ struct CourseSessionHeader: View {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: "mappin.and.ellipse").font(.body.weight(.semibold))
                         .accessibilityHidden(true)
-                    Text(CourseLivePlan.knownRoom(item.room) ?? "地点待确认")
+                    Text(TodayLessonInfo.location(campus: lesson.campus, room: item.room))
                         .font(.title3.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("course.now.room")
@@ -139,7 +157,12 @@ struct CourseSessionHeader: View {
                     let progress = now.timeIntervalSince(item.start) / max(1, item.end.timeIntervalSince(item.start))
                     ProgressView(value: min(1, max(0, progress))).tint(.primary)
                         .accessibilityLabel("上课进度")
-                    if let title = item.nextTitle, let room = item.nextRoom,
+                    if combined || role == .teacher {
+                        if let handoff = store.lessonHandoff(after: item, in: termID, combined: combined) {
+                            Label(handoff, systemImage: "arrow.turn.up.right")
+                                .font(.footnote.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
+                        }
+                    } else if let title = item.nextTitle, let room = item.nextRoom,
                        ScheduleRules.needsMove(from: item.room, to: room) == true {
                         Label("下节 \(title) · \(room)", systemImage: "arrow.turn.up.right")
                             .font(.footnote.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
@@ -159,14 +182,15 @@ struct CourseSessionHeader: View {
         if now >= item.start {
             return "还有 \(max(1, Int(ceil(item.end.timeIntervalSince(now) / 60)))) 分钟下课"
         }
+        let action = role == .teacher ? "授课" : "上课"
         if !ScheduleRules.calendar.isDate(now, inSameDayAs: item.start) {
             return ScheduleRules.calendar.dateComponents([.day], from: ScheduleRules.calendar.startOfDay(for: now),
                                                          to: ScheduleRules.calendar.startOfDay(for: item.start)).day == 1
-                ? "明天上课" : "待上课"
+                ? "明天\(action)" : "待\(action)"
         }
         let minutes = max(1, Int(ceil(item.start.timeIntervalSince(now) / 60)))
-        if minutes < 60 { return "\(minutes) 分钟后上课" }
+        if minutes < 60 { return "\(minutes) 分钟后\(action)" }
         let left = minutes % 60
-        return left == 0 ? "\(minutes / 60) 小时后上课" : "\(minutes / 60) 小时 \(left) 分钟后上课"
+        return left == 0 ? "\(minutes / 60) 小时后\(action)" : "\(minutes / 60) 小时 \(left) 分钟后\(action)"
     }
 }

@@ -100,14 +100,14 @@ struct FirstRunView: View {
                     role(title: supportsTeaching ? "我上课" : "设置课表", symbol: .graduation,
                          caption: "看课程、记作业、查考试", identifier: "firstRun.student") {
                         if teaching { onAction(.startLearning) }
-                        else { setCalibration(true) }
+                        if store.activeRole == .student { setCalibration(true) }
                     }
                     if supportsTeaching {
                         Divider().padding(.leading, 50)
                         role(title: "我授课", symbol: .classroom,
                              caption: "看教学班、备课和批改", identifier: "firstRun.teacher") {
-                            if teaching { setCalibration(true) }
-                            else { onAction(.startTeaching) }
+                            if !teaching { onAction(.startTeaching) }
+                            if store.activeRole == .teacher { setCalibration(true) }
                         }
                     }
                 }

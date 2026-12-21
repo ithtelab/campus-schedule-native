@@ -6,6 +6,10 @@ struct CourseEditorView: View {
     @State private var title = ""
     @State private var room = ""
     @State private var teacher = ""
+    @State private var initialRole: ScheduleRole?
+    @State private var groups = ""
+    @State private var campus = ""
+    @State private var taskCode = ""
     @State private var weekday = 0
     @State private var startPeriod = 5
     @State private var endPeriod = 6
@@ -28,7 +32,25 @@ struct CourseEditorView: View {
     private let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
     private var selectedTermID: String { formTermID ?? targetTermID ?? store.activeTermID }
-    private var term: TermSummary? { store.terms.first { $0.id == selectedTermID } }
+    private var term: TermSummary? { store.allTerms.first { $0.id == selectedTermID } }
+    private var role: ScheduleRole? { store.termContents[selectedTermID]?.role }
+    private var isTeaching: Bool { (initialRole ?? role) == .teacher }
+    private var requiresGroup: Bool { editing == nil || editing?.teaching?.groups.isEmpty == false }
+    private var groupNames: [String] {
+        // 未动过的导入班名可能本身带分隔符，避免只改地点却拆开班名。
+        if let existing = (originalCourse ?? editing ?? template)?.teaching, groups == existing.groupLabel {
+            return existing.groups
+        }
+        return TeachingAssignment.parseGroups(groups)
+    }
+    private var missingGroup: Bool { isTeaching && requiresGroup && groupNames.isEmpty }
+    private var assignment: TeachingAssignment? {
+        guard isTeaching else { return nil }
+        let value = TeachingAssignment(groups: groupNames,
+                                       campus: campus.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       taskCode: taskCode.trimmingCharacters(in: .whitespacesAndNewlines))
+        return value.isValid ? value : nil
+    }
     private var periods: [DemoPeriod] { store.periods(in: selectedTermID) }
     private var totalWeeks: Int { term?.totalWeeks ?? 1 }
     private var makeupWeekday: Int { (ScheduleRules.calendar.component(.weekday, from: makeupDate) + 5) % 7 }
@@ -81,8 +103,10 @@ struct CourseEditorView: View {
                         TextField("课程名称", text: $title).font(.title3.weight(.semibold))
                     }
                     TextField("上课地点，例如 A 楼 302", text: $room)
-                    TextField("任课教师（选填）", text: $teacher)
+                    if !isTeaching { TextField("任课教师（选填）", text: $teacher) }
                 } header: { Text("课程信息") }
+
+                if isTeaching { teachingFields }
 
                 Section {
                     if template != nil, let term {
@@ -162,14 +186,21 @@ struct CourseEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(editing == nil ? "添加" : "保存") { addCourse() }
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || term == nil || store.storageReadOnly || weeks.isEmpty || overlap != nil || selectedPeriods == nil)
+                                  || term == nil || missingGroup || store.storageReadOnly
+                                  || weeks.isEmpty || overlap != nil || selectedPeriods == nil)
                 }
             }
             .confirmingScheduleConflicts($pendingConflicts) { approved in addCourse(approved: approved) }
             .task {
                 guard formTermID == nil else { return }
                 formTermID = selectedTermID
-                originalCourse = editing
+                initialRole = role
+                originalCourse = editing ?? template
+                if let teaching = originalCourse?.teaching {
+                    groups = teaching.groupLabel
+                    campus = teaching.campus
+                    taskCode = teaching.taskCode
+                }
                 if let template {
                     title = template.title
                     room = CourseDisplay.room(template.room) ?? ""
@@ -248,22 +279,54 @@ struct CourseEditorView: View {
         }
     }
 
+    private var teachingFields: some View {
+        Section {
+            TextField(requiresGroup ? "教学班，例如 计科 1 班" : "教学班（选填）", text: $groups)
+                .accessibilityLabel(requiresGroup ? "教学班，必填" : "教学班，选填")
+                .accessibilityHint("合班请用顿号、逗号或斜杠分隔")
+                .accessibilityIdentifier("teacher.groups")
+            TextField("校区（选填）", text: $campus)
+                .accessibilityIdentifier("teacher.campus")
+            TextField("教务任务编号（选填）", text: $taskCode)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .accessibilityIdentifier("teacher.taskCode")
+        } header: {
+            Text("授课信息")
+        } footer: {
+            if groupNames.count > 1 {
+                Text("合班授课 · \(groupNames.count) 个班共用这门课的教案和进度。")
+            } else {
+                Text(missingGroup ? "请填写至少一个教学班。合班可用顿号、逗号或斜杠分隔。"
+                                  : "合班授课时，用顿号、逗号或斜杠分隔班名。")
+            }
+        }
+    }
+
     private var draftCourse: DemoCourse? {
         guard !weeks.isEmpty, let selectedPeriods else { return nil }
         let room = room.trimmingCharacters(in: .whitespacesAndNewlines)
         let teacher = teacher.trimmingCharacters(in: .whitespacesAndNewlines)
-        return DemoCourse(
-            id: editing?.id ?? draftID, sourceID: editing?.sourceID,
+        let existing = editing == nil ? nil : (originalCourse ?? editing)
+        var value = DemoCourse(
+            id: existing?.id ?? draftID, sourceID: existing?.sourceID,
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             room: room.isEmpty ? "地点待定" : room,
-            teacher: teacher.isEmpty ? "教师待定" : teacher, weekday: template == nil ? weekday : makeupWeekday,
+            teacher: isTeaching ? (existing?.teacher ?? "") : (teacher.isEmpty ? "教师待定" : teacher),
+            weekday: template == nil ? weekday : makeupWeekday,
             startPeriod: startPeriod, endPeriod: endPeriod,
             startTime: selectedPeriods.start.start, endTime: selectedPeriods.end.end,
             color: color, weeks: weeks)
+        value.teaching = assignment
+        return value
     }
 
     private func addCourse(approved: [ScheduleConflict] = []) {
-        guard !store.storageReadOnly, let value = draftCourse, !value.title.isEmpty else { return }
+        guard !store.storageReadOnly, !missingGroup, let value = draftCourse, !value.title.isEmpty else { return }
+        guard let initialRole, initialRole == role else {
+            saveError = "学期已调整，请重新打开课程。"
+            return
+        }
         if let originalCourse, store.courses(in: selectedTermID).first(where: { $0.id == originalCourse.id }) != originalCourse {
             saveError = "课程已更新，请重新打开后编辑。"
             return

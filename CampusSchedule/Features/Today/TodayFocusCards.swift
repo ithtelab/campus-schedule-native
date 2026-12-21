@@ -60,6 +60,8 @@ struct TodayInkScene: View {
 struct TodayCourseFocus: View {
     let course: CourseOccurrence
     let now: Date
+    let info: TodayLessonInfo
+    let dayCourses: [CourseOccurrence]
     let open: () -> Void
     @Environment(PreviewStore.self) private var store
     private var model: CourseLivePresentation { .init(course: course, now: now) }
@@ -70,16 +72,31 @@ struct TodayCourseFocus: View {
     private var kind: InkSceneKind {
         InkSceneKind.course(course, now: now)
     }
+    private var location: String {
+        TodayLessonInfo.location(campus: info.campus, room: course.room, shortened: true)
+    }
+    private var handoff: String? {
+        guard active else { return nil }
+        guard info.combined || info.role == .teacher else { return model.note }
+        return store.lessonHandoff(after: course, in: course.termID ?? store.todayTermID,
+                                   combined: info.combined, dayCourses: dayCourses)
+    }
     private var eyebrow: String {
         if moved { return "临时换教室" }
-        if active { return "上课中 · \(model.detail)" }
+        if active {
+            if info.combined { return model.originalRoom == nil ? "进行中" : "进行中 · 已换教室" }
+            if info.role == .teacher { return model.originalRoom == nil ? "授课中" : "授课中 · 已换教室" }
+            return "上课中 · \(model.detail)"
+        }
         if course.wasRescheduled { return "本次安排已调整" }
-        return minutes > 90 ? "下一节课" : "\(minutes) 分钟后上课"
+        if info.combined { return minutes > 90 ? "下一节" : "\(minutes) 分钟后开始" }
+        if minutes > 90 { return info.role == .teacher ? "下一次授课" : "下一节课" }
+        return info.role == .teacher ? "\(minutes) 分钟后授课" : "\(minutes) 分钟后上课"
     }
     private var subtitle: String {
         if active { return "\(ScheduleRules.time(course.end)) 下课  ·  还剩 \(minutes) 分钟" }
         if moved { return "\(course.title)  ·  \(model.timeRange)" }
-        return "\(model.timeRange)  ·  \(model.room)"
+        return "\(model.timeRange)  ·  \(location)"
     }
 
     var body: some View {
@@ -91,10 +108,16 @@ struct TodayCourseFocus: View {
                 VStack(spacing: 7) {
                     HStack(spacing: 6) {
                         if moved { Image(systemName: "arrow.turn.up.right") }
-                        Text(eyebrow)
+                        Text(CourseDisplay.details([info.roleLabel, eyebrow, info.preparation]))
                     }
                     .font(.subheadline.weight(.semibold)).foregroundStyle(DesignSystem.inkNote)
-                    Text(model.headline).font(.title.weight(.semibold))
+                    Text(moved ? "改到 \(location)" : model.headline).font(.title.weight(.semibold))
+                    if let groups = info.groups {
+                        Text(groups).font(.headline)
+                    }
+                    if active && (info.role == .teacher || info.combined) {
+                        Text(location).font(.body.weight(.medium))
+                    }
                     HStack(spacing: 5) {
                         Text(subtitle).font(.body.weight(.medium)).monospacedDigit()
                         Image(systemName: "chevron.right").font(.caption.weight(.medium))
@@ -107,8 +130,13 @@ struct TodayCourseFocus: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(DesignSystem.inkNote)
-                    } else if active, let note = model.note {
+                    } else if let note = handoff {
                         Text(note).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                    }
+                    if let warning = info.overlapNotice(for: course, in: dayCourses, now: now) {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DesignSystem.inkNote)
                     }
                 }
                 .multilineTextAlignment(.center)
@@ -120,7 +148,7 @@ struct TodayCourseFocus: View {
             .foregroundStyle(DesignSystem.inkTitle)
             .buttonStyle(CampusPressStyle())
             .accessibilityIdentifier("today.focus")
-            .accessibilityHint("查看课程详情")
+            .accessibilityHint(info.role == .teacher ? "查看本次授课和备课记录" : "查看课程详情")
             if moved {
                 TodayInkScene(kind: .stairs, height: 109)
             }
@@ -142,11 +170,13 @@ struct TodayTaskCard: View {
     let now: Date
     let featured: Bool
     let displayedDate: Date
+    let roleLabel: String?
     let open: () -> Void
     let complete: () -> Void
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var size
     private var overdue: Bool { task.due < now }
+    private var courseLabel: String { CourseDisplay.details([roleLabel, task.courseTitle]) }
     private var deadline: String {
         if !featured && ScheduleRules.calendar.isDate(task.due, inSameDayAs: displayedDate) {
             return "\(ScheduleRules.time(task.due)) \(overdue ? "已逾期" : "截止")"
@@ -167,14 +197,14 @@ struct TodayTaskCard: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 8) {
                                     InkBadge(symbol: icon, size: 22)
-                                    Text(task.courseTitle).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                                    Text(courseLabel).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                                 }
                                 Text(task.title).font(.title.weight(.semibold))
                                 Label(deadline, systemImage: overdue ? "exclamationmark.clock" : "clock")
                                     .font(.body.monospacedDigit()).foregroundStyle(DesignSystem.inkNote)
                             }
                         } else {
-                            InkAgendaLabel(symbol: icon, title: task.title, note: task.courseTitle, time: deadline)
+                            InkAgendaLabel(symbol: icon, title: task.title, note: courseLabel, time: deadline)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -190,7 +220,7 @@ struct TodayTaskCard: View {
                 }
                 .buttonStyle(CampusPressStyle())
                 .disabled(store.storageReadOnly)
-                .accessibilityLabel("完成\(task.title)")
+                .accessibilityLabel(CourseDisplay.details([roleLabel, "完成\(task.title)"]))
                 .accessibilityIdentifier("today.task.toggle.\(task.title)")
             }
             .padding(.leading, featured ? 20 : 16)

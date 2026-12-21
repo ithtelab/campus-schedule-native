@@ -81,7 +81,7 @@ struct DataSettingsView: View {
                 Button("立即同步", systemImage: "arrow.clockwise") { store.refreshCloudSync() }
             }
         } footer: {
-            Text(store.cloudSyncStatus ?? "在使用同一 Apple 账户的设备上同步课表、考试、待办和纪念事件。")
+            Text(store.cloudSyncStatus ?? "同一 Apple 账户下的设备会同步「我上课」和「我授课」的课表、备课记录、考试、待办和纪念事件。")
         }
         .disabled(store.storageReadOnly || store.isPreview)
         .alert("iCloud 与本机都有改动", isPresented: Binding(
@@ -134,7 +134,7 @@ struct DataSettingsView: View {
             } else if store.storageReadOnly {
                 Text("数据保护期间只能恢复完整备份。也可以先导出修改前的副本，再选择该文件恢复。")
             } else {
-                Text("备份包含全部学期和纪念事件。只恢复一个学期，请打开备份记录。")
+                Text("备份包含「我上课」和「我授课」的全部学期、备课记录和纪念事件。只恢复一个学期，请打开备份记录。")
             }
         }
     }
@@ -197,12 +197,13 @@ struct DataSettingsView: View {
     }
 
     private func restoreMessage(for archive: ScheduleArchive) -> String {
-        let names = archive.semesters.map(\.name).joined(separator: "、")
+        let names = archive.semesters.map(\.displayName).joined(separator: "、")
         let date = archive.exportedAt.formatted(date: .abbreviated, time: .shortened)
-        let contents = "\(date) 的备份包含 \(archive.semesters.count) 个学期（\(names)）、\(archive.courseCount) 门课程和 \(archive.milestones.count) 个纪念事件。"
+        let contents = "\(date) 的备份包含 \(archive.semesters.count) 个学期（\(names)）、\(archive.courseCount) 门课程、\(archive.teachingRecordCount) 条备课记录和 \(archive.milestones.count) 个纪念事件。"
+        let localRecords = store.termContents.values.reduce(0) { $0 + $1.teachingRecords.count }
         let warning = store.storageReadOnly
-            ? "本机数据暂时无法读取，恢复会替换全部学期和纪念事件。"
-            : "将覆盖本机全部 \(store.terms.count) 个学期和 \(store.milestones.count) 个纪念事件。"
+            ? "本机数据暂时无法读取，恢复会替换「我上课」和「我授课」的全部学期、备课记录和纪念事件。"
+            : "将替换「我上课」和「我授课」的全部 \(store.termContents.count) 个学期、\(localRecords) 条备课记录和 \(store.milestones.count) 个纪念事件。"
         let sync = store.cloudSyncEnabled ? "\n恢复后的数据也会参与 iCloud 同步。" : ""
         return "\(warning)会先保留原始副本，无法保留时将停止恢复。\(sync)\n\n\(contents)"
     }
@@ -210,7 +211,7 @@ struct DataSettingsView: View {
     private func restore(_ archive: ScheduleArchive) {
         do {
             try store.restore(from: archive)
-            feedback = "已恢复 \(archive.semesters.count) 个学期和 \(archive.milestones.count) 个纪念事件。"
+            feedback = "已恢复 \(archive.semesters.count) 个学期、\(archive.teachingRecordCount) 条备课记录和 \(archive.milestones.count) 个纪念事件。"
         } catch { report(error, action: "恢复备份") }
     }
 

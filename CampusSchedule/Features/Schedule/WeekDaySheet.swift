@@ -124,15 +124,16 @@ struct WeekDaySheet: View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                              : AnyLayout(HStackLayout(spacing: 14))
         let room = CourseLivePlan.knownRoom(course.room) ?? "地点待确认"
+        let location = CourseDisplay.weekLocation(room, teaching: course.teaching)
         let original: String? = course.originalRoom.flatMap {
             course.wasRescheduled && ScheduleRules.needsMove(from: $0, to: room) == true ? $0 : nil
         }
         let note = [ongoing ? "正在上课" : "", conflict ? "时间冲突" : "",
                     course.wasRescheduled && original == nil ? "已调课" : ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        let summary = [course.title, "\(course.startTime) 至 \(course.endTime)", room,
-                       original.map { "原教室 \($0)" } ?? "", note]
-            .filter { !$0.isEmpty }.joined(separator: "，")
+        let summary = CourseDisplay.details([course.title, course.teaching?.weekCaption,
+            "\(course.startTime) 至 \(course.endTime)", location, original.map { "原教室 \($0)" }, note],
+            separator: "，")
         let muted = DesignSystem.inkNote
         return Button { route = .detail(course) } label: {
             HStack(spacing: 10) {
@@ -152,7 +153,10 @@ struct WeekDaySheet: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(course.title).font(.headline)
-                        Text(original == nil ? room : "改到 \(room)")
+                        if let caption = course.teaching?.weekCaption, !caption.isEmpty {
+                            Text(caption).font(.subheadline.weight(.medium))
+                        }
+                        Text(original == nil ? location : "改到 \(location)")
                             .font(.subheadline).foregroundStyle(muted)
                         if let original {
                             Text("原教室 \(original)").font(.caption).foregroundStyle(muted)

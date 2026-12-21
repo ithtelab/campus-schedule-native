@@ -10,7 +10,7 @@ import Foundation
 public struct ScheduleArchive: Codable, Equatable {
     static let maximumSemesters = 40
     /// 当前写出的格式版本。读取时接受 1...currentSchema，超出范围明确报错而不是猜。
-    public static let currentSchema = 2
+    public static let currentSchema = 3
 
     public var schema: Int
     public var exportedAt: Date
@@ -21,7 +21,9 @@ public struct ScheduleArchive: Codable, Equatable {
     public var milestones: [Milestone]
 
     var requiredSchema: Int {
-        semesters.contains { term in
+        // 旧客户端不能识别授课学期，误读后重新同步会丢失备课记录。
+        if semesters.contains(where: { $0.containsTeachingData }) { return 3 }
+        return semesters.contains { term in
             !term.courseTasks.isEmpty || term.exams.contains { $0.reminders?.isEnabled == true }
         } ? 2 : 1
     }
@@ -61,10 +63,26 @@ public struct ArchivedSemester: Codable, Equatable {
     /// 较早的备份没有考试字段；解码时缺省为空数组，旧文件仍然可读。
     public var exams: [Exam]
     public var courseTasks: [CourseTask]
+    public var role: ScheduleRole
+    public var teachingRecords: [TeachingRecord]
+
+    /// 两份重名学期在恢复预览中也能区分。
+    public var displayName: String { "\(name) · \(role.title)" }
+
+    /// 完整导入和单学期恢复使用相同的内容预览。
+    public var restoreSummary: String {
+        let counts = "\(courses.count) 门课 · \(exams.count) 场考试 · \(courseTasks.count) 条待办"
+        return role == .teacher ? counts + " · \(teachingRecords.count) 条备课记录" : counts
+    }
+
+    fileprivate var containsTeachingData: Bool {
+        role == .teacher || !teachingRecords.isEmpty || courses.contains { $0.teaching != nil }
+    }
 
     public init(id: String, name: String, startDate: Date, totalWeeks: Int,
                 periods: [ArchivedPeriod], courses: [ArchivedCourse], exceptions: [ArchivedException],
-                exams: [Exam] = [], courseTasks: [CourseTask] = []) {
+                exams: [Exam] = [], courseTasks: [CourseTask] = [],
+                role: ScheduleRole = .student, teachingRecords: [TeachingRecord] = []) {
         self.id = id
         self.name = name
         self.startDate = startDate
@@ -74,10 +92,12 @@ public struct ArchivedSemester: Codable, Equatable {
         self.exceptions = exceptions
         self.exams = exams
         self.courseTasks = courseTasks
+        self.role = role
+        self.teachingRecords = teachingRecords
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks
+        case id, name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, role, teachingRecords
     }
 
     public init(from decoder: any Decoder) throws {
@@ -91,6 +111,8 @@ public struct ArchivedSemester: Codable, Equatable {
         exceptions = try container.decode([ArchivedException].self, forKey: .exceptions)
         exams = try container.decodeIfPresent([Exam].self, forKey: .exams) ?? []
         courseTasks = try container.decodeIfPresent([CourseTask].self, forKey: .courseTasks) ?? []
+        role = try container.decodeIfPresent(ScheduleRole.self, forKey: .role) ?? .student
+        teachingRecords = try container.decodeIfPresent([TeachingRecord].self, forKey: .teachingRecords) ?? []
     }
 }
 
@@ -120,10 +142,11 @@ public struct ArchivedCourse: Codable, Equatable {
     public var color: String
     public var weeks: [Int]
     public var remindersEnabled: Bool
+    public var teaching: TeachingAssignment?
 
     public init(id: String, sourceID: String? = nil, title: String, room: String, teacher: String,
                 weekday: Int, startPeriod: Int, endPeriod: Int, color: String, weeks: [Int],
-                remindersEnabled: Bool = true) {
+                remindersEnabled: Bool = true, teaching: TeachingAssignment? = nil) {
         self.id = id
         self.sourceID = sourceID
         self.title = title
@@ -135,6 +158,7 @@ public struct ArchivedCourse: Codable, Equatable {
         self.color = color
         self.weeks = weeks
         self.remindersEnabled = remindersEnabled
+        self.teaching = teaching
     }
 }
 
@@ -181,6 +205,7 @@ public enum ArchiveError: LocalizedError, Equatable {
     case duplicateExamID(String)
     case invalidExam(String, String)
     case invalidCourseTasks(String)
+    case invalidTeachingData(String)
     case duplicateMilestoneID(String)
     case invalidMilestone(String, String)
 
@@ -224,6 +249,8 @@ public enum ArchiveError: LocalizedError, Equatable {
             "考试 \(id) 数据无效：\(reason)。"
         case .invalidCourseTasks(let semester):
             "「\(semester)」包含无效、重复或未关联课程的待办。"
+        case .invalidTeachingData(let semester):
+            "「\(semester)」的授课身份、教学班或备课记录与原课次不符，请核对备份。"
         case .duplicateMilestoneID(let id):
             "纪念事件标识 \(id) 重复出现。"
         case .invalidMilestone(let id, let reason):
@@ -310,6 +337,14 @@ public extension ScheduleArchive {
             guard CourseTask.isValid(semester.courseTasks, courseIDs: courseIDs) else {
                 throw ArchiveError.invalidCourseTasks(semester.name)
             }
+            if semester.containsTeachingData {
+                // 课程 ID 的唯一性已在上方校验，记录还须指向课程原排的实际教学周。
+                guard schema >= 3, semester.role == .teacher,
+                      semester.courses.allSatisfy({ $0.teaching?.isValid != false }),
+                      TeachingRecord.isValid(semester.teachingRecords, role: semester.role,
+                          weeksByCourse: Dictionary(uniqueKeysWithValues: semester.courses.map { ($0.id, Set($0.weeks)) }))
+                else { throw ArchiveError.invalidTeachingData(semester.name) }
+            }
         }
 
         // 纪念事件挂在根上，跨学期共用一个列表。
@@ -338,11 +373,15 @@ public extension ScheduleArchive {
     }
 
     var courseCount: Int { semesters.reduce(0) { $0 + $1.courses.count } }
+    var teachingRecordCount: Int { semesters.reduce(0) { $0 + $1.teachingRecords.count } }
 
     /// 人类可读的摘要，用于导入前的确认提示。
     var summary: String {
-        let names = semesters.map(\.name).joined(separator: "、")
-        let base = "\(names) · \(semesters.first?.totalWeeks ?? 0) 周 · \(courseCount) 门课程 · \(semesters.first?.exceptions.count ?? 0) 条调课"
+        let names = semesters.map(\.displayName).joined(separator: "、")
+        let span = semesters.count == 1 ? "\(semesters[0].totalWeeks) 周" : "\(semesters.count) 个学期"
+        let adjustments = semesters.reduce(0) { $0 + $1.exceptions.count }
+        var base = "\(names) · \(span) · \(courseCount) 门课程 · \(adjustments) 条调课"
+        if teachingRecordCount > 0 { base += " · \(teachingRecordCount) 条备课记录" }
         return milestones.isEmpty ? base : base + " · \(milestones.count) 个纪念事件"
     }
 }

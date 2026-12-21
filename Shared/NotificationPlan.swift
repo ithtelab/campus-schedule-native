@@ -46,16 +46,20 @@ enum NotificationPlan {
             let destination = CourseDeepLink.url(courseID: course.courseID, termID: course.termID, occurrenceID: course.id)
             if enabled {
                 events.append(.init(date: course.start.addingTimeInterval(-Double(max(0, lead) * 60)),
-                    id: key + ".start", title: "即将上课 · " + course.title,
-                    body: CourseDisplay.room(course.room) ?? "\(ScheduleRules.time(course.start)) 上课", destination: destination))
+                    id: key + ".start", title: (course.isTeaching == true ? "即将授课 · " : "即将上课 · ") + course.title,
+                    body: CourseDisplay.room(course.room) ?? (ScheduleRules.time(course.start) + (course.isTeaching == true ? " 授课" : " 上课")),
+                    destination: destination))
             }
             if endEnabled {
                 let next = course.nextTitle.flatMap { title -> String? in
                     guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                     return "下一节：" + CourseDisplay.details([title, CourseDisplay.room(course.nextRoom)])
                 }
+                let endTitle = course.isTeaching == true
+                    ? (endLead == 0 ? "授课结束 · " : "即将结束授课 · ")
+                    : (endLead == 0 ? "下课了 · " : "即将下课 · ")
                 events.append(.init(date: course.end.addingTimeInterval(-Double(max(0, endLead) * 60)),
-                    id: key + ".end", title: endLead == 0 ? "下课了 · " + course.title : "即将下课 · " + course.title,
+                    id: key + ".end", title: endTitle + course.title,
                     body: next ?? (endLead == 0 ? "本次课程已结束" : "本次课程即将结束"), destination: destination))
             }
         }

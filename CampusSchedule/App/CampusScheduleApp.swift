@@ -175,6 +175,18 @@ struct RootView: View {
         // A dedicated root screen avoids competing with a previously presented editor sheet.
         .id(courseNavigationRevision)
         .onOpenURL(perform: openDestination)
+        .onChange(of: store.roleNavigationRevision) { _, _ in
+            guard store.introduction == nil else { return }
+            linkedCourse = nil
+            linkedOccurrenceID = nil
+            linkedTasks = false
+            linkUnavailable = false
+            showingAcademicChanges = false
+            examLink = nil
+            milestoneLink = nil
+            selectedScreen = .week
+            courseNavigationRevision += 1
+        }
         .onChange(of: notifications?.destination, initial: true) { _, _ in
             openPendingNotification()
         }
@@ -222,7 +234,7 @@ struct RootView: View {
         .task { await runSmokeChecksIfRequested() }
         .task(id: phase) {
             guard phase == .active, !store.isPreview else { return }
-            AcademicRefreshService.shared.updateLocalTerms(store.terms)
+            AcademicRefreshService.shared.updateLocalTerms(store.terms(for: .student))
             await AcademicRefreshService.shared.check(store: store)
         }
         .environment(store)
@@ -239,7 +251,10 @@ struct RootView: View {
     }
 
     private func openDestination(_ url: URL) {
-        guard url.scheme == "campusschedule" else { return }
+        guard url.scheme == "campusschedule",
+              ["today", "week", "timetable", "import"].contains(url.host ?? "")
+                || CourseDeepLink.target(url) != nil || ExamDeepLink.target(url) != nil
+                || MilestoneDeepLink.target(url) != nil else { return }
         // A notification or widget must open its original item even during the setup flow.
         store.introduction = nil
         linkedCourse = nil; linkedOccurrenceID = nil; linkedTasks = false; linkUnavailable = false
@@ -248,9 +263,29 @@ struct RootView: View {
         showingAcademicChanges = url.host == "import"
         if showingAcademicChanges {
             selectedScreen = .settings
+            if !store.isPreview, let termID = AcademicRefreshService.shared.connection?.termID,
+               store.termContents[termID]?.role == .student {
+                store.selectTerm(termID, now: store.now)
+            } else if store.activeRole == .teacher, let termID = store.systemTermID(at: store.now, role: .student) {
+                store.selectTerm(termID, now: store.now)
+            }
+            showingAcademicChanges = store.activeRole == .student
+        } else if url.host == "timetable" || url.host == "week" {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let roleValue = query?.first(where: { $0.name == "role" })?.value ?? ""
+            if let role = ScheduleRole(rawValue: roleValue) {
+                selectedScreen = store.switchRole(role) ? .week : .settings
+            } else { selectedScreen = .week }
+        } else if let target = examLink, let id = target.termID, store.termContents[id] != nil,
+                  target.examID == nil || store.examSession(for: target) != nil {
+            store.selectTerm(id, now: store.now)
+            selectedScreen = .week
         } else if let target = CourseDeepLink.target(url) {
             selectedScreen = .week
             linkedCourse = store.resolveCourseLink(target)
+            if let termID = linkedCourse?.termID, store.termContents[termID]?.role != store.activeRole {
+                store.selectTerm(termID, now: store.now)
+            }
             linkUnavailable = linkedCourse == nil
             linkedTasks = target.opensTasks
             if !target.opensTasks, let termID = linkedCourse?.termID {
@@ -384,7 +419,9 @@ struct RootView: View {
                     try await Task.sleep(for: .seconds(delay + 0.05))
                     let previous = store.clockDate
                     store.clockDate = Date()
-                    if phase == .active && store.systemTermID(at: previous) != store.systemTermID(at: store.clockDate) {
+                    if phase == .active && ScheduleRole.allCases.contains(where: { role in
+                        store.systemTermID(at: previous, role: role) != store.systemTermID(at: store.clockDate, role: role)
+                    }) {
                         store.synchronize()
                     }
                 }

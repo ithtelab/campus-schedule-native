@@ -6,6 +6,7 @@ struct SmartAgendaWidgetContent: View {
     let family: WidgetFamily
     let selection: SmartAgendaSelection
     let appearance: AppearancePreferences
+    var fixedRole: ScheduleRole? = nil
 
     var featured: Bool {
         guard let item = selection.primary else { return false }
@@ -24,7 +25,13 @@ struct SmartAgendaWidgetContent: View {
         .containerBackground(for: .widget) {
             InkWidgetBackground(family: family, featured: featured)
         }
-        .widgetURL(selection.primary.flatMap { deepLink($0.target) } ?? CourseDeepLink.url(courseID: nil, termID: nil))
+        .widgetURL(destination)
+    }
+
+    private var destination: URL? {
+        if let primary = selection.primary { return deepLink(primary.target) }
+        if let fixedRole { return WidgetRoleSnapshot.timetableURL(for: fixedRole) }
+        return CourseDeepLink.url(courseID: nil, termID: nil)
     }
 
     @ViewBuilder private func content(_ item: SmartAgendaItem) -> some View {
@@ -105,6 +112,7 @@ struct SmartAgendaWidgetContent: View {
 
     @ViewBuilder private var empty: some View {
         let message = selection.overdueCount > 0 ? "有 \(selection.overdueCount) 项待办已逾期" : "暂无紧急安排"
+        let label = fixedRole?.title ?? "智能课间"
         switch family {
         case .accessoryInline:
             Text(message)
@@ -112,11 +120,11 @@ struct SmartAgendaWidgetContent: View {
             Image(systemName: selection.overdueCount > 0 ? "exclamationmark.circle" : "checkmark.circle")
                 .font(.headline).accessibilityLabel(message)
         case .accessoryRectangular:
-            InkWidgetLockRow(story: InkWidgetStory(status: "智能课间", headline: message, detail: "", scene: .bench),
+            InkWidgetLockRow(story: InkWidgetStory(status: label, headline: message, detail: "", scene: .bench),
                              appearance: appearance)
         default:
             let overdue = selection.overdueCount > 0
-            desktop(InkWidgetStory(status: "智能课间", headline: message, detail: "",
+            desktop(InkWidgetStory(status: label, headline: message, detail: "",
                                    scene: overdue ? .homework : .bench))
         }
     }

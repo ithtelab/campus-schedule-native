@@ -11,6 +11,7 @@ struct ScheduleEntry: TimelineEntry {
     var appearance = AppearancePreferences()
     // nil means the shared snapshot has not been written or is temporarily unreadable.
     var hasSavedCourses: Bool? = false
+    var role: ScheduleRole? = nil
 
     var inkHighlightsChange: Bool {
         guard let next = ScheduleRules.next(in: courses, now: date) else { return false }
@@ -195,6 +196,7 @@ struct InkWidgetLockRow: View {
 struct InkWidgetInteraction {
     let responding: Bool
     let actionName: String
+    let role: ScheduleRole?
 }
 
 /// 小号排成「短句 + 下沿」，中号留出右侧独立画面。正文及座位/时间先于插图分配高度。
@@ -285,7 +287,7 @@ struct InkWidgetDesktop: View {
 
     @ViewBuilder private var artwork: some View {
         if let interaction, appearance.allowsCharacterInteraction {
-            Button(intent: RespondToCampusCharacterIntent()) {
+            Button(intent: RespondToCampusCharacterIntent(role: interaction.role)) {
                 ZStack {
                     Color.clear
                     scene(responding: interaction.responding)
@@ -347,23 +349,26 @@ struct ScheduleWidgetContent: View {
         let context = CampusScheduleContext.make(items: entry.courses, now: entry.date, leadMinutes: entry.leadMinutes)
         let key = CampusWidgetCharacterPlan.key(context: context, now: entry.date)
         let responding = entry.interaction?.contextKey == key && entry.interaction?.responding == true
-        return InkWidgetInteraction(responding: responding, actionName: responding ? "恢复当前姿势" : "轻点打招呼")
+        return InkWidgetInteraction(responding: responding, actionName: responding ? "恢复当前姿势" : "轻点打招呼",
+                                    role: entry.role)
     }
 
     private func story(for course: CourseOccurrence) -> InkWidgetStory {
         let active = course.start <= entry.date
         let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
-        let teacher = CourseDisplay.teacher(course.teacher)
+        let teaching = entry.role == .teacher || course.isTeaching == true
+        let teacher = teaching ? nil : CourseDisplay.teacher(course.teacher)
         let sameDay = ScheduleRules.calendar.isDate(course.start, inSameDayAs: entry.date)
         if let old = change(course), !active {
-            return InkWidgetStory(status: "临时换教室", headline: "改到 \(room)",
+            return InkWidgetStory(status: teaching ? "授课换教室" : "临时换教室", headline: "改到 \(room)",
                                   detail: course.title, scene: .stairs,
                                   symbol: "arrow.turn.up.right", time: clock(course),
                                   extra: "原教室 \(NowStatus.shorten(old))",
                                   spoken: "\(course.title)，\(clock(course))，本次从\(old)改到\(course.room)")
         }
         let state = course.wasRescheduled ? "本次调整 · " : ""
-        let status = active ? "正在上课 · \(clock(course))" : state + clock(course)
+        let status = active ? (teaching ? "正在授课 · " : "正在上课 · ") + clock(course)
+                            : state + clock(course) + (teaching ? " 授课" : "")
         let kind = InkSceneKind.course(course, now: entry.date)
         let place = change(course) == nil ? room : "本次改到 \(room)"
         return InkWidgetStory(status: status, headline: course.title, detail: place, scene: kind,
@@ -374,7 +379,8 @@ struct ScheduleWidgetContent: View {
         let story = story(for: course)
         switch family {
         case .accessoryInline:
-            let label = change(course) == nil ? course.title : "改到 \(NowStatus.shorten(course.room))"
+            let action = entry.role == .teacher ? "授课 " : ""
+            let label = change(course) == nil ? action + course.title : "改到 \(NowStatus.shorten(course.room))"
             Text("\(clock(course)) · \(label)").accessibilityLabel(story.voice)
         case .accessoryCircular:
             let active = course.start <= entry.date
@@ -444,7 +450,7 @@ struct ScheduleWidgetContent: View {
         let missing = entry.hasSavedCourses == nil
         let initial = entry.courses.isEmpty && entry.hasSavedCourses == false
         let title = missing ? "等待课表更新" : initial ? "课表还空着" : "暂时没有课"
-        let message = InkWidgetStory(status: "课间册", headline: title,
+        let message = InkWidgetStory(status: entry.role?.title ?? "课间册", headline: title,
                                      detail: missing ? "打开课间册刷新" : initial ? "从今日页添加课程" : "把时间留给自己",
                                      scene: missing ? .books : initial ? .empty : .bench)
         switch family {

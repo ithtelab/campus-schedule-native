@@ -6,6 +6,8 @@ struct ExamWidgetContent: View {
     let session: ExamSession?
     let date: Date
     let appearance: AppearancePreferences
+    var role: ScheduleRole? = nil
+    var termID: String? = nil
 
     var featured: Bool {
         guard let session else { return false }
@@ -22,14 +24,14 @@ struct ExamWidgetContent: View {
         .containerBackground(for: .widget) {
             InkWidgetBackground(family: family, featured: featured)
         }
-        .widgetURL(ExamDeepLink.url(examID: session?.id, termID: session?.termID))
+        .widgetURL(ExamDeepLink.url(examID: session?.id, termID: session?.termID ?? termID))
     }
 
     @ViewBuilder private func content(_ exam: ExamSession) -> some View {
         let active = exam.start <= date
         let day = exam.dateLabel(relativeTo: date)
         let time = ScheduleRules.time(active ? exam.end : exam.start)
-        let when = active ? "考试中 · \(time) 结束" : "\(day) \(time) 开考"
+        let when = (role == .teacher ? "授课 · " : "") + (active ? "考试中 · \(time) 结束" : "\(day) \(time) 开考")
         let voice = [when, exam.title, exam.location].filter { !$0.isEmpty }.joined(separator: "，")
         let story = InkWidgetStory(
             status: when, headline: exam.title, detail: NowStatus.shorten(exam.room),
@@ -50,7 +52,8 @@ struct ExamWidgetContent: View {
     }
 
     @ViewBuilder private var empty: some View {
-        let message = InkWidgetStory(status: "最近考试", headline: "暂无考试安排", detail: "轻点查看考试列表", scene: .empty)
+        let message = InkWidgetStory(status: role == .teacher ? "授课 · 最近考试" : "最近考试",
+                                     headline: "暂无考试安排", detail: "轻点查看考试列表", scene: .empty)
         switch family {
         case .accessoryInline:
             Text(message.headline)

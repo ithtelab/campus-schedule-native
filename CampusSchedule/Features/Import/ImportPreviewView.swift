@@ -237,13 +237,16 @@ struct ImportArchiveReview: View {
                 Section("备份内容") {
                     LabeledContent("备份日期") { Text(archive.exportedAt, format: .dateTime.year().month().day().hour().minute()) }
                     LabeledContent("学期", value: "\(archive.semesters.count) 个")
+                    if archive.semesters.contains(where: { $0.role == .teacher }) {
+                        LabeledContent("备课记录", value: "\(archive.teachingRecordCount) 条")
+                    }
                     LabeledContent("纪念事件", value: "\(archive.milestones.count) 条")
                 }
                 Section("学期") {
                     ForEach(archive.semesters, id: \.id) { term in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(term.name)
-                            Text("\(term.courses.count) 门课程 · \(term.exams.count) 场考试 · \(term.courseTasks.count) 条待办")
+                            Text(term.displayName)
+                            Text(term.restoreSummary)
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -251,7 +254,7 @@ struct ImportArchiveReview: View {
                 Section {
                     Button("恢复这份备份", role: .destructive) { confirming = true }
                 } footer: {
-                    Text("恢复会替换本机全部学期和纪念事件，并保留恢复前的副本。")
+                    Text("恢复会替换「我上课」和「我授课」的全部学期及纪念事件。恢复前会保留本机副本。")
                 }
                 if let error { Section { Text(error).font(.footnote) } }
             }
@@ -265,7 +268,8 @@ struct ImportArchiveReview: View {
                     catch { self.error = store.errorMessage ?? error.localizedDescription }
                 }
             } message: {
-                Text("将用备份中的 \(archive.semesters.count) 个学期替换本机的 \(store.terms.count) 个学期。")
+                let localRecords = store.termContents.values.reduce(0) { $0 + $1.teachingRecords.count }
+                Text("将用备份中的 \(archive.semesters.count) 个学期替换本机两个身份下的全部 \(store.termContents.count) 个学期。现有的 \(localRecords) 条备课记录和 \(store.milestones.count) 个纪念事件也会被替换。")
             }
         }
     }
@@ -287,6 +291,7 @@ struct AcademicChangesView: View {
         let id: UUID
         let checkedAt: Date
         let baseline: Set<ParsedCourse>
+        let review: AcademicReviewState?
         let latest: Set<ParsedCourse>
         let termID: String?
         let activeID: String
@@ -303,12 +308,18 @@ struct AcademicChangesView: View {
         let action: Action
         let changes: [AcademicRefreshChange]
 
-        var removals: Int { changes.filter { $0.after == nil }.count }
+        var removals: Int {
+            changes.filter { $0.after == nil && source.review?.isIgnoredWithdrawal($0) != true }.count
+        }
+
+        var onlyWithdrawals: Bool {
+            !changes.isEmpty && changes.allSatisfy { source.review?.isIgnoredWithdrawal($0) == true }
+        }
 
         var title: String {
             switch action {
             case .apply: "确认课表变更"
-            case .ignore: "忽略所选变更？"
+            case .ignore: onlyWithdrawals ? "已核对这些安排？" : "忽略所选变更？"
             case .undo: "撤销上次更新？"
             }
         }
@@ -318,7 +329,7 @@ struct AcademicChangesView: View {
             case .apply(let edit):
                 if removals > 0 { return "应用并移除 \(removals) 条安排" }
                 return edit.conflicts.isEmpty ? "应用 \(changes.count) 条变更" : "保留重叠并应用"
-            case .ignore: return "忽略这 \(changes.count) 条"
+            case .ignore: return onlyWithdrawals ? "标为已核对" : "忽略这 \(changes.count) 条"
             case .undo: return "撤销上次更新"
             }
         }
@@ -331,7 +342,7 @@ struct AcademicChangesView: View {
 
     private var source: Source? {
         guard let connection = refresh.connection else { return nil }
-        return Source(id: connection.id, checkedAt: connection.checkedAt, baseline: connection.baseline,
+        return Source(id: connection.id, checkedAt: connection.checkedAt, baseline: connection.baseline, review: connection.review,
                       latest: connection.latest, termID: connection.termID, activeID: store.activeTermID,
                       local: connection.termID.flatMap { store.termContents[$0] },
                       needsLogin: connection.needsLogin, cloudConflict: store.pendingCloudConflict != nil,
@@ -459,22 +470,26 @@ struct AcademicChangesView: View {
                     }
                 }
                 if !selection.isEmpty {
+                    let onlyWithdrawals = selection.allSatisfy { selectedSource?.review?.isIgnoredWithdrawal($0) == true }
                     let layout = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
                     layout {
                         Button { prepare(ignore: true) } label: {
-                            Text("忽略所选").frame(minWidth: 78, minHeight: 44).contentShape(.rect)
+                            Text(onlyWithdrawals ? "标为已核对" : "忽略所选")
+                                .frame(minWidth: 78, minHeight: 44).contentShape(.rect)
                         }
                         .accessibilityIdentifier("academic.review.ignore")
-                        Button { prepare(ignore: false) } label: {
-                            Text("核对并应用 \(selection.count) 条")
-                                .font(.headline).multilineTextAlignment(.center)
-                                .padding(.horizontal, 14).padding(.vertical, 10)
-                                .frame(maxWidth: .infinity, minHeight: 46)
-                                .foregroundStyle(DesignSystem.inkCanvas)
-                                .background(DesignSystem.inkTitle, in: Capsule())
+                        if !onlyWithdrawals {
+                            Button { prepare(ignore: false) } label: {
+                                Text("核对并应用 \(selection.count) 条")
+                                    .font(.headline).multilineTextAlignment(.center)
+                                    .padding(.horizontal, 14).padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .foregroundStyle(DesignSystem.inkCanvas)
+                                    .background(DesignSystem.inkTitle, in: Capsule())
+                            }
+                            .accessibilityIdentifier("academic.review.apply")
                         }
-                        .accessibilityIdentifier("academic.review.apply")
                     }
                     .disabled(reviewBlocked)
                 }
@@ -559,8 +574,12 @@ struct AcademicChangesView: View {
                         }
                         Text("已开启的课程提醒会随课表更新。")
                     case .ignore:
-                        Text("保留本机安排，这一版教务变更将从待核对列表移除。之后有新变化时会再次列出。")
-                        if refresh.canUndo(in: store) { Text("忽略后将无法再撤销上次更新。") }
+                        if request.onlyWithdrawals {
+                            Text("上次没有添加这些安排。这次只更新核对记录，保留本机课表。")
+                        } else {
+                            Text("保留本机安排，这一版教务变更将从待核对列表移除。之后有新变化时会再次列出。")
+                        }
+                        if refresh.canUndo(in: store) { Text("确认后将无法再撤销上次更新。") }
                     case .undo:
                         Text("下列安排会一起恢复到更新前的状态。")
                     }
@@ -620,7 +639,7 @@ struct AcademicChangesView: View {
             success = "已应用 \(request.changes.count) 条变更。"
         case .ignore:
             saved = refresh.markReviewed(id: request.source.id, latest: request.source.latest, changes: request.changes)
-            success = "已忽略 \(request.changes.count) 条变更，本机课表保持原样。"
+            success = request.onlyWithdrawals ? "已核对，本机课表保持原样。" : "已忽略 \(request.changes.count) 条变更，本机课表保持原样。"
         case .undo(let receipt):
             guard refresh.receipt(in: store)?.id == receipt.id, refresh.canUndo(in: store) else {
                 invalidate()
@@ -648,7 +667,13 @@ struct AcademicChangesView: View {
         return VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.headline).foregroundStyle(DesignSystem.inkTitle)
             if includeLocal, let before = change.before {
-                if let local {
+                if refresh.connection?.review?.wasIgnoredAddition(before) == true {
+                    if change.after == nil {
+                        Label("上次未添加，只需核对，本机课程会保留。", systemImage: "checkmark.circle").font(.footnote)
+                    } else {
+                        Label("上次未添加，应用后会新增这门课。", systemImage: "plus.circle").font(.footnote)
+                    }
+                } else if let local {
                     if !sameValue(local, before) { summary(local, title: title, label: "本机", emphasized: true) }
                 } else {
                     Label("无法确认本机对应的课程", systemImage: "questionmark.circle").font(.footnote)

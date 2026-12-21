@@ -13,6 +13,7 @@ struct ExamListView: View {
     private struct Selection: Identifiable {
         let exam: Exam
         let termID: String
+        let role: ScheduleRole
         var isNew = false
         var id: String { exam.id }
     }
@@ -22,6 +23,11 @@ struct ExamListView: View {
         let current = ordered.filter { !ExamPlan.isFinished($0, now: store.now) }
         let past = ordered.filter { ExamPlan.isFinished($0, now: store.now) }
         List {
+            if store.hasBothRoles {
+                Text(CourseDisplay.details([store.activeRole.title, store.semesterName]))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            }
             if ordered.isEmpty {
                 ContentUnavailableView {
                     if store.showsCharacter {
@@ -30,7 +36,7 @@ struct ExamListView: View {
                     }
                     Text("还没有考试安排")
                 } description: {
-                    Text("记下考试时间、考场和座位，提前安排提醒。")
+                    Text(store.activeRole == .teacher ? "记下考试时间和考场，提前安排提醒。" : "记下考试时间、考场和座位，提前安排提醒。")
                 } actions: {
                     Button("添加考试") { add() }.buttonStyle(.bordered)
                         .disabled(store.storageReadOnly)
@@ -100,7 +106,7 @@ struct ExamListView: View {
     }
 
     private func isCurrent(_ selection: Selection) -> Bool {
-        store.activeTermID == selection.termID &&
+        store.activeRole == selection.role && store.activeTermID == selection.termID &&
             (selection.isNew || store.exams.first(where: { $0.id == selection.id }) == selection.exam)
     }
 
@@ -110,11 +116,11 @@ struct ExamListView: View {
         let date = calendar.component(.hour, from: store.now) < 9 ? today :
             (calendar.date(byAdding: .day, value: 1, to: today) ?? today)
         let exam = Exam(courseTitle: "", date: date, startTime: "09:00", endTime: "11:00")
-        editing = Selection(exam: exam, termID: store.activeTermID, isNew: true)
+        editing = Selection(exam: exam, termID: store.activeTermID, role: store.activeRole, isNew: true)
     }
 
     private func examButton(_ exam: Exam, featured: Bool = false) -> some View {
-        let selection = Selection(exam: exam, termID: store.activeTermID)
+        let selection = Selection(exam: exam, termID: store.activeTermID, role: store.activeRole)
         return Button { editing = selection } label: {
             Group {
                 if featured, let session = ExamSession(exam: exam, termID: selection.termID) {
@@ -253,7 +259,9 @@ private struct ExamEditorView: View {
             }
             Section("考场") {
                 TextField("考场", text: $draft.room)
-                TextField("座位号", text: $draft.seatNumber).keyboardType(.numbersAndPunctuation)
+                if store.termContents[termID]?.role != .teacher || !original.seatNumber.isEmpty {
+                    TextField("座位号", text: $draft.seatNumber).keyboardType(.numbersAndPunctuation)
+                }
                 TextField("备注", text: $draft.notes, axis: .vertical).lineLimit(2...4)
             }
             Section {
@@ -324,6 +332,10 @@ struct ExamSessionView: View {
         ScrollView {
             VStack(spacing: 18) {
                 VStack(spacing: 8) {
+                    if store.hasBothRoles, let term = store.termContents[current.termID] {
+                        Text(CourseDisplay.details([term.role.title, term.name]))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     Text(examStatus(current, now: store.now)).font(.subheadline).foregroundStyle(.secondary)
                     Text(current.title).font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     Text(examDateAndTime(exam, now: store.now)).font(.body.monospacedDigit())
@@ -331,8 +343,10 @@ struct ExamSessionView: View {
                 .multilineTextAlignment(.center)
                 VStack(spacing: 14) {
                     locationField("考场", value: current.room, identifier: "exam.detail.room")
-                    Divider()
-                    locationField("座位", value: current.seat, identifier: "exam.detail.seat")
+                    if store.termContents[current.termID]?.role != .teacher || !current.seat.isEmpty {
+                        Divider()
+                        locationField("座位", value: current.seat, identifier: "exam.detail.seat")
+                    }
                     if store.showsCharacter && !typeSize.isAccessibilitySize {
                         CampusPaperScene(kind: .exam, appearance: store.appearance)
                             .frame(maxWidth: 400).frame(height: 116)

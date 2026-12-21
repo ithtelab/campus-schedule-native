@@ -14,6 +14,18 @@ struct AcademicReviewState: Codable, Equatable {
     var overrides: [CourseException]
     var source: AcademicVerifiedSource?
     var periods: [ArchivedPeriod]?
+    /// A missing link alone may mean a legacy snapshot or a deleted course.
+    /// Only an explicitly declined addition permits a later manual insert.
+    var ignoredAdditions: Set<ParsedCourse>?
+
+    func wasIgnoredAddition(_ row: ParsedCourse) -> Bool {
+        baseline.contains(row) && links[row] == nil && ignoredAdditions?.contains(row) == true
+    }
+
+    func isIgnoredWithdrawal(_ change: AcademicRefreshChange) -> Bool {
+        guard let old = change.before, change.after == nil else { return false }
+        return wasIgnoredAddition(old)
+    }
 
     @MainActor static func bind(_ rows: Set<ParsedCourse>, to term: PreviewStore.TermContent,
                                 source: AcademicVerifiedSource?) -> Self {
@@ -32,10 +44,13 @@ struct AcademicReviewState: Codable, Equatable {
 
     mutating func advance(_ changes: [AcademicRefreshChange], latest: Set<ParsedCourse>,
                           source latestSource: AcademicVerifiedSource?, ignoring: Bool) {
+        var ignored = ignoredAdditions ?? []
         for change in changes {
             var binding: AcademicBinding?
+            let unaccepted = change.before.map { wasIgnoredAddition($0) } ?? true
             if let old = change.before {
                 baseline.remove(old)
+                ignored.remove(old)
                 binding = links.removeValue(forKey: old)
             }
             if let row = change.after {
@@ -43,9 +58,12 @@ struct AcademicReviewState: Codable, Equatable {
                 if ignoring, var binding {
                     binding.keptLocal = true
                     links[row] = binding
+                } else if ignoring && unaccepted {
+                    ignored.insert(row)
                 }
             }
         }
+        ignoredAdditions = ignored.isEmpty ? nil : ignored
         // Only a complete verified snapshot can support a later automatic update.
         source = baseline == latest ? latestSource : nil
     }
@@ -68,6 +86,7 @@ struct AcademicReceipt: Codable {
 
 struct AcademicEdit {
     let receipt: AcademicReceipt
+    let previousTransactionID: UUID?
     let checkedAt: Date
     let previous: AcademicReviewState
     let next: AcademicReviewState
@@ -90,9 +109,12 @@ extension PreviewStore {
     /// presents conflicts and must commit this exact snapshot or start over.
     func manualAcademicEdit(_ changes: [AcademicRefreshChange], connection: AcademicRefreshService.Connection,
                             previous: AcademicReviewState, now: Date = Date()) throws -> AcademicEdit {
-        guard let termID = connection.termID, let before = termContents[termID],
+        guard let termID = connection.termID, let before = termContents[termID], before.role == .student,
               !storageReadOnly, pendingCloudConflict == nil, !changes.isEmpty else {
             throw AcademicEditFailure("请先核对本机学期和 iCloud 同步状态。")
+        }
+        guard !changes.allSatisfy({ previous.isIgnoredWithdrawal($0) }) else {
+            throw AcademicEditFailure("这些安排上次已忽略，只需标为已核对。")
         }
         var after = before
         var next = previous
@@ -103,8 +125,20 @@ extension PreviewStore {
         var affected = Set<String>()
         for change in changes {
             var index: Int?
-            if let old = change.before {
+            if let old = change.before, previous.wasIgnoredAddition(old) {
+                // A withdrawn, never-imported row in a mixed selection advances
+                // the review baseline without deleting anything from the device.
+                guard let incoming = change.after else { continue }
+                guard !before.courses.contains(where: {
+                    $0.title.localizedCaseInsensitiveCompare(old.title) == .orderedSame ||
+                    $0.title.localizedCaseInsensitiveCompare(incoming.title) == .orderedSame
+                }) else {
+                    throw AcademicEditFailure("本机已有同名课程「\(old.title)」。请先核对课表，避免重复添加。")
+                }
+            } else if let old = change.before {
                 guard let binding = previous.links[old],
+                      previous.links.values.filter({ $0.courseID == binding.courseID }).count == 1,
+                      (old.weeks.isEmpty ? allWeeks : old.weeks) == binding.local.weeks,
                       let match = after.courses.firstIndex(where: { $0.id == binding.courseID }),
                       Self.parsedCourse(after.courses[match]) == binding.local,
                       affected.insert(binding.courseID).inserted else {
@@ -158,7 +192,8 @@ extension PreviewStore {
         let receipt = AcademicReceipt(id: UUID(), connectionID: connection.id, termID: termID,
             school: connection.school, date: now, automatic: false, roomChanges: [],
             changes: changes, before: before, after: after)
-        return AcademicEdit(receipt: receipt, checkedAt: connection.checkedAt, previous: previous,
+        return AcademicEdit(receipt: receipt, previousTransactionID: academicTransactionID,
+                            checkedAt: connection.checkedAt, previous: previous,
                             next: next, conflicts: conflicts)
     }
 
@@ -167,10 +202,11 @@ extension PreviewStore {
         guard !storageReadOnly, pendingCloudConflict == nil,
               connection.mode == .classrooms, !connection.scope.usesHTTP,
               connection.expires > now, !connection.needsLogin, connection.warning == nil,
-              let termID = connection.termID, let before = termContents[termID],
+              let termID = connection.termID, let before = termContents[termID], before.role == .student,
               before.startDate == connection.termStart, before.totalWeeks == connection.totalWeeks,
               let old = previous.source, let latest = connection.latestSource,
               Set(old.tasks.keys) == previous.baseline, Set(latest.tasks.keys) == connection.latest,
+              previous.ignoredAdditions?.isEmpty != false,
               !previous.links.isEmpty, previous.links.values.allSatisfy({ !$0.keptLocal }) else { return nil }
         let periods = before.periods.map { ArchivedPeriod(index: $0.id, start: $0.start, end: $0.end) }
         guard periods == previous.periods else { return nil }
@@ -235,7 +271,8 @@ extension PreviewStore {
         let receipt = AcademicReceipt(id: UUID(), connectionID: connection.id, termID: termID,
             school: connection.school, date: now, automatic: true, roomChanges: moves,
             changes: changes, before: before, after: after)
-        return AcademicEdit(receipt: receipt, checkedAt: connection.checkedAt, previous: previous,
+        return AcademicEdit(receipt: receipt, previousTransactionID: academicTransactionID,
+                            checkedAt: connection.checkedAt, previous: previous,
                             next: next, conflicts: [])
     }
 }

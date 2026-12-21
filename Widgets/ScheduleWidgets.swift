@@ -6,48 +6,61 @@ import AppIntents
 struct ScheduleProvider: TimelineProvider {
     func placeholder(in context: Context) -> ScheduleEntry { .init(date: Date(), courses: []) }
     func getSnapshot(in context: Context, completion: @escaping (ScheduleEntry) -> Void) {
-        let payload = SystemSnapshot.readPayload()
-        completion(.init(date: Date(), courses: payload?.courses ?? [],
-                         leadMinutes: payload?.reminderLeadMinutes ?? 10, interaction: CampusWidgetInteractionStore.read(),
-                         termID: payload?.termID, appearance: payload?.appearance ?? .init(),
-                         hasSavedCourses: payload?.hasSavedCourses))
+        completion(entry(at: Date(), payload: SystemSnapshot.readPayload()))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleEntry>) -> Void) {
         let payload = SystemSnapshot.readPayload()
-        let courses = payload?.courses ?? []
-        let lead = payload?.reminderLeadMinutes ?? 10
-        let interaction = CampusWidgetInteractionStore.read()
         let now = Date()
-        let entries = WidgetTimelinePlan.dates(courses: courses, now: now, leadMinutes: lead).map {
-            ScheduleEntry(date: $0, courses: courses, leadMinutes: lead, interaction: interaction,
-                          termID: payload?.termID, appearance: payload?.appearance ?? .init(),
-                          hasSavedCourses: payload?.hasSavedCourses)
+        completion(Timeline(entries: entries(from: now, payload: payload),
+                            policy: policy(from: now, hasSnapshot: payload != nil)))
+    }
+
+    func entry(at date: Date, payload: SystemSnapshot.Payload?) -> ScheduleEntry {
+        ScheduleEntry(date: date, courses: payload?.courses ?? [],
+                      leadMinutes: payload?.reminderLeadMinutes ?? 10,
+                      interaction: payload.flatMap { CampusWidgetInteractionStore.read(role: $0.role) },
+                      termID: payload?.termID, appearance: payload?.appearance ?? .init(),
+                      hasSavedCourses: payload?.hasSavedCourses, role: payload?.role)
+    }
+
+    func entries(from now: Date, payload: SystemSnapshot.Payload?) -> [ScheduleEntry] {
+        let base = entry(at: now, payload: payload)
+        return WidgetTimelinePlan.dates(courses: base.courses, now: now, leadMinutes: base.leadMinutes).map {
+            var next = base
+            next.date = $0
+            return next
         }
-        let refreshInterval: TimeInterval = payload == nil ? 900 : 3600 * 12
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(refreshInterval))))
+    }
+
+    func policy(from now: Date, hasSnapshot: Bool) -> TimelineReloadPolicy {
+        .after(now.addingTimeInterval(hasSnapshot ? 3600 * 12 : 900))
     }
 }
 struct ScheduleWidgetView: View {
     @Environment(\.widgetFamily) private var family
     var entry: ScheduleEntry
+    var fixedRole: ScheduleRole? = nil
     var body: some View {
         ScheduleWidgetContent(family: family, entry: entry)
             .containerBackground(for: .widget) {
                 InkWidgetBackground(family: family, featured: entry.inkHighlightsChange)
             }
-            .widgetURL(CourseDeepLink.url(courseID: displayedCourse?.courseID,
-                                         termID: displayedCourse?.termID ?? entry.termID,
-                                         occurrenceID: displayedCourse?.id))
+            .widgetURL(destination)
     }
 
-    private var displayedCourse: CourseOccurrence? { ScheduleRules.next(in: entry.courses, now: entry.date) }
+    private var destination: URL? {
+        let course = ScheduleRules.next(in: entry.courses, now: entry.date)
+        if course == nil, let fixedRole { return WidgetRoleSnapshot.timetableURL(for: fixedRole) }
+        return CourseDeepLink.url(courseID: course?.courseID, termID: course?.termID ?? entry.termID,
+                                  occurrenceID: course?.id)
+    }
 }
 struct TimetableWidget: Widget {
     let kind = "TimetableWidget"
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: ScheduleProvider()) { ScheduleWidgetView(entry: $0) }
             .configurationDisplayName("当前与下一节课")
-            .description("查看上课时间和地点")
+            .description("跟随当前身份，查看上课时间和地点。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular,
                                 .accessoryRectangular, .accessoryInline])
     }
@@ -90,6 +103,11 @@ struct CourseLiveWidget: Widget {
 }
 @main struct CampusWidgetBundle: WidgetBundle {
     var body: some Widget {
-        TimetableWidget(); SmartAgendaWidget(); MilestoneWidget(); UpcomingExamWidget(); CourseLiveWidget()
+        TimetableWidget()
+        SmartAgendaWidget()
+        RoleTimetableWidget()
+        MilestoneWidget()
+        UpcomingExamWidget()
+        CourseLiveWidget()
     }
 }

@@ -5,15 +5,21 @@ import AppIntents
 struct RespondToCampusCharacterIntent: AppIntent {
     static var title: LocalizedStringResource { "回应校园人物" }
     static var openAppWhenRun: Bool { false }
+    @Parameter(title: "课表身份") var roleID: String?
+
+    init() {}
+    init(role: ScheduleRole?) { roleID = role?.rawValue }
+
     func perform() async throws -> some IntentResult {
-        let payload = SystemSnapshot.readPayload()
-        guard let payload, payload.appearance.allowsCharacterInteraction else { return .result() }
+        let role = roleID.flatMap(ScheduleRole.init(rawValue:))
+        guard roleID == nil || role != nil, let payload = SystemSnapshot.readPayload(role: role),
+              payload.appearance.allowsCharacterInteraction else { return .result() }
         let now = Date()
         let context = CampusScheduleContext.make(items: payload.courses, now: now,
                                                 leadMinutes: payload.reminderLeadMinutes ?? 10)
         let next = CampusWidgetCharacterPlan.toggled(context: context, now: now,
-                                                    previous: CampusWidgetInteractionStore.read())
-        try CampusWidgetInteractionStore.write(next)
+                                                    previous: CampusWidgetInteractionStore.read(role: payload.role))
+        try CampusWidgetInteractionStore.write(next, role: payload.role)
         // Button(intent:) 在 perform 返回后由系统刷新时间线，不使用定时器或逐帧 reload。
         return .result()
     }

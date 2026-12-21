@@ -13,8 +13,8 @@ struct BackupHistoryView: View {
                     ForEach(backup.archive.semesters, id: \.id) { term in
                         Button { pending = term } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(term.name).foregroundStyle(.primary)
-                                Text("\(term.courses.count) 门课 · \(term.exams.count) 场考试 · \(term.courseTasks.count) 条待办")
+                                Text(term.displayName).foregroundStyle(.primary)
+                                Text(term.restoreSummary)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -40,17 +40,27 @@ struct BackupHistoryView: View {
                 do {
                     try store.restoreSemester(term)
                     reload()
-                    message = "已恢复「\(term.name)」。"
+                    message = "已恢复「\(term.displayName)」。"
                 } catch { message = error.localizedDescription }
                 pending = nil
             }
             Button("取消", role: .cancel) { pending = nil }
         } message: { term in
-            Text("恢复「\(term.name)」的课程、作息、考试、调停课和待办。系统会先备份本机课表。")
+            Text(restoreMessage(for: term))
         }
         .alert("备份记录", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(message ?? "") }
+    }
+
+    private func restoreMessage(for term: ArchivedSemester) -> String {
+        let contents = "恢复「\(term.displayName)」的作息、调停课和以下内容。\n\(term.restoreSummary)"
+        var effect = "其他学期和纪念事件不受影响。"
+        if let local = store.termContents[term.id] {
+            let records = local.teachingRecords.isEmpty ? "" : "及其 \(local.teachingRecords.count) 条备课记录"
+            effect = "会替换本机「\(local.name) · \(local.role.title)」\(records)。" + effect
+        }
+        return "\(contents)\n\n\(effect)恢复前会备份本机课表。"
     }
 
     private func reload() {

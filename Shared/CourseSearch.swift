@@ -1,10 +1,6 @@
 import Foundation
 
-/// 课程搜索。
-///
-/// 一个学期有几十门课、分散在十几周里，逐周翻找不可行。搜索按课程名、教师、
-/// 教室匹配，并给出每周的上课时间，结果按名字分组而不是按周次展开 ——
-/// 学生找的是「那门课在哪几天」，不是「第几周有这门课」。
+/// 搜索当前学期的课程。同一教学任务的多个时段合并展示，不同班分开。
 public enum CourseSearch {
 
     /// 一条搜索结果：一门课及其全部上课时段。
@@ -19,6 +15,7 @@ public enum CourseSearch {
         public var title: String
         public var teacher: String
         public var room: String
+        public var teaching: TeachingAssignment? = nil
         public var variants: [Variant]
         public var slots: [String] { variants.map(\.slot) }
     }
@@ -27,6 +24,26 @@ public enum CourseSearch {
         let title: String
         let teacher: String
         let room: String
+        let teaching: TeachingAssignment?
+    }
+
+    /// 固定课程与单次调课共用匹配规则，例如 B205 能搜到「教学楼 B · 205」。
+    public static func matches(query: String, title: String, teacher: String, room: String,
+                               teaching: TeachingAssignment? = nil) -> Bool {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty || title.localizedCaseInsensitiveContains(text)
+            || CourseDisplay.teacher(teacher)?.localizedCaseInsensitiveContains(text) == true { return true }
+        func compact(_ value: String) -> String {
+            value.filter { !$0.isWhitespace && $0 != "·" && $0 != "•" }
+        }
+        let key = compact(text)
+        func contains(_ value: String) -> Bool {
+            value.localizedCaseInsensitiveContains(text)
+                || (!key.isEmpty && compact(value).localizedCaseInsensitiveContains(key))
+        }
+        if let room = CourseDisplay.room(room), contains(room) { return true }
+        guard let teaching else { return false }
+        return contains(teaching.groupLabel) || contains(teaching.campus) || contains(teaching.taskCode)
     }
 
     /// 搜索课程。
@@ -37,33 +54,39 @@ public enum CourseSearch {
     ///   - totalWeeks: 学期总周数，用于生成周次说明。
     public static func search(_ courses: [SearchableCourse], query: String,
                               totalWeeks: Int, limit: Int = 40) -> [Hit] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matched = trimmed.isEmpty ? courses : courses.filter { course in
-            course.title.localizedCaseInsensitiveContains(trimmed)
-                || CourseDisplay.teacher(course.teacher)?.localizedCaseInsensitiveContains(trimmed) == true
-                || CourseDisplay.room(course.room)?.localizedCaseInsensitiveContains(trimmed) == true
+        let matched = courses.filter { course in
+            matches(query: query, title: course.title, teacher: course.teacher,
+                    room: course.room, teaching: course.teaching)
         }
 
-        // 同名同师同地点视为同一门课（可能分布在多个时段），合并成一条。
+        // 合班顺序不影响分组，展示时沿用最早时段的原始班名顺序。
         let grouped = Dictionary(grouping: matched) { course in
-            GroupKey(title: course.title, teacher: CourseDisplay.teacher(course.teacher) ?? "",
-                     room: CourseDisplay.room(course.room) ?? "")
+            var assignment = course.teaching
+            assignment?.groups.sort()
+            return GroupKey(title: course.title, teacher: CourseDisplay.teacher(course.teacher) ?? "",
+                            room: CourseDisplay.room(course.room) ?? "", teaching: assignment)
         }
 
         let hits: [Hit] = grouped.compactMap { key, group in
-            let variants = group.sorted {
+            let ordered = group.sorted {
                 ($0.weekday, $0.startPeriod, $0.endPeriod, $0.id) < ($1.weekday, $1.startPeriod, $1.endPeriod, $1.id)
-            }.map { course in
+            }
+            guard let first = ordered.first else { return nil }
+            let variants = ordered.map { course in
                 Variant(id: course.id, slot: "\(weekdayName(course.weekday)) 第\(course.startPeriod)–\(course.endPeriod)节",
                         weeksText: weeksText(course.weeks, totalWeeks: totalWeeks))
             }
-            guard let first = variants.first else { return nil }
-            return Hit(id: first.id, title: key.title, teacher: key.teacher, room: key.room, variants: variants)
+            return Hit(id: first.id, title: key.title, teacher: key.teacher, room: key.room,
+                       teaching: first.teaching, variants: variants)
         }
         return Array(hits.sorted { lhs, rhs in
             if lhs.title != rhs.title { return lhs.title < rhs.title }
             if lhs.teacher != rhs.teacher { return lhs.teacher < rhs.teacher }
-            return lhs.room < rhs.room
+            let left = (lhs.teaching?.groupLabel ?? "", lhs.teaching?.campus ?? "",
+                        lhs.teaching?.taskCode ?? "", lhs.room, lhs.id)
+            let right = (rhs.teaching?.groupLabel ?? "", rhs.teaching?.campus ?? "",
+                         rhs.teaching?.taskCode ?? "", rhs.room, rhs.id)
+            return left < right
         }.prefix(limit))
     }
 
@@ -106,9 +129,11 @@ public struct SearchableCourse: Equatable, Sendable, Identifiable {
     public var startPeriod: Int
     public var endPeriod: Int
     public var weeks: Set<Int>
+    public var teaching: TeachingAssignment?
 
     public init(id: String, title: String, teacher: String, room: String,
-                weekday: Int, startPeriod: Int, endPeriod: Int, weeks: Set<Int>) {
+                weekday: Int, startPeriod: Int, endPeriod: Int, weeks: Set<Int>,
+                teaching: TeachingAssignment? = nil) {
         self.id = id
         self.title = title
         self.teacher = teacher
@@ -117,5 +142,6 @@ public struct SearchableCourse: Equatable, Sendable, Identifiable {
         self.startPeriod = startPeriod
         self.endPeriod = endPeriod
         self.weeks = weeks
+        self.teaching = teaching
     }
 }

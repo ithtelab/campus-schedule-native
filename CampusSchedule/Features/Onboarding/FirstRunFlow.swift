@@ -40,13 +40,13 @@ struct FirstRunFlow: View {
     let route: FirstRunRoute
     let onFinish: (Bool) -> Void
 
-    private enum Destination: String, Identifiable {
-        case manual, school, restore
-        var id: String { rawValue }
+    private enum Destination: Hashable, Identifiable {
+        case manual(termID: String), school, restore
+        var id: Self { self }
     }
 
     @State private var destination: Destination?
-    @State private var editingTermID = ""
+    @State private var roleIssue: String?
     @State private var saved = false
     @State private var restored = false
     @State private var completed = false
@@ -56,14 +56,17 @@ struct FirstRunFlow: View {
             if completed {
                 FirstScheduleReady(restored: restored) { onFinish(true) }
             } else {
-                FirstRunView(initialCalibration: route == .calendar || route.preferredAction != nil,
+                FirstRunView(supportsTeaching: true,
+                             initialCalibration: route == .calendar || route.preferredAction != nil,
+                             teaching: store.activeRole == .teacher,
                              preferredAction: route.preferredAction, onAction: handle)
             }
         }
         .sheet(item: $destination, onDismiss: didDismiss) { item in
             switch item {
-            case .manual:
-                CourseEditorView(targetTermID: editingTermID, suggestedDay: route.suggestedDay, onSaved: { saved = true })
+            case .manual(let termID):
+                // The sheet must receive the same semester as the tap that presented it.
+                CourseEditorView(targetTermID: termID, suggestedDay: route.suggestedDay, onSaved: { saved = true })
             case .school:
                 ImportView { result in
                     switch result {
@@ -78,6 +81,9 @@ struct FirstRunFlow: View {
                 }
             }
         }
+        .alert("暂时无法切换课表", isPresented: Binding(get: { roleIssue != nil }, set: { if !$0 { roleIssue = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(roleIssue ?? "") }
     }
 
     private func handle(_ action: FirstRunView.Action) {
@@ -86,12 +92,15 @@ struct FirstRunFlow: View {
             onFinish(false)
         case .restore:
             destination = .restore
-        case .importSchedule, .addManually:
-            editingTermID = store.activeTermID
-            if case .importSchedule = action { destination = .school }
-            else { destination = .manual }
+        case .importSchedule:
+            destination = .school
+        case .addManually:
+            destination = .manual(termID: store.activeTermID)
         case .startTeaching, .startLearning:
-            store.introduction = .calendar
+            let role: ScheduleRole = action == .startTeaching ? .teacher : .student
+            if !store.createRole(role, replacingFirstPlaceholder: route == .welcome) {
+                roleIssue = store.errorMessage ?? "请稍后再试，现有课表已保留。"
+            }
         }
     }
 
@@ -110,14 +119,14 @@ private struct FirstScheduleReady: View {
     @State private var status: CourseNotifications.Status?
 
     private var next: CourseOccurrence? {
-        store.systemReminderOccurrences(at: store.now).min {
+        store.systemAgendaOccurrences(at: store.now).filter { $0.end > store.now }.min {
             if $0.start == $1.start { return $0.id < $1.id }
             return $0.start < $1.start
         }
     }
 
     private var plannedReminder: CourseReminder? {
-        NotificationPlan.make(courses: store.systemReminderOccurrences(at: store.now), now: store.now, enabled: true,
+        NotificationPlan.make(courses: store.systemAgendaOccurrences(at: store.now), now: store.now, enabled: true,
                               lead: store.reminderMinutes, endEnabled: false, endLead: 0, limit: 1).first
     }
 
@@ -179,7 +188,9 @@ private struct FirstScheduleReady: View {
                    let title = store.termContents[termID]?.name {
                     Text(title).font(.footnote).foregroundStyle(DesignSystem.inkNote)
                 }
-                Text(next.start <= store.now ? "正在上课" : "下一节课")
+            Text(store.activeRole == .teacher
+                 ? (next.start <= store.now ? "正在授课" : "下一次授课")
+                 : (next.start <= store.now ? "正在上课" : "下一节课"))
                     .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                 Text(next.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true)
                 Text("\(stamp(next.start)) – \(store.time(next.end))").font(.headline)
@@ -215,7 +226,8 @@ private struct FirstScheduleReady: View {
                     Text(error).font(.footnote)
                 } else if let status, status.permission == .allowed || status.permission == .quiet,
                           let scheduled = status.nextCourseReminder, scheduled > store.now {
-                    Text("下次课程提醒  \(stamp(scheduled))").font(.subheadline)
+                    Text(store.hasBothRoles ? "两份课表下次提醒  \(stamp(scheduled))" : "下次课程提醒  \(stamp(scheduled))")
+                        .font(.subheadline)
                 } else if status?.permission == .allowed {
                     Text(plannedReminder == nil ? "还没有需要提醒的课程。" : "系统还没有排入课程提醒，可在提醒设置查看。")
                         .font(.subheadline)

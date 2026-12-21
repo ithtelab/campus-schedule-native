@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsRoute: Hashable {
-    case appearance, schedule, exams, milestones
+    case appearance, role, schedule, exams, milestones
     case reminders, widgets, data, about
     case calendarExport, backupHistory
 }
@@ -75,6 +75,7 @@ struct SettingsView: View {
 
     @ViewBuilder private func destination(_ route: SettingsRoute) -> some View {
         switch route {
+        case .role: ScheduleRoleSettingsView()
         case .schedule: scheduleSettings
         case .exams: ExamListView()
         case .milestones: MilestoneListView()
@@ -129,6 +130,8 @@ struct SettingsView: View {
         let exams = store.exams.filter { !ExamPlan.isFinished($0, now: store.now) }.count
         let milestones = store.milestones.filter { !MilestoneCounter.read($0, now: store.now).isHidden(expiry: $0.expiry) }.count
         return group("日程") {
+            row("课表身份", "person.2", route: .role, id: "settings.role", value: store.activeRole.title)
+            separator
             row("课表管理", "calendar", route: .schedule, id: "settings.schedule", value: weekCaption)
             separator
             row("考试安排", "doc.text", route: .exams, id: "settings.exams", value: exams == 0 ? nil : "\(exams) 场")
@@ -219,7 +222,7 @@ struct SettingsView: View {
                 Button("全部学期", systemImage: "square.stack") { terms = true }
             }
             Section {
-                Button("导入课表", systemImage: "square.and.arrow.down") {
+                Button(store.activeRole == .teacher ? "导入授课模板" : "导入课表", systemImage: "square.and.arrow.down") {
                     if !store.beginCalendarIfNeeded(.school) { importing = true }
                 }
                     .disabled(store.storageReadOnly)

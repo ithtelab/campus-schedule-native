@@ -141,9 +141,9 @@ final class AcademicRefreshService {
             message = "已有教务检查正在进行，或当前无法修改课表。请稍后重试。"
             return false
         }
-        updateLocalTerms(store.terms)
+        updateLocalTerms(store.terms(for: .student))
         guard mode != .importOnly, !baseline.isEmpty, AcademicVerifiedSource.permitsReuse(scope),
-              let local = store.termContents[term.id], store.activeTermID == term.id,
+              let local = store.termContents[term.id], local.role == .student, store.activeTermID == term.id,
               local.totalWeeks == term.totalWeeks, local.startDate == term.startDate else {
             message = "学期或课表页已变化，未更新自动检查。请重新核对。"
             return false
@@ -228,7 +228,7 @@ final class AcademicRefreshService {
 
     func check(force: Bool = false, store: PreviewStore) async {
         guard !busy, !store.storageReadOnly, !store.isPreview, !inMemory else { return }
-        updateLocalTerms(store.terms)
+        updateLocalTerms(store.terms(for: .student))
         restore()
         do { try recoverInterruptedWrite(in: store) }
         catch { message = safeMessage(error); return }
@@ -470,7 +470,7 @@ final class AcademicRefreshService {
     #if targetEnvironment(simulator)
     func installForTesting(_ active: Connection, store: PreviewStore) {
         guard inMemory, store.isPreview else { return }
-        localTerms = store.terms
+        localTerms = store.terms(for: .student)
         connection = active
         try? recoverInterruptedWrite(in: store)
     }

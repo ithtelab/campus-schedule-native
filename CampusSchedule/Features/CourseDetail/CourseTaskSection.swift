@@ -101,12 +101,24 @@ struct CourseTaskSection: View {
         .disabled(store.storageReadOnly)
         .swipeActions(allowsFullSwipe: false) {
             Button("删除待办", systemImage: "trash", role: .destructive) {
-                if !store.updateCourseTask(task, termID: termID, deleting: true) {
+                if !store.courseTasks(in: termID).contains(task) {
+                    actionError = "待办已更新或移除，请确认后重试。"
+                } else if !store.updateCourseTask(task, termID: termID, deleting: true) {
                     actionError = store.errorMessage ?? "请确认课程仍在原学期。"
                 }
             }
                 .disabled(store.storageReadOnly)
         }
+    }
+}
+
+/// 只在 App 内区分同名课程。教学班不拼进持久化标题或系统提醒。
+enum CourseTaskSource {
+    static func label(_ course: DemoCourse, term: String, role: ScheduleRole, combined: Bool) -> String {
+        let teaching = role == .teacher ? course.teaching : nil
+        let group = teaching.map { $0.groupLabel.isEmpty ? $0.taskCode : $0.groupLabel }
+        return CourseDisplay.details([combined ? role.title : nil, course.title, group,
+                                      teaching?.campus, term])
     }
 }
 
@@ -119,10 +131,12 @@ struct CourseTaskEditor: View {
     @State private var reminder: CourseTaskReminder?
     @State private var owner: CourseTaskOwner?
     private let initial: CourseTask?
+    private let combined: Bool
 
     /// A task opened in its course is pinned to that term. A new task from the overview asks for a course.
-    init(task: CourseTask? = nil, termID: String? = nil, now: Date) {
+    init(task: CourseTask? = nil, termID: String? = nil, now: Date, combined: Bool = false) {
         initial = task
+        self.combined = combined
         let owner = task.flatMap { task in termID.map { CourseTaskOwner(termID: $0, courseID: task.courseID) } }
         _owner = State(initialValue: owner)
         _title = State(initialValue: task?.title ?? "")
@@ -132,10 +146,15 @@ struct CourseTaskEditor: View {
         _due = State(initialValue: task?.due ?? ScheduleRules.calendar.dateInterval(of: .minute, for: tomorrow)?.start ?? tomorrow)
     }
 
+    private var ownerRole: ScheduleRole {
+        guard let owner else { return store.activeRole }
+        return store.termContents[owner.termID]?.role ?? store.activeRole
+    }
+
     private var ownerTitle: String {
         guard let owner, let course = store.course(withID: owner.courseID, in: owner.termID),
-              let term = store.termContents[owner.termID] else { return "选择课程" }
-        return "\(course.title) · \(term.name)"
+              let term = store.termContents[owner.termID] else { return initial == nil ? "选择课程" : "原课程已移除" }
+        return CourseTaskSource.label(course, term: term.name, role: term.role, combined: combined)
     }
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -157,13 +176,15 @@ struct CourseTaskEditor: View {
             Section {
                 if initial == nil {
                     NavigationLink {
-                        CourseTaskOwnerList(selection: $owner)
+                        CourseTaskOwnerList(selection: $owner, combined: combined)
                     } label: {
                         Label(ownerTitle, systemImage: "book")
                     }
                     .accessibilityIdentifier("course-task.owner")
+                } else if combined || ownerRole == .teacher {
+                    Text(ownerTitle).font(.subheadline).foregroundStyle(.secondary)
                 }
-                TextField("例如交作业、带实验服", text: $title)
+                TextField(ownerRole == .teacher ? "例如准备讲义、批改作业" : "例如交作业、带实验服", text: $title)
                     .accessibilityIdentifier("course-task.title")
             }
             Section {
@@ -185,6 +206,7 @@ struct CourseTaskEditor: View {
                     if let reminderTime {
                         if reminderTime > store.now {
                             Text(eventReminderSummary([reminderTime], now: store.now))
+                            if ownerRole == .teacher { Text("通知中用「授课待办」代替标题，具体内容在 App 内查看。") }
                             NotificationPermissionPrompt(askOnSave: requestsNotification)
                         } else {
                             Text("提醒时间已过。请调整提醒或截止时间。")
@@ -199,6 +221,10 @@ struct CourseTaskEditor: View {
 
     private func save() -> String? {
         guard let owner else { return "请先选择课程。" }
+        guard store.course(withID: owner.courseID, in: owner.termID) != nil,
+              initial != nil || combined || store.termContents[owner.termID]?.role == store.activeRole else {
+            return "课程或身份已变化，请重新选择课程。"
+        }
         var draft = initial ?? CourseTask(courseID: owner.courseID)
         if let initial, initial.isValid,
            store.courseTasks(in: owner.termID).first(where: { $0.id == initial.id }) != initial {
@@ -224,26 +250,31 @@ private struct CourseTaskOwnerList: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Binding var selection: CourseTaskOwner?
+    let combined: Bool
     @State private var search = ""
 
     private struct GroupedCourses: Identifiable {
         let term: TermSummary
+        let role: ScheduleRole
         let courses: [DemoCourse]
         var id: String { term.id }
     }
 
     private var groups: [GroupedCourses] {
         let filter = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let terms = store.terms
-        let current = store.todayTermID
-        let ordered = terms.filter { $0.id == current } + terms.filter { $0.id != current }
+        let terms = combined && store.hasBothRoles ? store.allTerms : store.terms
+        let current = Set(ScheduleRole.allCases.compactMap { store.systemTermID(at: store.now, role: $0) })
+        let ordered = terms.filter { current.contains($0.id) } + terms.filter { !current.contains($0.id) }
         return ordered.compactMap { term in
-            let courses = store.courses(in: term.id).filter {
-                filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter)
-                    || CourseDisplay.room($0.room)?.localizedCaseInsensitiveContains(filter) == true
-                    || CourseDisplay.teacher($0.teacher)?.localizedCaseInsensitiveContains(filter) == true
+            guard let role = store.termContents[term.id]?.role else { return nil }
+            let courses = store.courses(in: term.id).filter { course in
+                if filter.isEmpty { return true }
+                let teaching = role == .teacher ? course.teaching : nil
+                let fields: [String?] = [course.title, CourseDisplay.room(course.room), teaching?.groupLabel,
+                                         teaching?.campus, teaching?.taskCode, role == .student ? CourseDisplay.teacher(course.teacher) : nil]
+                return fields.contains { $0?.localizedCaseInsensitiveContains(filter) == true }
             }
-            return courses.isEmpty ? nil : GroupedCourses(term: term, courses: courses)
+            return courses.isEmpty ? nil : GroupedCourses(term: term, role: role, courses: courses)
         }
     }
 
@@ -251,7 +282,7 @@ private struct CourseTaskOwnerList: View {
         let filtered = groups
         List {
             ForEach(filtered) { group in
-                Section(group.term.name) {
+                Section(CourseDisplay.details([combined ? group.role.title : nil, group.term.name])) {
                     ForEach(group.courses) { course in
                         let target = CourseTaskOwner(termID: group.term.id, courseID: course.id)
                         Button {
@@ -262,8 +293,9 @@ private struct CourseTaskOwnerList: View {
                                 InkBadge(symbol: .course(course.title), size: 28)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(course.title).font(.headline)
-                                    Text(schedule(course)).font(.caption).foregroundStyle(.secondary)
+                                    Text(schedule(course, role: group.role)).font(.caption).foregroundStyle(.secondary)
                                 }
+                                .multilineTextAlignment(.leading)
                                 Spacer()
                                 if selection == target { Image(systemName: "checkmark") }
                             }
@@ -278,15 +310,19 @@ private struct CourseTaskOwnerList: View {
         }
         .navigationTitle("选择课程")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: "搜索课程、教室或教师")
+        .searchable(text: $search, prompt: combined || store.activeRole == .teacher ? "搜索课程、教室或教学班" : "搜索课程、教室或教师")
         .overlay {
             if filtered.isEmpty { ContentUnavailableView.search(text: search) }
         }
     }
 
-    private func schedule(_ course: DemoCourse) -> String {
+    private func schedule(_ course: DemoCourse, role: ScheduleRole) -> String {
         let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
         let day = weekdays.indices.contains(course.weekday) ? weekdays[course.weekday] : ""
+        if role == .teacher {
+            return CourseDisplay.details([course.teaching?.groupLabel, day, course.startTime, course.teaching?.campus,
+                                          CourseDisplay.room(course.room), course.teaching?.taskCode])
+        }
         return CourseDisplay.details([day, course.startTime, CourseDisplay.room(course.room), CourseDisplay.teacher(course.teacher)])
     }
 }

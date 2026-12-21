@@ -66,11 +66,18 @@ public enum CloudSyncPlan {
         archive.semesters = archive.semesters.map { semester in
             var result = semester
             result.periods.sort { $0.index < $1.index }
-            result.courses = result.courses.map { course in var value = course; value.weeks.sort(); return value }
-                .sorted { $0.id < $1.id }
+            result.courses = result.courses.map { course in
+                var value = course
+                value.weeks.sort()
+                value.teaching?.groups.sort()
+                return value
+            }.sorted { $0.id < $1.id }
             result.exceptions.sort { $0.id < $1.id }
             result.exams.sort { $0.id < $1.id }
             result.courseTasks.sort { $0.id.uuidString < $1.id.uuidString }
+            result.teachingRecords.sort {
+                $0.courseID == $1.courseID ? $0.week < $1.week : $0.courseID < $1.courseID
+            }
             return result
         }.sorted { $0.id < $1.id }
         return (try? archive.encoded()) ?? data

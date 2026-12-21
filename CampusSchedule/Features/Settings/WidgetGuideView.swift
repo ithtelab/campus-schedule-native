@@ -97,7 +97,7 @@ struct WidgetGuideView: View {
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("选哪种小组件").font(.headline).accessibilityAddTraits(.isHeader)
-            Text(location == .home ? "四种都有小号和中号，课程还可选大号。" : "四种都支持行内、圆形和矩形。")
+            Text(location == .home ? "都支持小号和中号，课表还可选大号。" : "都支持行内、圆形和矩形。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 0) {
@@ -106,8 +106,12 @@ struct WidgetGuideView: View {
                     : "圆形看上下课时间，矩形还显示课名和教室。")
                 Divider()
                 row("smart", .task, "智能课间", location == .home
-                    ? "从课程、考试、待办和纪念事件中选出眼下最重要的一项。"
+                    ? "从课程、考试、待办和纪念事件中选出眼下最重要的一项。可跟随当前身份，也可固定一份课表。"
                     : "默认只显示课程和考试。编辑组件后，可加入待办和纪念事件。")
+                Divider()
+                row("role", .graduation, "指定身份课表", location == .home
+                    ? "长按编辑，指定「我上课」或「我授课」，单独看课程或最近考试。切换身份时这张组件保持不变。"
+                    : "在自定义锁屏时轻点组件，选择要看的身份与内容。教学班和备课备注仅在 App 内显示。")
                 Divider()
                 row("exam", .exam, "最近考试", location == .home
                     ? "查看开考时间、考场和座位。开考后显示结束时间。"

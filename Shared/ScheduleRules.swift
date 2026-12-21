@@ -38,6 +38,8 @@ struct CourseOccurrence: Codable, Identifiable, Equatable, Sendable {
     /// 是否属于单双周课程中的一种。用于课表角标。
     var weekPattern: WeekPattern = .everyWeek
     var termID: String?
+    /// Use the role only. Class names and lesson notes stay out of system views.
+    var isTeaching: Bool?
 
     var occurrenceKey: CourseOccurrenceKey { .init(termID: termID, occurrenceID: id) }
 }

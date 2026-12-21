@@ -33,13 +33,19 @@ struct WeekInkHeader: View {
     }
 
     private func lesson(_ item: CourseOccurrence) -> some View {
+        let teaching = store.activeRole == .teacher
+            ? store.course(withID: item.courseID, in: item.termID ?? store.activeTermID)?.teaching : nil
         let room = CourseLivePlan.knownRoom(item.room).map(NowStatus.shorten) ?? ""
         let moved = !room.isEmpty && CourseLivePlan.changedFrom(item) != nil
         let time = ScheduleRules.time(item.start) + "–" + ScheduleRules.time(item.end)
         let when = timing(item)
         let changedTime = !moved && item.wasRescheduled
-        let heading = moved ? "改到 \(room)" : item.title
-        let subtitle = CourseDisplay.details([time, moved ? item.title : room])
+        let location = CourseDisplay.weekLocation(room, teaching: teaching)
+        let heading = moved ? "改到 \(location)" : item.title
+        let subtitle = CourseDisplay.details([time, moved ? item.title : location])
+        let spokenRoom = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "", teaching: teaching)
+        let summary = CourseDisplay.details([when, item.title, teaching?.weekCaption, time,
+                                             moved ? "改到 \(spokenRoom)" : spokenRoom], separator: "，")
         return Button { open(item) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
@@ -58,6 +64,14 @@ struct WeekInkHeader: View {
                     Image(systemName: "chevron.right").font(.caption2.weight(.bold))
                         .foregroundStyle(DesignSystem.inkNote).accessibilityHidden(true)
                 }
+                if let teaching {
+                    let group = teaching.groupLabel.isEmpty ? teaching.weekTask ?? "" : teaching.groupLabel
+                    if !group.isEmpty {
+                        Text(group).font(.subheadline.weight(.semibold))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            .truncationMode(.middle).minimumScaleFactor(0.88)
+                    }
+                }
                 Text(subtitle).font(.subheadline.weight(.medium)).monospacedDigit()
                     .foregroundStyle(DesignSystem.inkTitle)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -70,7 +84,7 @@ struct WeekInkHeader: View {
         }
         .foregroundStyle(DesignSystem.inkTitle)
         .buttonStyle(CampusPressStyle())
-        .accessibilityLabel(CourseDisplay.details([when, item.title, time, moved ? "改到 \(room)" : room], separator: "，"))
+        .accessibilityLabel(summary)
         .accessibilityHint("查看这一次的课程详情")
         .accessibilityIdentifier("schedule.focus")
     }

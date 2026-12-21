@@ -36,9 +36,9 @@ struct TermListView: View {
                         }
                     }
                 } header: {
-                    Text("全部学期")
+                    Text("\(store.activeRole.title) · 全部学期")
                 } footer: {
-                    Text("轻点切换查看课表。课程提醒和组件按学期日期自动选择课表。")
+                    Text(store.hasBothRoles ? "这里只显示当前身份的学期。两个身份分别按日期安排提醒。" : "轻点切换查看课表。课程提醒和组件按学期日期自动选择课表。")
                 }
             }
             .navigationTitle("学期")
@@ -71,7 +71,7 @@ struct TermListView: View {
                 }
                 Button("取消", role: .cancel) { pendingDeletion = nil }
             } message: { term in
-                Text("将删除「\(term.name)」的课程、作息、调停课、考试和待办。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
+                    Text("将删除「\(term.name)」的课程、作息、调停课、考试、待办和备课记录。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
             }
             .sheet(isPresented: $showingNewTerm) { NewTermView() }
         }

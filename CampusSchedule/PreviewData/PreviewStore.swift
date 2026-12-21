@@ -41,6 +41,7 @@ struct DemoCourse: Identifiable, Codable, Equatable {
     let endTime: String
     let color: CourseColor
     var weeks: Set<Int> = Set(1...20)
+    var teaching: TeachingAssignment? = nil
     /// 该次安排被调课过（时间或地点与课程原定不同）。
     var wasRescheduled = false
     /// 原定教室，仅在调课换教室时有值。
@@ -57,6 +58,7 @@ struct DemoCourse: Identifiable, Codable, Equatable {
             weekday: weekday, startPeriod: startPeriod, endPeriod: endPeriod,
             startTime: start, endTime: end, color: color, weeks: weeks)
         result.sourceID = sourceID; result.remindersEnabled = remindersEnabled
+        result.teaching = teaching
         result.wasRescheduled = wasRescheduled; result.originalRoom = originalRoom; result.weekPattern = weekPattern
         return result
     }
@@ -95,8 +97,10 @@ final class PreviewStore {
         var courseTasks: [CourseTask] = []
         /// This distinction matters when the semester is the only change before the first iCloud sync.
         var calendarConfirmed = false
+        var role: ScheduleRole = .student
+        var teachingRecords: [TeachingRecord] = []
 
-        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, calendarConfirmed }
+        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, calendarConfirmed, role, teachingRecords }
 
         init(name: String, startDate: Date, totalWeeks: Int, periods: [DemoPeriod],
              courses: [DemoCourse], exceptions: [CourseException] = [], exams: [Exam] = [], courseTasks: [CourseTask] = []) {
@@ -123,25 +127,42 @@ final class PreviewStore {
             courseTasks = try container.decodeIfPresent([CourseTask].self, forKey: .courseTasks) ?? []
             // An older saved term may have only a manually chosen start date. Never discard it as a new blank term.
             calendarConfirmed = try container.decodeIfPresent(Bool.self, forKey: .calendarConfirmed) ?? true
+            role = try container.decodeIfPresent(ScheduleRole.self, forKey: .role) ?? .student
+            teachingRecords = try container.decodeIfPresent([TeachingRecord].self, forKey: .teachingRecords) ?? []
         }
     }
 
     /// 所有学期的内容，键是学期标识。
     @ObservationIgnored private var occurrenceCache: [String: [CourseOccurrence]] = [:]
-    @ObservationIgnored private var agendaCache: (day: Date, courses: [CourseOccurrence])?
+    @ObservationIgnored private var agendaCache: [ScheduleRole: (day: Date, courses: [CourseOccurrence])] = [:]
     var termContents: [String: TermContent] = [:] {
         didSet {
             // Read through termContents first so Observation still tracks the dependency on a cache hit.
             occurrenceCache.removeAll(keepingCapacity: true)
-            agendaCache = nil
+            agendaCache.removeAll(keepingCapacity: true)
             save()
         }
     }
     /// 当前正在查看的学期。
-    var activeTermID = "" { didSet { guard activeTermID != oldValue else { return }; save() } }
+    var lastRoleTerms: [String: String] = [:]
+    var activeTermID = "" {
+        didSet {
+            guard activeTermID != oldValue else { return }
+            if let role = termContents[activeTermID]?.role { lastRoleTerms[role.rawValue] = activeTermID }
+            save()
+        }
+    }
+    var activeRole: ScheduleRole { activeContent?.role ?? .student }
+    var hasBothRoles: Bool { Set(termContents.values.map(\.role)).count > 1 }
+    var roleNavigationRevision = 0
+    var terms: [TermSummary] { terms(for: activeRole) }
+
+    func terms(for role: ScheduleRole) -> [TermSummary] {
+        allTerms.filter { termContents[$0.id]?.role == role }
+    }
 
     /// 学期列表，按开学日期从新到旧。
-    var terms: [TermSummary] {
+    var allTerms: [TermSummary] {
         TermSelection.sorted(termContents.map { TermSummary(id: $0.key, name: $0.value.name,
                                                             startDate: $0.value.startDate,
                                                             totalWeeks: $0.value.totalWeeks) })
@@ -157,6 +178,11 @@ final class PreviewStore {
         if !content.courseTasks.isEmpty {
             let courseIDs = Set(content.courses.map(\.id))
             content.courseTasks.removeAll { !courseIDs.contains($0.courseID) }
+        }
+        if !content.teachingRecords.isEmpty {
+            content.teachingRecords.removeAll { record in
+                !content.courses.contains { $0.id == record.courseID && $0.weeks.contains(record.week) }
+            }
         }
         termContents[activeTermID] = content
     }
@@ -191,12 +217,24 @@ final class PreviewStore {
     func saveCourse(_ course: DemoCourse, replacingExisting: Bool, termID: String? = nil) -> Bool {
         let target = termID ?? activeTermID
         guard !storageReadOnly, var content = termContents[target] else { return false }
+        if content.role == .teacher && !replacingExisting && course.teaching?.groups.isEmpty != false {
+            errorMessage = "请先填写教学班。"
+            return false
+        }
+        if let assignment = course.teaching, content.role != .teacher || !assignment.isValid {
+            errorMessage = "请检查这门课的教学班和校区。"
+            return false
+        }
         if replacingExisting {
             guard let index = content.courses.firstIndex(where: { $0.id == course.id }) else {
                 errorMessage = "这门课程已移除，请返回课表查看。"
                 return false
             }
             let previous = content.courses[index]
+            if content.teachingRecords.contains(where: { $0.courseID == course.id && !course.weeks.contains($0.week) }) {
+                errorMessage = "被移除的周次已有备课记录。请先在课程详情核对或清空这些记录。"
+                return false
+            }
             if previous.weekday != course.weekday || previous.weeks != course.weeks {
                 let losesChange = content.exceptions.contains { change in
                     guard change.courseID == course.id else { return false }
@@ -424,11 +462,12 @@ final class PreviewStore {
             // A selected date has no next-day preview and need not evict today's agenda.
             lessons = occurrences(in: systemTermID(at: day))
         }
-        let sessions = termContents.flatMap { id, content in
+        let visibleTerms = termContents.filter { $0.value.role == activeRole }
+        let sessions = visibleTerms.flatMap { id, content in
             content.exams.compactMap { ExamSession(exam: $0, termID: id) }
         }
         return InkDay(now: current, day: day, courses: lessons,
-                      tasks: Self.agendaTasks(from: termContents), exams: sessions, leadMinutes: reminderMinutes)
+                      tasks: Self.agendaTasks(from: visibleTerms), exams: sessions, leadMinutes: reminderMinutes)
     }
     var todayCourses: [DemoCourse] {
         let termID = todayTermID
@@ -442,6 +481,7 @@ final class PreviewStore {
             weekday: (ScheduleRules.calendar.component(.weekday, from: item.start) + 5) % 7,
             startPeriod: base.startPeriod, endPeriod: base.endPeriod, startTime: time(item.start), endTime: time(item.end),
             color: base.color, weeks: base.weeks)
+        copy.teaching = base.teaching
         copy.sourceID = base.id
         copy.remindersEnabled = base.remindersEnabled
         copy.wasRescheduled = item.wasRescheduled
@@ -513,6 +553,7 @@ final class PreviewStore {
         var appearance: AppearancePreferences?
         var academicReceipt: AcademicReceipt?
         var academicTransactionID: UUID?
+        var lastRoleTerms: [String: String]?
 
         init(activeTermID: String, terms: [String: TermContent], reminders: Bool, lead: Int,
              endReminder: Bool, endLead: Int, liveEnabled: Bool,
@@ -533,7 +574,7 @@ final class PreviewStore {
         // 纪念事件、外观偏好与备课状态都是后加的字段，旧文件没有它们。
         enum CodingKeys: String, CodingKey {
             case activeTermID, terms, reminders, lead, endReminder, endLead, liveEnabled,
-                 cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID
+                 cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID, lastRoleTerms
         }
 
         init(from decoder: any Decoder) throws {
@@ -550,6 +591,7 @@ final class PreviewStore {
             appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance)
             academicReceipt = try? container.decode(AcademicReceipt.self, forKey: .academicReceipt)
             academicTransactionID = try container.decodeIfPresent(UUID.self, forKey: .academicTransactionID)
+            lastRoleTerms = try container.decodeIfPresent([String: String].self, forKey: .lastRoleTerms)
         }
     }
 
@@ -740,6 +782,7 @@ final class PreviewStore {
                 errorMessage = "本地数据校验未通过，未覆盖原有文件。"; return false
             }
             termContents = saved.terms
+            lastRoleTerms = saved.lastRoleTerms ?? [:]
             activeTermID = saved.terms[saved.activeTermID] != nil ? saved.activeTermID : (saved.terms.keys.sorted().first ?? "")
             reminderPreview = saved.reminders; reminderMinutes = saved.lead
             endReminder = saved.endReminder; endLead = saved.endLead; liveEnabled = saved.liveEnabled
@@ -801,6 +844,12 @@ final class PreviewStore {
             && Set(content.exams.map(\.id)).count == content.exams.count
             && content.exams.allSatisfy { ExamPlan.validate($0) == .valid }
             && CourseTask.isValid(content.courseTasks, courseIDs: courseIDs)
+            && content.courses.allSatisfy { course in
+                guard let assignment = course.teaching else { return true }
+                return content.role == .teacher && assignment.isValid
+            }
+            && TeachingRecord.isValid(content.teachingRecords, role: content.role,
+                weeksByCourse: Dictionary(uniqueKeysWithValues: content.courses.map { ($0.id, $0.weeks) }))
     }
 
     static func academicCandidate(_ content: TermContent, name: String, start: Date, weeks: Int,
@@ -809,9 +858,10 @@ final class PreviewStore {
     }
 
     private enum AcademicEditError: LocalizedError {
-        case invalid, movedAcrossBoundary
+        case invalid, movedAcrossBoundary, lostTeachingNotes
         var errorDescription: String? {
             switch self {
+            case .lostTeachingNotes: "要移除的周次仍有备课记录。请先在课程详情里核对或清空这些记录。"
             case .invalid: "请检查学期名称、开学周一和作息时间。"
             case .movedAcrossBoundary: "有一次调课跨过了新的学期边界，请先恢复这次调课再缩短学期。"
             }
@@ -838,6 +888,9 @@ final class PreviewStore {
                                   end: times[course.endPeriod]?.first?.end ?? course.endTime)
         }
         let kept = Set(content.courses.map(\.id))
+        guard content.teachingRecords.allSatisfy({ record in
+            content.courses.contains { $0.id == record.courseID && $0.weeks.contains(record.week) }
+        }) else { throw AcademicEditError.lostTeachingNotes }
         let exceptions = content.exceptions.filter { kept.contains($0.courseID) }.map { ArchiveMapping.shifted($0, days: offset) }
         func insideTerm(_ date: Date) -> Bool {
             let week = ScheduleRules.week(on: date, semesterStart: day)
@@ -901,6 +954,7 @@ final class PreviewStore {
                     room: change?.room ?? course.room, teacher: course.teacher,
                     start: start, end: end)
                 occurrence.termID = termID
+                if content.role == .teacher { occurrence.isTeaching = true; occurrence.teacher = "" }
                 occurrence.remindersEnabled = course.remindersEnabled
                 occurrence.weekPattern = pattern
                 // 与原定时间或地点不同即为调课，界面据此提示。
@@ -943,6 +997,7 @@ final class PreviewStore {
                 endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
                 milestones: milestones, appearance: appearance)
             data.academicTransactionID = academicTransactionID
+            data.lastRoleTerms = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
             if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
                 data.academicReceipt = receipt
             }
@@ -961,10 +1016,11 @@ final class PreviewStore {
 
     /// 多字段编辑只落盘一次；失败时恢复内存中的原学期与设置。
     @discardableResult
-    private func commitBatch(_ changes: () -> Void) -> Bool {
+    func commitBatch(_ changes: () -> Void) -> Bool {
         let oldTerms = termContents, oldActive = activeTermID, oldWeek = selectedWeek
         let oldMilestones = milestones, oldAppearance = appearance
         let oldReceipt = academicReceipt, oldTransactionID = academicTransactionID
+        let oldRoleTerms = lastRoleTerms
         batchDepth += 1
         changes()
         batchDepth -= 1
@@ -975,6 +1031,7 @@ final class PreviewStore {
         appearance = oldAppearance
         academicReceipt = oldReceipt
         academicTransactionID = oldTransactionID
+        lastRoleTerms = oldRoleTerms
         batchDepth -= 1
         return false
     }
@@ -985,7 +1042,7 @@ final class PreviewStore {
         throw CocoaError(.fileReadNoSuchFile)
     }
 
-    private func backupBeforeReplacing() throws {
+    func backupBeforeReplacing() throws {
         guard !isPreview else { return }
         // 正常数据保留为可再次导入的标准备份；损坏数据保留原始载荷。
         let archive: Data? = storageReadOnly ? nil : (try? makeArchive().encoded())
@@ -1036,7 +1093,7 @@ final class PreviewStore {
     private var hasCloudContent: Bool {
         cloudSync.lastSyncedPayloadForComparison != nil || !milestones.isEmpty || termContents.count > 1
             || termContents.values.contains {
-                $0.calendarConfirmed || $0.name != "我的学期" || !$0.courses.isEmpty || !$0.exams.isEmpty || !$0.exceptions.isEmpty
+                $0.role == .teacher || $0.calendarConfirmed || $0.name != "我的学期" || !$0.courses.isEmpty || !$0.exams.isEmpty || !$0.exceptions.isEmpty
                     || $0.periods != Self.defaultPeriods || $0.totalWeeks != 20
             }
     }
@@ -1208,32 +1265,65 @@ final class PreviewStore {
         }
     }
     /// 新设备的空白占位学期不应盖过已导入的真实学期。它仍可在课表里选择和编辑。
-    private var systemTerms: [TermSummary] {
-        let all = terms
-        guard all.count > 1, termContents.values.contains(where: { !$0.courses.isEmpty }) else { return all }
-        return all.filter { term in
+    private func systemTerms(for role: ScheduleRole) -> [TermSummary] {
+        let sameRole = terms(for: role)
+        guard sameRole.count > 1, sameRole.contains(where: { !courses(in: $0.id).isEmpty }) else { return sameRole }
+        return sameRole.filter { term in
             guard let content = termContents[term.id], content.name == "我的学期",
-                  content.courses.isEmpty, content.exams.isEmpty,
-                  content.totalWeeks == 20, content.periods == Self.defaultPeriods else { return true }
+                  content.courses.isEmpty, content.exams.isEmpty, content.totalWeeks == 20,
+                  content.periods == Self.defaultPeriods else { return true }
             return false
         }
     }
-    func systemTermID(at date: Date) -> String {
-        TermSelection.preferred(in: systemTerms, on: date)?.id ?? activeTermID
+
+    func systemTermID(at date: Date, role: ScheduleRole) -> String? {
+        TermSelection.preferred(in: systemTerms(for: role), on: date)?.id
     }
 
-    /// 今日已结束的课程仍可展开。明天若跨学期，按上课当天的学期选课。
-    func systemAgendaOccurrences(at date: Date) -> [CourseOccurrence] {
+    func systemTermID(at date: Date) -> String {
+        systemTermID(at: date, role: activeRole) ?? activeTermID
+    }
+
+    /// Only resolve overlaps within each role. A teaching semester never
+    /// shadows the same person's student timetable or suppresses its reminders.
+    func systemAgendaOccurrences(at date: Date, role: ScheduleRole) -> [CourseOccurrence] {
         guard !termContents.isEmpty else { return [] }
         let day = ScheduleRules.calendar.startOfDay(for: date)
-        if let cached = agendaCache, cached.day == day { return cached.courses }
-        let items = TermSelection.agendaOccurrences(in: systemTerms, from: day) { occurrences(in: $0) }
-        agendaCache = (day, items)
+        if let cached = agendaCache[role], cached.day == day { return cached.courses }
+        let items = TermSelection.agendaOccurrences(in: systemTerms(for: role), from: day) { occurrences(in: $0) }
+        agendaCache[role] = (day, items)
         return items
     }
 
+    func systemAgendaOccurrences(at date: Date) -> [CourseOccurrence] {
+        systemAgendaOccurrences(at: date, role: activeRole)
+    }
+
     func systemReminderOccurrences(at date: Date) -> [CourseOccurrence] {
-        systemAgendaOccurrences(at: date).filter { $0.end > date }
+        ScheduleRole.allCases.flatMap { systemAgendaOccurrences(at: date, role: $0) }
+            .filter { $0.end > date }.sorted(by: ScheduleRules.chronological)
+    }
+
+    func widgetPayloads(at date: Date) -> [ScheduleRole: SystemSnapshot.Payload] {
+        var payloads: [ScheduleRole: SystemSnapshot.Payload] = [:]
+        for role in ScheduleRole.allCases {
+            guard let id = systemTermID(at: date, role: role) else { continue }
+            let content = termContents.filter { $0.value.role == role }
+            let exams = content.flatMap { termID, term in
+                term.exams.compactMap { ExamSession(exam: $0, termID: termID) }.filter { $0.end > date }
+            }
+            var tasks = Self.agendaTasks(from: content)
+            if role == .teacher {
+                tasks = tasks.map { task in
+                    AgendaTask(id: task.id, courseID: task.courseID, courseTitle: task.courseTitle,
+                               title: "授课待办", due: task.due, termID: task.termID)
+                }
+            }
+            payloads[role] = SystemSnapshot.Payload(courses: systemAgendaOccurrences(at: date, role: role),
+                reminderLeadMinutes: reminderMinutes, termID: id, milestones: milestones, exams: exams,
+                appearance: appearance, tasks: tasks, hasSavedCourses: content.values.contains { !$0.courses.isEmpty })
+        }
+        return payloads
     }
 
     @discardableResult
@@ -1241,16 +1331,22 @@ final class PreviewStore {
         guard !isPreview, !storageReadOnly else { return nil }
         syncTask?.cancel()
         let now = Date()
-        AcademicRefreshService.shared.updateLocalTerms(terms)
+        AcademicRefreshService.shared.updateLocalTerms(terms(for: .student))
         let snapshotTerm = systemTermID(at: now)
         let items = systemAgendaOccurrences(at: now)
-        let hasSavedCourses = termContents.values.contains { !$0.courses.isEmpty }
+        let snapshotRole = activeRole
+        let payloads = widgetPayloads(at: now)
         let reminderItems = systemReminderOccurrences(at: now)
         let snapshotLead = reminderMinutes
         let snapshotMilestones = milestones
         let examsByTerm = termContents.mapValues(\.exams)
-        let taskSnapshots = termContents.mapValues(\.courseTasks)
-        let agendaTasks = Self.agendaTasks(from: termContents)
+        let taskSnapshots = termContents.mapValues { term in
+            term.courseTasks.map { value in
+                var task = value
+                if term.role == .teacher { task.title = "授课待办" }
+                return task
+            }
+        }
         let snapshotAppearance = appearance
         let courseRemindersEnabled = reminderPreview
         let endRemindersEnabled = endReminder
@@ -1262,13 +1358,7 @@ final class PreviewStore {
                 try Task.checkCancellation()
             } catch { return }
             do {
-                let now = Date()
-                let examSessions = examsByTerm.flatMap { termID, exams in
-                    exams.compactMap { ExamSession(exam: $0, termID: termID) }.filter { $0.end > now }
-                }
-                try SystemSnapshot.write(items, leadMinutes: snapshotLead, termID: snapshotTerm,
-                                         milestones: snapshotMilestones, exams: examSessions,
-                                         appearance: snapshotAppearance, tasks: agendaTasks, hasSavedCourses: hasSavedCourses)
+                try SystemSnapshot.write(activeRole: snapshotRole, payloads: payloads)
                 WidgetCenter.shared.reloadAllTimelines()
             } catch { errorMessage = error.localizedDescription }
             async let activities: Void = CourseLiveActivities.shared.reconcile(items: items, enabled: activitiesEnabled,
@@ -1358,7 +1448,7 @@ final class PreviewStore {
     /// 把全部学期导出为可存档的格式。
     func makeArchive(exportedAt: Date = Date()) throws -> ScheduleArchive {
         guard !isPreview else { throw ArchiveError.emptySemesterList }
-        let semesters = terms.compactMap { summary -> ArchivedSemester? in
+        let semesters = allTerms.compactMap { summary -> ArchivedSemester? in
             guard let content = termContents[summary.id] else { return nil }
             return ArchivedSemester(
                 id: summary.id,
@@ -1370,13 +1460,14 @@ final class PreviewStore {
                     ArchivedCourse(id: course.id, sourceID: course.sourceID, title: course.title, room: course.room,
                                    teacher: course.teacher, weekday: course.weekday, startPeriod: course.startPeriod,
                                    endPeriod: course.endPeriod, color: course.color.rawValue,
-                                   weeks: course.weeks.sorted(), remindersEnabled: course.remindersEnabled)
+                                   weeks: course.weeks.sorted(), remindersEnabled: course.remindersEnabled, teaching: course.teaching)
                 },
                 exceptions: content.exceptions.map { change in
                     ArchivedException(id: change.id.uuidString, courseID: change.courseID, day: change.day,
                                       cancelled: change.cancelled, start: change.start, end: change.end, room: change.room)
                 },
-                exams: content.exams, courseTasks: content.courseTasks
+                exams: content.exams, courseTasks: content.courseTasks,
+                role: content.role, teachingRecords: content.teachingRecords
             )
         }
         var archive = ScheduleArchive(exportedAt: exportedAt, appVersion: Self.appVersion,
@@ -1406,12 +1497,17 @@ final class PreviewStore {
         // 包括读取失败的原始载荷；副本失败则整个恢复停止。
         try backupBeforeReplacing()
         let oldIssue = storageIssue
+        let previousRole = activeRole
         storageIssue = nil
         guard commitBatch({
             termContents = restored
             // Use the same selection as Today and widgets. A later, empty
             // first-launch placeholder must not cover an imported semester.
-            activeTermID = systemTermID(at: now)
+            let role = restored.values.contains(where: { $0.role == previousRole }) ? previousRole
+                : (validated.semesters.first?.role ?? .student)
+            activeTermID = systemTermID(at: now, role: role) ?? validated.semesters[0].id
+            academicReceipt = nil
+            academicTransactionID = nil
             milestones = validated.milestones
             selectedWeek = min(totalWeeks, max(1, ScheduleRules.week(on: now, semesterStart: semesterStart)))
         }) else {
@@ -1419,6 +1515,7 @@ final class PreviewStore {
             throw CocoaError(.fileWriteUnknown)
         }
         originalRecoveryData = nil; errorMessage = nil
+        if previousRole != activeRole { roleNavigationRevision += 1 }
     }
 
     func restoreSemester(_ semester: ArchivedSemester) throws {
@@ -1427,11 +1524,13 @@ final class PreviewStore {
             throw ArchiveError.tooManySemesters(termContents.count + 1)
         }
         let content = try Self.decodeTerm(semester)
+        let previousRole = activeRole
         try backupBeforeReplacing()
         guard commitBatch({
             termContents[semester.id] = content
             if activeTermID == semester.id { selectedWeek = min(content.totalWeeks, max(1, selectedWeek)) }
         }) else { throw CocoaError(.fileWriteUnknown) }
+        if previousRole != activeRole { roleNavigationRevision += 1 }
     }
 
     private static func decodeTerm(_ term: ArchivedSemester) throws -> TermContent {
@@ -1449,6 +1548,7 @@ final class PreviewStore {
                 teacher: archived.teacher, weekday: archived.weekday, startPeriod: archived.startPeriod,
                 endPeriod: archived.endPeriod, startTime: start.start, endTime: end.end,
                 color: CourseColor(rawValue: archived.color) ?? .blue, weeks: Set(archived.weeks))
+            course.teaching = archived.teaching
             course.sourceID = archived.sourceID
             course.remindersEnabled = archived.remindersEnabled
             return course
@@ -1460,6 +1560,8 @@ final class PreviewStore {
         var content = TermContent(name: term.name, startDate: ScheduleRules.calendar.startOfDay(for: term.startDate), totalWeeks: term.totalWeeks,
             periods: periods, courses: courses, exceptions: exceptions, exams: term.exams, courseTasks: term.courseTasks)
         content.calendarConfirmed = true
+        content.role = term.role
+        content.teachingRecords = term.teachingRecords
         guard isValid(content) else { throw CocoaError(.fileReadCorruptFile) }
         return content
     }
@@ -1531,6 +1633,7 @@ final class PreviewStore {
             exceptions: []
         )
         content.calendarConfirmed = true
+        content.role = activeRole
         return commitBatch({
             termContents[id] = content
             if select {
@@ -1545,10 +1648,11 @@ final class PreviewStore {
     func deleteTerm(_ id: String, now: Date = Date()) -> Bool {
         guard !storageReadOnly, termContents.count > 1, termContents[id] != nil else { return false }
         do { try backupBeforeReplacing() } catch { errorMessage = "无法备份原学期，未删除。"; return false }
+        let role = activeRole
         return commitBatch {
             termContents.removeValue(forKey: id)
             if activeTermID == id {
-                activeTermID = TermSelection.afterRemoving(id, from: terms, on: now)?.id
+                activeTermID = TermSelection.afterRemoving(id, from: terms(for: role), on: now)?.id
                     ?? termContents.keys.sorted().first ?? ""
                 selectedWeek = min(totalWeeks, max(1, ScheduleRules.week(on: now, semesterStart: semesterStart)))
             }
@@ -1570,6 +1674,7 @@ final class PreviewStore {
         guard !storageReadOnly, var content = termContents[target], content.courses.contains(where: { $0.id == id }) else { return false }
         do { try backupBeforeReplacing() } catch { errorMessage = "无法保留课程副本，未删除。"; return false }
         content.courses.removeAll { $0.id == id }
+        content.teachingRecords.removeAll { $0.courseID == id }
         content.exceptions.removeAll { $0.courseID == id }
         content.courseTasks.removeAll { $0.courseID == id }
         return commitBatch { termContents[target] = content }
@@ -1596,7 +1701,8 @@ final class PreviewStore {
 
     /// The transaction marker and the updated term always share a single local save.
     func commitAcademicEdit(_ edit: AcademicEdit) throws {
-        guard !storageReadOnly, pendingCloudConflict == nil, termContents[edit.termID] == edit.before,
+        guard !storageReadOnly, pendingCloudConflict == nil, edit.previousTransactionID == academicTransactionID,
+              termContents[edit.termID] == edit.before,
               Self.isValid(edit.after) else { throw AcademicEditFailure("本机数据发生了变化，请重新核对。") }
         try backupBeforeReplacing()
         guard commitBatch({
@@ -1649,7 +1755,7 @@ final class PreviewStore {
     /// - Returns: 实际写入的课程数。少于输入数量说明有课程被跳过，调用方应当提示用户。
     @discardableResult
     func applyImport(_ imported: [ParsedCourse]) -> Int {
-        guard !storageReadOnly, !imported.isEmpty else { return 0 }
+        guard !storageReadOnly, activeRole == .student, !imported.isEmpty else { return 0 }
         // 确认之前作息或周数可能改变，写入前再做一次边界校验。
         let reviewed = makeImportPlan(ParseOutcome(courses: imported))
         let byIndex = Dictionary(uniqueKeysWithValues: periods.map { ($0.id, $0) })

@@ -21,19 +21,32 @@ struct CourseDetailView: View {
     /// A sync or an edit can arrive while the confirmation is open.
     private struct Removal: Equatable {
         let termID: String
+        let role: ScheduleRole
         let course: DemoCourse
         let tasks: [CourseTask]
         let adjustments: [CourseException]
+        let records: [TeachingRecord]
+
+        var warning: String {
+            var parts = ["全部课次"]
+            if !tasks.isEmpty { parts.append("\(tasks.count) 项关联待办") }
+            if !records.isEmpty { parts.append("\(records.count) 份备课记录") }
+            let scope = parts.joined(separator: "、")
+            let tip = parts.count == 1 ? "只想停这一次课，可在「更多」里选择「单次停课或调课」。" : ""
+            return "将删除「\(course.title)」本学期的\(scope)。\(tip)"
+        }
     }
 
     private var removal: Removal? {
         guard let original, let term = store.termContents[termID] else { return nil }
-        return Removal(termID: termID, course: original,
+        return Removal(termID: termID, role: term.role, course: original,
                        tasks: term.courseTasks.filter { $0.courseID == courseID },
-                       adjustments: term.exceptions.filter { $0.courseID == courseID })
+                       adjustments: term.exceptions.filter { $0.courseID == courseID },
+                       records: term.teachingRecords.filter { $0.courseID == courseID })
     }
 
     private var termID: String { linkedTermID ?? store.activeTermID }
+    private var isTeaching: Bool { store.termContents[termID]?.role == .teacher }
     private var courseID: String { systemTarget?.courseID ?? course.sourceID ?? course.id }
     private var original: DemoCourse? { store.course(withID: courseID, in: termID) }
     private var target: CourseDeepLink.Target? {
@@ -118,9 +131,7 @@ struct CourseDetailView: View {
                     else { activityMessage = store.errorMessage ?? "未能删除课程。" }
                 }
             } message: { request in
-                Text(request.tasks.isEmpty
-                     ? "将删除「\(request.course.title)」本学期的全部课次。只想停这一次课，可在「更多」里选择「单次停课或调课」。"
-                     : "将删除「\(request.course.title)」本学期的全部课次和 \(request.tasks.count) 项关联待办。")
+                Text(request.warning)
             }
         }
         .presentationDetents([.large])
@@ -163,6 +174,10 @@ struct CourseDetailView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
+            if !tasksOnly && isTeaching {
+                TeachingJournalSection(course: original, termID: termID,
+                                       occurrenceID: selected?.id ?? target?.occurrenceID)
+            }
             CourseTaskSection(editing: $editingTask, courseID: original.id, termID: termID)
             if !tasksOnly {
                 Section {
@@ -208,7 +223,15 @@ struct CourseDetailView: View {
         let slot = "\(CourseSearch.weekdayName(original.weekday)) · \(original.startTime)–\(original.endTime)"
         LabeledContent("时间", value: slot)
         LabeledContent("地点", value: CourseLivePlan.knownRoom(original.room) ?? "地点待确认")
-        if let teacher = CourseDisplay.teacher(original.teacher) {
+        if isTeaching {
+            if let assignment = original.teaching {
+                if !assignment.groupLabel.isEmpty {
+                    LabeledContent("教学班", value: assignment.groupLabel)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !assignment.campus.isEmpty { LabeledContent("校区", value: assignment.campus) }
+            }
+        } else if let teacher = CourseDisplay.teacher(original.teacher) {
             LabeledContent("教师", value: teacher)
         }
         LabeledContent("周次", value: weeks)

@@ -42,6 +42,9 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunStudentCanCalibrateAndAddCourse
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunDarkRestoreAndBackPreserveEmptyTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunLargeTextAndReducedMotion
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunTeacherCanPrepareLesson
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunTeacherImportsCombinedClassTemplate
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTeachingAndStudyingKeepSameTimeCoursesSeparate
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testInkEmptyTodayOffersBothCourseActions
   )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == campus-style ]]; then

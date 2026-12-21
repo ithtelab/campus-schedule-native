@@ -24,8 +24,12 @@ struct ImportView: View {
     @State private var parseRequest: ParseRequest?
     @State private var plan: ImportPlanner.Plan?
     @State private var mode: Mode = .school
-    @State private var selectedSchool: SchoolEntry?
-    @State private var reconnecting = false
+    private struct SchoolDestination: Identifiable {
+        let id = UUID()
+        let school: SchoolEntry
+        let reconnecting: Bool
+    }
+    @State private var selectedSchool: SchoolDestination?
     @State private var schoolImportResult: String?
     @State private var confirmingDisconnect = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
@@ -62,6 +66,14 @@ struct ImportView: View {
     private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
+        if store.activeRole == .teacher {
+            TeachingImportView(onSaved: { onSaved?(.imported) })
+        } else {
+            studentImport
+        }
+    }
+
+    private var studentImport: some View {
         NavigationStack {
             Group {
                 switch mode {
@@ -95,8 +107,8 @@ struct ImportView: View {
                     apply(finalPlan)
                 } onCancel: { self.plan = nil }
             }
-            .sheet(item: $selectedSchool) { school in
-                AcademicLoginView(school: school, reconnecting: reconnecting) { count in
+            .sheet(item: $selectedSchool) { destination in
+                AcademicLoginView(school: destination.school, reconnecting: destination.reconnecting) { count in
                     query = ""
                     if count > 0 {
                         schoolImportResult = "已导入 \(count) 条安排到「\(store.semesterName)」"
@@ -130,7 +142,7 @@ struct ImportView: View {
             .task {
                 loadDirectory()
                 if !store.isPreview {
-                    refresh.updateLocalTerms(store.terms)
+                    refresh.updateLocalTerms(store.terms(for: .student))
                     refresh.restore()
                     do { try refresh.recoverInterruptedWrite(in: store) }
                     catch { importError = error.localizedDescription }
@@ -201,7 +213,7 @@ struct ImportView: View {
                     if connection.scope.usesHTTP {
                         LabeledContent("连接方式", value: "HTTP · 未加密")
                     }
-                    let term = store.terms.first { $0.id == connection.termID }
+                    let term = store.terms(for: .student).first { $0.id == connection.termID }
                     LabeledContent("绑定学期", value: term?.name ?? connection.term)
                     LabeledContent("更新方式", value: connection.mode == .classrooms ? "仅自动更新教室" : "变更由我确认")
                     LabeledContent("最近成功检查") { Text(connection.checkedAt, format: .dateTime.month().day().hour().minute()) }
@@ -231,9 +243,9 @@ struct ImportView: View {
                             importError = "请先切换到「\(term.name)」再重新登录。"
                             return
                         }
-                        reconnecting = true
-                        selectedSchool = SchoolEntry(name: connection.school, url: connection.scope.entrance.absoluteString,
-                                                     system: nil, confidence: 0)
+                        let school = SchoolEntry(name: connection.school, url: connection.scope.entrance.absoluteString,
+                                                 system: nil, confidence: 0)
+                        selectedSchool = SchoolDestination(school: school, reconnecting: true)
                     }
                     .disabled(refresh.busy || refresh.requiresReconnect(connection))
                     if !refresh.requiresReconnect(connection), !connection.diff.isEmpty
@@ -261,9 +273,8 @@ struct ImportView: View {
 
     private func row(_ entry: SchoolEntry) -> some View {
         Button {
-            reconnecting = false
             schoolImportResult = nil
-            selectedSchool = entry
+            selectedSchool = SchoolDestination(school: entry, reconnecting: false)
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.name)

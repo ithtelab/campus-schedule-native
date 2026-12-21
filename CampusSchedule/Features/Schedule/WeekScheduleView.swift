@@ -1,5 +1,23 @@
 import SwiftUI
 
+extension TeachingAssignment {
+    var weekTask: String? { taskCode.isEmpty ? nil : "任务号 \(taskCode)" }
+    var weekCaption: String { CourseDisplay.details([groupLabel, weekTask]) }
+}
+
+extension CourseDisplay {
+    /// 单次调课可能已把新校区写进地点，此时不能再拼上原校区。
+    static func weekCampus(_ teaching: TeachingAssignment?, room: String) -> String? {
+        guard let campus = teaching?.campus, !campus.isEmpty,
+              !room.contains(campus), !room.contains("校区") else { return nil }
+        return campus
+    }
+
+    static func weekLocation(_ room: String, teaching: TeachingAssignment?) -> String {
+        details([weekCampus(teaching, room: room), room])
+    }
+}
+
 struct WeekScheduleView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -17,6 +35,7 @@ struct WeekScheduleView: View {
     @State private var showingEditor = false
     @State private var importDestination: AcademicImportDestination?
     @State private var showingSearch = false
+    @State private var roleSwitchError: String?
     private let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
     private struct DaySelection: Identifiable {
@@ -82,6 +101,7 @@ struct WeekScheduleView: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Menu {
+                        roleChoices
                         // 学期切换放在这里：课表上看到的是哪个学期，是使用中最常需要确认的事。
                         if store.terms.count > 1 {
                             Menu("切换学期", systemImage: "square.stack") {
@@ -130,6 +150,36 @@ struct WeekScheduleView: View {
                 ImportView(showChangesOnOpen: destination == .changes)
             }
             .sheet(isPresented: $showingSearch) { CourseSearchView() }
+            .alert("未能切换课表", isPresented: Binding(
+                get: { roleSwitchError != nil }, set: { if !$0 { roleSwitchError = nil } }
+            )) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text(roleSwitchError ?? "")
+            }
+        }
+    }
+
+    @ViewBuilder private var roleChoices: some View {
+        if store.hasBothRoles {
+            Section("切换身份") {
+                ForEach(ScheduleRole.allCases, id: \.self) { role in
+                    Button {
+                        guard role != store.activeRole else { return }
+                        if !store.switchRole(role) {
+                            roleSwitchError = store.errorMessage ?? "请检查学期设置后再试。"
+                        }
+                    } label: {
+                        if role == store.activeRole {
+                            Label(role.title, systemImage: "checkmark")
+                        } else {
+                            Text(role.title)
+                        }
+                    }
+                    .disabled(store.storageReadOnly)
+                    .accessibilityIdentifier("schedule.role.\(role.rawValue)")
+                }
+            }
         }
     }
 
@@ -142,11 +192,13 @@ struct WeekScheduleView: View {
                 .id(week)
                 .padding(.top, 5)
             }
-            if store.terms.count > 1 {
-                Text(store.semesterName)
+            if store.hasBothRoles || store.terms.count > 1 {
+                let viewing = CourseDisplay.details([store.hasBothRoles ? store.activeRole.title : nil,
+                                                     store.terms.count > 1 ? store.semesterName : nil])
+                Text(viewing)
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     .lineLimit(1).padding(.top, 7)
-                    .accessibilityLabel("正在查看 \(store.semesterName)")
+                    .accessibilityLabel("正在查看 \(viewing)")
             }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
@@ -300,15 +352,16 @@ struct WeekScheduleView: View {
                     }
             }
             VStack(spacing: 9) {
-                Text("还没有课程").font(.title2.weight(.bold))
-                Text("从教务系统导入，或手动添加第一门课。")
+                let teaching = store.activeRole == .teacher
+                Text(teaching ? "还没有授课安排" : "还没有课程").font(.title2.weight(.bold))
+                Text(teaching ? "从模板导入授课安排，或手动添加第一门课。" : "从教务系统导入，或手动添加第一门课。")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 12))
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
-                    Button("导入课表") {
+                    Button(teaching ? "导入模板" : "导入课表") {
                         if !store.beginCalendarIfNeeded(.school) { importDestination = .sources }
                     }
                         .buttonStyle(WeekEntryStyle(primary: true))
@@ -467,17 +520,19 @@ struct WeekScheduleView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(CampusPressStyle())
-        .accessibilityLabel([days[course.weekday], course.title, "\(course.startTime)至\(course.endTime)",
-                             roomText(course), CourseDisplay.teacher(course.teacher) ?? "", course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
-                             conflict ? "时间冲突" : "", status]
-            .filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityLabel(CourseDisplay.details([days[course.weekday], course.title, course.teaching?.weekCaption,
+            "\(course.startTime)至\(course.endTime)", roomText(course),
+            store.activeRole == .teacher ? nil : CourseDisplay.teacher(course.teacher),
+            course.wasRescheduled ? "调课" : course.weekPattern.badge,
+            conflict ? "时间冲突" : nil, status], separator: "，"))
         .accessibilityHint("查看课程详情")
         .accessibilityIdentifier("schedule.course.\(course.id)")
         .offset(y: bounds.top)
     }
 
     private func roomText(_ course: DemoCourse) -> String {
-        let location = CourseDisplay.room(course.shortRoom) ?? "地点待确认"
+        let location = CourseDisplay.weekLocation(CourseDisplay.room(course.shortRoom) ?? "地点待确认",
+                                                  teaching: course.teaching)
         guard course.wasRescheduled, let original = CourseDisplay.room(course.originalRoom),
               ScheduleRules.needsMove(from: original, to: course.room) == true else {
             return location
@@ -609,10 +664,9 @@ struct WeekScheduleView: View {
         let stacked = typeSize >= .xxLarge
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                              : AnyLayout(HStackLayout(spacing: 12))
-        let note = [active ? "上课中" : "", conflict ? "时间冲突" : "",
-                    course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
-                    CourseDisplay.teacher(course.teacher) ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let note = CourseDisplay.details([active ? "上课中" : nil, conflict ? "时间冲突" : nil,
+            course.wasRescheduled ? "调课" : course.weekPattern.badge,
+            store.activeRole == .teacher ? course.teaching?.weekTask : CourseDisplay.teacher(course.teacher)])
         return HStack(spacing: 8) {
             layout {
                 if stacked {
@@ -631,6 +685,9 @@ struct WeekScheduleView: View {
                     HStack(spacing: 6) {
                         if usesCourseColors { Circle().fill(course.color.accentColor).frame(width: 7, height: 7) }
                         Text(course.title).font(.headline)
+                    }
+                    if let group = course.teaching?.groupLabel, !group.isEmpty {
+                        Text(group).font(.subheadline.weight(.semibold))
                     }
                     Text(roomText(course)).font(.subheadline)
                     if !note.isEmpty { Text(note).font(.caption).foregroundStyle(DesignSystem.inkNote) }
@@ -656,6 +713,9 @@ struct WeekScheduleView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(course.title).font(.subheadline.weight(.semibold))
+                            if let caption = course.teaching?.weekCaption, !caption.isEmpty {
+                                Text(caption).font(.subheadline)
+                            }
                             Text("\(days[course.weekday]) · \(course.startTime)–\(course.endTime) · \(roomText(course))")
                                 .font(.caption).foregroundStyle(DesignSystem.inkNote)
                             if plan.conflictIDs.contains(course.id) {
