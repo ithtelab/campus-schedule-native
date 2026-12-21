@@ -911,8 +911,17 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "first-run-calendar-dark")
         back.tap()
         XCTAssertTrue(student.waitForExistence(timeout: 8))
+        let teacher = app.buttons["firstRun.teacher"]
+        reveal(teacher, in: app)
+        teacher.tap()
+        XCTAssertTrue(app.navigationBars["授课安排"].waitForExistence(timeout: 8))
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        back.tap()
+        XCTAssertTrue(student.waitForExistence(timeout: 8))
         app.buttons["firstRun.skip"].tap()
         XCTAssertTrue(app.buttons["schedule.empty.import"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(app.buttons["schedule.empty.import"].label, "导入课表")
+        XCTAssertTrue(app.staticTexts["还没有课程"].exists, "Previewing teacher mode must not change the active calendar")
         XCTAssertFalse(app.buttons["schedule.focus"].exists)
     }
 

@@ -84,6 +84,18 @@ final class AcademicRefreshService {
         inMemory = testingInMemory
     }
 
+    #if targetEnvironment(simulator)
+    /// A simulator fixture never reaches URLSession, the Keychain or the notification center.
+    @ObservationIgnored var responseForTesting: String?
+    #endif
+
+    private func canReadPage(for store: PreviewStore) -> Bool {
+        #if targetEnvironment(simulator)
+        if inMemory { return store.isPreview && responseForTesting != nil }
+        #endif
+        return !inMemory && !store.isPreview
+    }
+
     func updateLocalTerms(_ terms: [TermSummary]) {
         guard localTerms != terms else { return }
         localTerms = terms
@@ -145,7 +157,7 @@ final class AcademicRefreshService {
                  numbering: AcademicSystemProfile.WeekdayNumbering, cookies: [AcademicRefreshCookie],
                  baseline: Set<ParsedCourse>, mode: AcademicCheckMode, retentionDays: Int,
                  notificationsEnabled: Bool, pageHTML: String, reconnecting: Bool, store: PreviewStore) async -> Bool {
-        guard !busy, !store.storageReadOnly, !store.isPreview, !inMemory else {
+        guard !busy, !store.storageReadOnly, canReadPage(for: store) else {
             message = "已有教务检查正在进行，或当前无法修改课表。请稍后重试。"
             return false
         }
@@ -188,7 +200,7 @@ final class AcademicRefreshService {
                 Self.verified(pageHTML, scope: scope, school: school, keyData: key, weeks: term.totalWeeks,
                               numbering: numbering, rows: baseline)
             }.value
-            let repeated = try await Self.fetch(candidate)
+            let repeated = try await fetch(candidate)
             try Task.checkCancellation()
             guard revision == currentRevision, store.termContents[term.id] == local, store.activeTermID == term.id,
                   !requiresReconnect(candidate) else { throw RefreshError.changed }
@@ -266,7 +278,7 @@ final class AcademicRefreshService {
     }
 
     func check(force: Bool = false, store: PreviewStore) async {
-        guard !busy, !store.storageReadOnly, !store.isPreview, !inMemory else { return }
+        guard !busy, !store.storageReadOnly, canReadPage(for: store) else { return }
         updateLocalTerms(store.terms(for: .student))
         restore()
         do { try recoverInterruptedWrite(in: store) }
@@ -281,7 +293,7 @@ final class AcademicRefreshService {
         do {
             active.attemptedAt = now
             try save(active)
-            let fetched = try await Self.fetch(active)
+            let fetched = try await fetch(active)
             try Task.checkCancellation()
             guard revision == currentRevision, !requiresReconnect(active),
                   active.expires > Date(), connection?.id == active.id else { return }
@@ -605,6 +617,7 @@ final class AcademicRefreshService {
     }
 
     private func alertIfAllowed(revision currentRevision: UUID, appliedCount: Int) async {
+        guard !inMemory else { return }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard revision == currentRevision, !Task.isCancelled, connection?.notificationsEnabled == true,
@@ -616,12 +629,18 @@ final class AcademicRefreshService {
         try? await center.add(UNNotificationRequest(identifier: Self.changeNoticeID, content: content, trigger: nil))
     }
 
-    private static func fetch(_ active: Connection) async throws -> Fetched {
+    private func fetch(_ active: Connection) async throws -> Fetched {
         let now = Date()
         guard let scope = AcademicRefreshScope(entrance: active.scope.entrance, page: active.scope.page),
               scope == active.scope, AcademicVerifiedSource.permitsReuse(scope) else { throw RefreshError.notReplayable }
         let cookies = active.cookies.filter { $0.isUsable(in: scope, now: now) }
         guard active.expires > now, !cookies.isEmpty else { throw RefreshError.needsLogin }
+        #if targetEnvironment(simulator)
+        if inMemory, let page = responseForTesting {
+            return try await Self.parseResponse(page, active: active, scope: scope)
+        }
+        #endif
+        guard !inMemory else { throw RefreshError.unavailable }
         var request = URLRequest(url: scope.page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         request.setValue(WebContentCollector.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(cookies.sorted { $0.path.count > $1.path.count }.map { "\($0.name)=\($0.value)" }.joined(separator: "; "),
@@ -653,6 +672,10 @@ final class AcademicRefreshService {
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: gb18030) else {
             throw RefreshError.notReplayable
         }
+        return try await Self.parseResponse(html, active: active, scope: scope)
+    }
+
+    private static func parseResponse(_ html: String, active: Connection, scope: AcademicRefreshScope) async throws -> Fetched {
         let numbering = AcademicSystemProfile.WeekdayNumbering(rawValue: active.numbering) ?? .automatic
         let school = active.school, weeks = active.totalWeeks, key = active.signingScope
         return try await Task.detached(priority: .utility) {

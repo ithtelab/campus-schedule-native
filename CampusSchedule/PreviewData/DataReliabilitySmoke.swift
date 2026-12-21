@@ -3,7 +3,7 @@ import Foundation
 
 /// 只由 CI 环境变量触发；实例为纯内存，不加载或写入用户 SwiftData。
 @MainActor enum DataReliabilitySmoke {
-    static func run() -> String {
+    static func run() async -> String {
         var failures: [String] = []
         func check(_ condition: Bool, _ name: String) { if !condition { failures.append(name) } }
         let store = PreviewStore(testingInMemory: true)
@@ -141,10 +141,10 @@ import Foundation
         checkExceptionRestoration(check)
         checkWeekTimetable(check)
         checkInitialCalendar(check)
-        AcademicReliabilitySmoke.run(check)
+        await AcademicReliabilitySmoke.run(check)
         TeachingReliabilitySmoke.run(check)
         TodayAgendaSmoke.run(check)
-        return failures.isEmpty ? "PASS: in-memory store import identities, week sets, target checks, academic commit and read protection" : "FAIL: " + failures.joined(separator: ", ")
+        return failures.isEmpty ? "PASS: import identities, calendar drafts, role isolation, restore, WebKit extraction, academic replay, room updates, undo, expired sessions and read protection" : "FAIL: " + failures.joined(separator: ", ")
     }
 
     private static func checkInitialCalendar(_ check: (Bool, String) -> Void) {

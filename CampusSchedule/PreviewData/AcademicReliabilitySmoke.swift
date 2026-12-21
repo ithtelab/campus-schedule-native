@@ -1,5 +1,6 @@
 #if targetEnvironment(simulator)
 import Foundation
+import WebKit
 
 /// Use the same change resolution, course projections and transaction guards
 /// as the app. No network, files, notifications or keychain are involved.
@@ -8,7 +9,8 @@ import Foundation
     private typealias Connection = AcademicRefreshService.Connection
     private enum Missing: Error { case fixture, connection, review, candidate }
 
-    static func run(_ check: Check) {
+    static func run(_ check: Check) async {
+        do { try await checkPageRoundTrip(check) } catch { check(false, "academic web collector and re-read") }
         do { try checkReview(check) } catch { check(false, "academic review setup or commit") }
         do { try checkIgnoredAdditions(check) } catch { check(false, "academic ignored addition setup or commit") }
         do { try checkConflicts(check) } catch { check(false, "academic conflict setup") }
@@ -22,6 +24,80 @@ import Foundation
     private static func row(_ room: String, weeks: Set<Int> = [7, 8, 9]) -> ParsedCourse {
         ParsedCourse(title: "数学", teacher: "陈老师", room: room, weekday: 0,
                      startPeriod: 1, endPeriod: 2, weeks: weeks)
+    }
+
+    /// Read a real WebKit DOM, then exercise the user-facing consent, replay,
+    /// update, undo and renewal paths. Only the independent server reply is stubbed.
+    private static func checkPageRoundTrip(_ check: Check) async throws {
+        let fixture = try Fixture()
+        let store = fixture.store, service = fixture.refresh
+        let saved = try fixture.connection()
+        service.disconnect()
+        guard let term = store.terms.first else { throw Missing.fixture }
+        let json = #"{"studentId":"S42","termId":"2026-1","courses":[{"teachingTaskId":"Task-A","kcmc":"数学","xqj":1,"jcs":1,"jce":2,"zcd":"7-9","xm":"陈老师","cdmc":"A302"}]}"#
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let browser = WKWebView(frame: .zero, configuration: configuration)
+        browser.loadHTMLString("<html><body><pre>\(json)</pre></body></html>", baseURL: nil)
+        var document: String?
+        for _ in 0..<140 {
+            if !browser.isLoading, let html = try? await WebContentCollector.collect(from: browser),
+               html.contains("Task-A") { document = html; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard let document else { return check(false, "could not collect the offline WKWebView fixture") }
+        let parsed = AcademicSystemProfile.parsePage(document, totalWeeks: term.totalWeeks)
+        let baseline = Set(parsed.courses)
+        guard parsed.warnings.isEmpty, baseline == [row("A302")] else {
+            return check(false, "rendered JSON document must parse to the complete known course")
+        }
+        let changed = json.replacingOccurrences(of: "A302", with: "B205")
+        let before = store.termContents
+        func connect(_ mode: AcademicCheckMode, renew: Bool = false) async -> Bool {
+            await service.connect(school: saved.school, term: term, scope: saved.scope, numbering: .automatic,
+                cookies: saved.cookies, baseline: baseline, mode: mode, retentionDays: 90, notificationsEnabled: false,
+                pageHTML: document, reconnecting: renew, store: store)
+        }
+        service.responseForTesting = changed
+        let acceptedMismatch = await connect(.classrooms)
+        check(!acceptedMismatch && service.connection == nil && store.termContents == before,
+              "reject a second read that differs from what the user just saw")
+        service.responseForTesting = json
+        let connected = await connect(.classrooms)
+        guard connected, let initial = service.connection, initial.mode == .classrooms else {
+            return check(false, "a verified WebKit page agrees with the raw JSON repeat read")
+        }
+        check(initial.retentionDays == 90 && !initial.notificationsEnabled && initial.diff.isEmpty,
+              "remember explicit retention and notification choices independently")
+        service.responseForTesting = changed
+        await service.check(store: store)
+        check(store.termContents == before, "no unsolicited second check before the interval")
+        await service.check(force: true, store: store)
+        check(fixture.rooms().suffix(2) == ["B205", "B205"] && service.canUndo(in: store)
+              && service.connection?.diff.isEmpty == true && store.courseTasks.first?.title == "交报告",
+              "refresh applies only a verified future room and preserves the local task")
+        check(service.undo(in: store) && store.termContents == before,
+              "undo restores the exact local semester after an automatic update")
+        await service.check(force: true, store: store)
+        check(store.termContents == before && service.connection?.diff.isEmpty == false,
+              "a repeated response cannot silently redo the user's undo")
+        service.responseForTesting = #"<form><input type="password" name="password"></form>"#
+        await service.check(force: true, store: store)
+        check(service.connection?.needsLogin == true && service.connection?.cookies.isEmpty == true
+              && store.termContents == before, "login expiry clears the session and keeps the timetable")
+        service.responseForTesting = json
+        let reconnected = await connect(.review, renew: true)
+        check(reconnected && service.connection?.id == initial.id && service.connection?.mode == .review
+              && service.connection?.needsLogin == false && store.termContents == before,
+              "renew the same account and term without importing another copy")
+        service.responseForTesting = changed
+        await service.check(force: true, store: store)
+        check(service.connection?.diff.isEmpty == false && store.termContents == before,
+              "manual review must never write a verified room without confirmation")
+        service.responseForTesting = changed.replacingOccurrences(of: "S42", with: "S43")
+        await service.check(force: true, store: store)
+        check(service.connection?.needsLogin == true && service.connection?.cookies.isEmpty == true
+              && store.termContents == before, "refuse a different account even with identical course labels")
     }
 
     private static func verified(_ rows: Set<ParsedCourse>) -> AcademicVerifiedSource {

@@ -355,8 +355,9 @@ struct RootView: View {
     private func runSmokeChecksIfRequested() async {
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] == "data-reliability" {
-                try? DataReliabilitySmoke.run().write(to: URL.documentsDirectory.appendingPathComponent("data-reliability-smoke.txt"),
-                                                     atomically: true, encoding: .utf8)
+                let result = await DataReliabilitySmoke.run()
+                try? result.write(to: URL.documentsDirectory.appendingPathComponent("data-reliability-smoke.txt"),
+                                  atomically: true, encoding: .utf8)
                 return
             }
             if ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] == "clean" {

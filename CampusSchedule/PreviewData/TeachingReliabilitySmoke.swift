@@ -7,12 +7,62 @@ import Foundation
     typealias Check = (Bool, String) -> Void
 
     static func run(_ check: Check) {
+        do { try checkCalendarDraft(check) } catch { check(false, "calendar draft and first restore") }
         checkRoles(check)
         checkRemovingRole(check)
         do { try checkRoleRestoration(check) } catch { check(false, "restore a former student timetable") }
         do { try checkImport(check) } catch { check(false, "teaching template preview or commit") }
         checkJournal(check)
         do { try checkProjections(check) } catch { check(false, "teaching widget projection") }
+    }
+
+    private static func checkCalendarDraft(_ check: Check) throws {
+        let store = PreviewStore(testingInMemory: true)
+        let start = store.semesterStart, id = store.activeTermID
+        let blank = PreviewStore.TermContent(name: "我的学期", startDate: start, totalWeeks: 16,
+                                             periods: PreviewStore.defaultPeriods, courses: [])
+        store.termContents = [id: blank]
+        let revision = store.roleNavigationRevision
+        guard let tentative = store.calendarDraft(for: .teacher, replacingFirstPlaceholder: true) else {
+            return check(false, "first role draft setup")
+        }
+        check(tentative.id == id && tentative.content.role == .teacher && store.termContents == [id: blank]
+              && store.activeRole == .student && store.roleNavigationRevision == revision,
+              "previewing a teacher calendar must leave the first launch untouched")
+        let exam = Exam(id: "before-setup", courseTitle: "技能考试", date: store.date(week: 10),
+                        startTime: "10:00", endTime: "11:00")
+        store.termContents[id]?.exams = [exam]
+        check(!store.commitCalendar(tentative) && store.activeRole == .student && store.exams == [exam],
+              "an exam added during setup protects the student calendar from a stale draft")
+        guard let settings = store.calendarDraft(for: .student) else {
+            return check(false, "calendar with an exam")
+        }
+        let newStart = store.date(week: 2)
+        check(settings.content.canCalibrateInIntroduction && store.commitCalendar(settings, start: newStart,
+              weeks: 21, periods: blank.periods) && store.semesterStart == newStart && store.exams == [exam]
+              && store.termContents[id]?.calendarConfirmed == true,
+              "first calendar change keeps the absolute date of an exam entered first")
+        guard let other = store.calendarDraft(for: .teacher) else {
+            return check(false, "second role preview")
+        }
+        let original = store.termContents
+        check(other.id != id && store.activeTermID == id && store.terms(for: .teacher).isEmpty
+              && !store.commitCalendar(other, start: newStart, weeks: 0, periods: blank.periods)
+              && store.termContents == original && store.roleNavigationRevision == revision,
+              "an invalid calendar or a cancelled second role never commits an empty timetable")
+
+        let both = fixture()
+        guard let emptyID = both.terms(for: .student).first?.id else {
+            return check(false, "restoration role fixture")
+        }
+        both.termContents[emptyID] = blank
+        let backup = try both.archiveForTesting()
+        let fresh = PreviewStore(testingInMemory: true)
+        fresh.termContents = [fresh.activeTermID: blank]
+        try fresh.restore(from: backup, now: both.date(week: 8))
+        check(fresh.hasBothRoles && fresh.activeRole == .teacher && fresh.activeTermID == both.activeTermID
+              && fresh.courses == both.courses && fresh.terms(for: .student).count == 1,
+              "an empty student placeholder must not hide recovered teaching data")
     }
 
     // Both calendars deliberately have the same dates, course ID, title and times.
