@@ -32,8 +32,8 @@ private struct CampusWindowContent: View {
     var body: some View {
         Group {
             #if targetEnvironment(simulator)
-            if store.isPreview, ProcessInfo.processInfo.environment["CAMPUS_UI_ACADEMIC_REVIEW"] == "1" {
-                AcademicReliabilitySmoke.ReviewScenario()
+            if store.isPreview, let test = ProcessInfo.processInfo.environment["CAMPUS_UI_ACADEMIC_REVIEW"] {
+                AcademicReliabilitySmoke.ReviewScenario(connectionOnly: test == "removed")
             } else if ProcessInfo.processInfo.environment["CAMPUS_INK_GALLERY"] != nil {
                 InkSymbolGallery()
             } else if ProcessInfo.processInfo.environment["CAMPUS_LIVE_PREVIEW"] != nil {
@@ -352,7 +352,7 @@ struct RootView: View {
         switch screen {
         case .week: WeekScheduleView()
         case .today: TodayView(permitsPreviewSheets: courseNavigationRevision == 0)
-        case .settings: SettingsView(appearance: $appearance)
+        case .settings: SettingsView(appearance: $appearance, academicConnection: store.isPreview ? nil : .shared)
         }
     }
 

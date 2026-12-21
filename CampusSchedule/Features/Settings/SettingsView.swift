@@ -10,6 +10,7 @@ struct SettingsView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var appearance: AppAppearance
+    let academicConnection: AcademicRefreshService?
     @State private var path = NavigationPath()
     @State private var academic = false
     @State private var terms = false
@@ -230,8 +231,7 @@ struct SettingsView: View {
                     Label("导出到日历", systemImage: "calendar.badge.plus")
                 }
             }
-            if !store.isPreview {
-                let refresh = AcademicRefreshService.shared
+            if let refresh = academicConnection {
                 if refresh.connection != nil || refresh.unreadableConnection {
                     Section("学生教务连接") {
                         if let connection = refresh.connection {
@@ -239,7 +239,7 @@ struct SettingsView: View {
                             if let id = connection.termID, let term = store.termContents[id], term.role == .student {
                                 LabeledContent("绑定学期", value: term.name)
                             } else {
-                                Text("原学生学期已不在课表中，教务检查已暂停。")
+                                Text("找不到绑定的学生学期，教务检查已暂停。")
                                     .font(.footnote).foregroundStyle(.secondary)
                             }
                         }
@@ -252,8 +252,6 @@ struct SettingsView: View {
         .background(DesignSystem.inkCanvas)
         .navigationTitle("课表管理")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if !store.isPreview { AcademicRefreshService.shared.restore() }
-        }
+        .onAppear { academicConnection?.restore() }
     }
 }

@@ -93,6 +93,7 @@ struct AcademicStatusNotice: View {
 /// A connection belongs to this device. The last student semester may have
 /// been removed or replaced, so its controls must also work while teaching.
 struct AcademicDisconnectButton: View {
+    @Environment(PreviewStore.self) private var store
     let refresh: AcademicRefreshService
     @State private var confirmation: Request?
     @State private var problem: String?
@@ -127,7 +128,7 @@ struct AcademicDisconnectButton: View {
                             problem = "教务连接已变更，请重新确认。"
                             return
                         }
-                        refresh.disconnect()
+                        refresh.disconnect(in: store)
                         if request != nil { problem = refresh.message ?? "未能清除教务会话，请重试。" }
                     }, secondaryButton: .cancel(Text("取消")))
             }

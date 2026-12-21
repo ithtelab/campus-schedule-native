@@ -71,7 +71,7 @@ struct AcademicConsentView: View {
                     Text("教务更新方式")
                 } footer: {
                     if checking {
-                        Text("验证通过后，打开 App 或系统允许后台运行时检查。学校可能提前要求重新登录。")
+                        Text("验证通过后，通常每隔 6 小时检查一次。打开 App 时会补查，后台时间由系统安排。学校可能提前要求重新登录。")
                     }
                 }
                 if checking {
@@ -90,7 +90,7 @@ struct AcademicConsentView: View {
                         Toggle("有教务变化时通知我", isOn: $draft.notify)
                             .accessibilityIdentifier("academic.consent.notify")
                     } footer: {
-                        Text("登录会话只存本机钥匙串，不保存密码，也不随 iCloud 同步。可在「导入课表」中关闭检查并清除会话。通知仅在连接成功后申请，关闭通知也能在 App 内核对。")
+                        Text("登录会话只存本机钥匙串，不保存密码，也不随 iCloud 同步。可在「设置 → 课表管理」关闭检查并清除会话。通知仅在连接成功后申请，关闭通知也能在 App 内核对。")
                     }
                     if draft.scope.usesHTTP {
                         Section {

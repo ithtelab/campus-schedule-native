@@ -13,14 +13,21 @@ import WebKit
     /// Simulator UI automation drives the real consent, confirmation, undo
     /// and ignore views without access to a school's page or any device data.
     struct ReviewScenario: View {
+        let connectionOnly: Bool
+        @State private var appearance: AppAppearance = .system
         @State private var fixture: Fixture?
         @State private var consent: AcademicConsent?
 
         var body: some View {
             Group {
                 if let fixture {
-                    AcademicChangesView(refresh: fixture.refresh)
-                        .environment(fixture.store)
+                    if connectionOnly {
+                        SettingsView(appearance: $appearance, academicConnection: fixture.refresh)
+                            .environment(fixture.store)
+                    } else {
+                        AcademicChangesView(refresh: fixture.refresh)
+                            .environment(fixture.store)
+                    }
                 } else {
                     ProgressView()
                 }
@@ -38,6 +45,13 @@ import WebKit
                 guard fixture == nil, let value = try? Fixture(), let term = value.store.terms.first,
                       let page = try? value.receive([AcademicReliabilitySmoke.row("A302", weeks: [7, 9]),
                                                     AcademicReliabilitySmoke.row("B205", weeks: [8])]) else { return }
+                if connectionOnly {
+                    // The original student semester was replaced by a teaching backup.
+                    value.store.termContents[term.id]?.role = .teacher
+                    value.refresh.installForTesting(page, store: value.store)
+                    fixture = value
+                    return
+                }
                 fixture = value
                 consent = AcademicConsent(scope: page.scope, pageRevision: UUID(), term: term,
                     previousID: nil, previousSchool: nil, reconnecting: false, mode: .importOnly,
@@ -49,6 +63,7 @@ import WebKit
     static func run(_ check: Check) async {
         do { try await checkPageRoundTrip(check) } catch { check(false, "academic web collector and re-read") }
         do { try checkReview(check) } catch { check(false, "academic review setup or commit") }
+        do { try checkDisconnect(check) } catch { check(false, "clear academic connection and undo setup") }
         do { try checkIgnoredAdditions(check) } catch { check(false, "academic ignored addition setup or commit") }
         do { try checkIgnoredTaskIdentity(check) } catch { check(false, "academic ignored split and merge identity") }
         do { try checkConflicts(check) } catch { check(false, "academic conflict setup") }
@@ -225,6 +240,21 @@ import WebKit
         func rooms() -> [String] {
             store.occurrences.sorted { $0.start < $1.start }.map(\.room)
         }
+    }
+
+    private static func checkDisconnect(_ check: Check) throws {
+        let f = try Fixture()
+        try f.receive([row("C406")])
+        let edit = try f.prepare()
+        guard f.refresh.apply(edit, in: f.store), f.refresh.canUndo(in: f.store) else {
+            return check(false, "persist a review before clearing the academic session")
+        }
+        let retained = f.store.termContents
+        f.refresh.disconnect(in: f.store)
+        let clean = try f.store.restartedForTesting()
+        check(f.refresh.connection == nil && clean.academicTransactionID == nil
+              && clean.academicReceipt == nil && clean.termContents == retained,
+              "disconnect wipes the undo copy without changing imported lessons or user tasks")
     }
 
     private static func checkReview(_ check: Check) throws {

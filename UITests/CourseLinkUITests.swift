@@ -946,6 +946,34 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "first-run-first-course")
     }
 
+    @MainActor func testAcademicConnectionCanBeClearedAfterStudentTermIsGone() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-appAppearance", "dark"]
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "schedule",
+                                 "CAMPUS_UI_ACADEMIC_REVIEW": "removed"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["课表管理"].waitForExistence(timeout: 12))
+        let control = app.buttons["academic.disconnect"]
+        let clear = app.alerts.buttons["关闭并清除会话"]
+        XCTAssertTrue(app.buttons["导入授课模板"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["导入课表"].exists)
+        reveal(control, in: app)
+        XCTAssertTrue(app.staticTexts["找不到绑定的学生学期，教务检查已暂停。"].exists)
+        capture(app, name: "academic-orphan-settings")
+        control.tap()
+        XCTAssertTrue(clear.waitForExistence(timeout: 8))
+        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        control.tap()
+        XCTAssertTrue(clear.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        capture(app, name: "academic-orphan-clear")
+        clear.tap()
+        XCTAssertTrue(control.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["导入授课模板"].exists)
+    }
+
     @MainActor func testAcademicReviewAndUndo() {
         continueAfterFailure = false
         let app = XCUIApplication()

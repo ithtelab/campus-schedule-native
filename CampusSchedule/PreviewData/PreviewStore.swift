@@ -1826,6 +1826,15 @@ final class PreviewStore {
         errorMessage = nil
     }
 
+    func forgetAcademicUndo() -> Bool {
+        guard academicReceipt != nil || academicTransactionID != nil else { return true }
+        guard !storageReadOnly else { return false }
+        return commitBatch {
+            academicReceipt = nil
+            academicTransactionID = nil
+        }
+    }
+
     func canUndoAcademicChanges(termID: String) -> Bool {
         guard let undo = academicReceipt, !storageReadOnly, pendingCloudConflict == nil else { return false }
         return undo.termID == termID && undo.id == academicTransactionID && termContents[termID] == undo.after

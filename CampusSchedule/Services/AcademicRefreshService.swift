@@ -573,7 +573,7 @@ final class AcademicRefreshService {
     }
     #endif
 
-    func disconnect() {
+    func disconnect(in store: PreviewStore? = nil) {
         do {
             if !inMemory { try AcademicRefreshKeychain.remove() }
             revision = UUID()
@@ -581,6 +581,12 @@ final class AcademicRefreshService {
             unreadableConnection = false
             clearChangeNotice()
             message = nil
+            // Revoke network access first. The local, single-step undo copy
+            // is not useful after its Keychain transaction has been removed.
+            if let store, !store.forgetAcademicUndo() {
+                message = "已清除教务连接。本机课表暂时无法写入，旧撤销记录未清除。"
+                store.errorMessage = message
+            }
             scheduleNext()
         } catch { message = safeMessage(error) }
     }
