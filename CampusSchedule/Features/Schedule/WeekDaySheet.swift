@@ -77,7 +77,9 @@ struct WeekDaySheet: View {
     }
 
     private var addButton: some View {
-        Button("添加课程", systemImage: "plus") { route = .add }
+        Button("添加课程", systemImage: "plus") {
+            if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { route = .add }
+        }
             .accessibilityHint("为\(title)添加课程")
             .accessibilityIdentifier("schedule.day.add")
     }

@@ -2,6 +2,31 @@ import Foundation
 import Observation
 import WidgetKit
 
+/// A restore started from an import or first-run sheet must still match
+/// the original local data when the user accepts the replacement.
+struct LocalRestoreSnapshot: Equatable {
+    let activeTermID: String
+    let terms: [String: PreviewStore.TermContent]
+    let milestones: [Milestone]
+
+    @MainActor init(_ store: PreviewStore) {
+        activeTermID = store.activeTermID
+        terms = store.termContents
+        milestones = store.milestones
+    }
+
+    @MainActor static func blockReason(_ store: PreviewStore) -> String? {
+        if store.storageReadOnly { return "本机数据已受保护，请到「设置」的「数据与同步」中恢复。" }
+        if store.pendingCloudConflict != nil { return "请先到「数据与同步」核对本机和 iCloud 中的课表。" }
+        if store.cloudSyncEnabled { return "这台设备正在同步。请到「设置」的「数据与同步」查看或恢复课表。" }
+        return nil
+    }
+
+    struct Changed: LocalizedError {
+        var errorDescription: String? { "本机数据或同步状态已变化，请取消预览，重新核对后再恢复。" }
+    }
+}
+
 struct DemoCourse: Identifiable, Codable, Equatable {
     let id: String
     var sourceID: String? = nil
@@ -788,7 +813,8 @@ final class PreviewStore {
         var content = original
         let day = ScheduleRules.calendar.startOfDay(for: start)
         guard weeks > 0, ScheduleRules.calendar.component(.weekday, from: day) == 2 else { throw AcademicEditError.invalid }
-        let offset = ScheduleRules.calendar.dateComponents([.day], from: content.startDate, to: day).day ?? 0
+        let offset = ScheduleRules.calendar.dateComponents([.day],
+            from: ScheduleRules.calendar.startOfDay(for: content.startDate), to: day).day ?? 0
         let adjusted = ArchiveMapping.adjustCourses(content.courses, totalWeeks: weeks, periodCount: periods.count,
             periodsOf: { ($0.startPeriod, $0.endPeriod) }, weeksOf: { $0.weeks },
             apply: { course, weeks in var result = course; result.weeks = weeks; return result })

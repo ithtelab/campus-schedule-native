@@ -1,14 +1,19 @@
 import SwiftUI
 
 enum FirstRunRoute: Hashable {
-    case welcome, review, calendar, manual, school
+    case welcome, review, calendar, manual, manualForDay(Date), school
 
     var preferredAction: FirstRunView.Action? {
         switch self {
-        case .manual: .addManually
+        case .manual, .manualForDay: .addManually
         case .school: .importSchedule
         default: nil
         }
+    }
+
+    var suggestedDay: Date? {
+        if case let .manualForDay(date) = self { return date }
+        return nil
     }
 }
 
@@ -58,7 +63,7 @@ struct FirstRunFlow: View {
         .sheet(item: $destination, onDismiss: didDismiss) { item in
             switch item {
             case .manual:
-                CourseEditorView(targetTermID: editingTermID, onSaved: { saved = true })
+                CourseEditorView(targetTermID: editingTermID, suggestedDay: route.suggestedDay, onSaved: { saved = true })
             case .school:
                 ImportView { result in
                     switch result {

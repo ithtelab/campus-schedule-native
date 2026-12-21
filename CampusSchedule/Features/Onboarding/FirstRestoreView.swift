@@ -14,29 +14,16 @@ struct FirstRestoreView: View {
     @State private var restored = false
     @State private var feedback: String?
 
-    private struct LocalSnapshot: Equatable {
-        let activeTermID: String
-        let terms: [String: PreviewStore.TermContent]
-        let milestones: [Milestone]
-    }
-
     private struct Review: Identifiable {
         let id = UUID()
-        let local: LocalSnapshot
+        let local: LocalRestoreSnapshot
         let archive: ScheduleArchive
         let cloud: CloudSync.RestoreCopy?
     }
 
-    private var localSnapshot: LocalSnapshot {
-        LocalSnapshot(activeTermID: store.activeTermID, terms: store.termContents, milestones: store.milestones)
-    }
+    private var localSnapshot: LocalRestoreSnapshot { LocalRestoreSnapshot(store) }
 
-    private var blockReason: String? {
-        if store.storageReadOnly { return "本机数据已受保护，请到「设置」的「数据与同步」中恢复。" }
-        if store.pendingCloudConflict != nil { return "请先到「数据与同步」核对本机和 iCloud 中的课表。" }
-        if store.cloudSyncEnabled { return "这台设备正在同步。请到「设置」的「数据与同步」查看或恢复课表。" }
-        return nil
-    }
+    private var blockReason: String? { LocalRestoreSnapshot.blockReason(store) }
 
     private var canRestore: Bool { !store.isPreview && blockReason == nil }
 

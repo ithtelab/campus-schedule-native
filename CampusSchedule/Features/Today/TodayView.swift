@@ -133,7 +133,7 @@ struct TodayView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("待办总览", systemImage: "checklist") { showingTaskOverview = true }
                     Button("添加课程", systemImage: "plus") {
-                        if !store.beginCalendarIfNeeded(.manual, in: termID) { showingEditor = true }
+                        if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { showingEditor = true }
                     }.disabled(store.storageReadOnly)
                 }
             }
@@ -318,7 +318,7 @@ struct TodayView: View {
                 }
                 .buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(DesignSystem.inverse)
                 Button("手动添加") {
-                    if !store.beginCalendarIfNeeded(.manual, in: termID) { showingEditor = true }
+                    if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { showingEditor = true }
                 }.buttonStyle(.bordered)
             }
             .controlSize(.regular).buttonBorderShape(.capsule).disabled(store.storageReadOnly)

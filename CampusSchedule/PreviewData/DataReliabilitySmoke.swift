@@ -138,7 +138,34 @@ import Foundation
         check((try? damaged.recoveryDataForExport()) == original, "original bytes preserved")
         checkExceptionRestoration(check)
         checkWeekTimetable(check)
+        checkInitialCalendar(check)
         return failures.isEmpty ? "PASS: in-memory store import identities, week sets, target checks, academic commit and read protection" : "FAIL: " + failures.joined(separator: ", ")
+    }
+
+    private static func checkInitialCalendar(_ check: (Bool, String) -> Void) {
+        let store = PreviewStore(testingInMemory: true)
+        store.courses = []
+        let previous = LocalRestoreSnapshot(store)
+        let id = store.activeTermID
+        let monday = store.date(week: 2)
+        guard let initial = store.termContents[id] else { check(false, "missing empty term"); return }
+        do {
+            let encoded = try JSONEncoder().encode(initial)
+            var object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] ?? [:]
+            object.removeValue(forKey: "calendarConfirmed")
+            let legacy = try JSONDecoder().decode(PreviewStore.TermContent.self,
+                                                    from: JSONSerialization.data(withJSONObject: object))
+            check(legacy.calendarConfirmed && legacy.startDate == initial.startDate, "preserve older date-only semesters")
+        } catch { check(false, "older calendar migration") }
+        check(!store.applyAcademicSettings(termID: id, name: initial.name, start: store.date(week: 2, day: 3),
+                                           weeks: 16, periods: initial.periods)
+              && LocalRestoreSnapshot(store) == previous, "invalid weekday must not change the term")
+        check(store.applyAcademicSettings(termID: id, name: initial.name, start: monday,
+                                          weeks: initial.totalWeeks, periods: initial.periods)
+              && store.termContents[id]?.calendarConfirmed == true && store.semesterStart == monday
+              && store.courses.isEmpty && LocalRestoreSnapshot(store) != previous, "calendar confirmation is a meaningful change")
+        check(store.addTerm(name: "春季", start: store.date(week: 21)) != id
+              && store.termContents.values.allSatisfy(\.calendarConfirmed), "new term setup counts as calendar confirmation")
     }
 
     private static func checkWeekTimetable(_ check: (Bool, String) -> Void) {

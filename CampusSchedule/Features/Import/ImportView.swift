@@ -41,6 +41,7 @@ struct ImportView: View {
     private struct ArchiveFile: Identifiable {
         let id = UUID()
         let archive: ScheduleArchive
+        let local: LocalRestoreSnapshot
     }
 
     private struct ParseRequest: Identifiable, Sendable {
@@ -106,6 +107,10 @@ struct ImportView: View {
             }
             .sheet(item: $selectedArchive) { file in
                 ImportArchiveReview(archive: file.archive) {
+                    guard selectedArchive?.id == file.id, file.local == LocalRestoreSnapshot(store),
+                          LocalRestoreSnapshot.blockReason(store) == nil else {
+                        throw LocalRestoreSnapshot.Changed()
+                    }
                     try store.restore(from: file.archive)
                     onSaved?(.restored)
                     selectedArchive = nil
@@ -338,7 +343,8 @@ struct ImportView: View {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             if let header = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                header["schema"] != nil, header["semesters"] != nil {
-                selectedArchive = ArchiveFile(archive: try ScheduleArchive.decoded(from: data))
+                if let reason = LocalRestoreSnapshot.blockReason(store) { importError = reason; return }
+                selectedArchive = ArchiveFile(archive: try PreviewStore.inspectArchive(data), local: LocalRestoreSnapshot(store))
                 return
             }
             // 部分 Windows 电子表格导出带 BOM 的 UTF-16，国内教务系统也常导出 GB18030。

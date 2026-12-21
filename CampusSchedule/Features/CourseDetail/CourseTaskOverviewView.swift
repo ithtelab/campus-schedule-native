@@ -71,7 +71,8 @@ struct CourseTaskOverviewView: View {
                         Text(hasCourses ? "记下作业、截止时间或需要带的东西。" : "请先添加课程，再为它安排待办。")
                     } actions: {
                         Button(hasCourses ? "添加待办" : "添加课程") {
-                            if hasCourses { adding = true } else { addingCourse = true }
+                            if hasCourses { adding = true }
+                            else if !store.beginCalendarIfNeeded(.manual, in: store.todayTermID) { addingCourse = true }
                         }
                         .buttonStyle(.bordered).disabled(store.storageReadOnly)
                     }
