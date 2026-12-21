@@ -11,6 +11,7 @@ import Foundation
         checkRoles(check)
         checkRemovingRole(check)
         do { try checkRoleRestoration(check) } catch { check(false, "restore a former student timetable") }
+        do { try checkRestoreConfirmation(check) } catch { check(false, "settings backup confirmation") }
         do { try checkImport(check) } catch { check(false, "teaching template preview or commit") }
         checkJournal(check)
         do { try checkProjections(check) } catch { check(false, "teaching widget projection") }
@@ -224,6 +225,65 @@ import Foundation
         }
     }
 
+    private static func checkRestoreConfirmation(_ check: Check) throws {
+        let store = fixture(teaching: false)
+        let first = store.activeTermID
+        let second = store.addTerm(name: "下个学生学期", start: store.date(week: 17), select: true)
+        // Reproduce a 117.1 backup, before semesters carried a role or teaching records.
+        let data = try store.archiveForTesting().encoded()
+        guard var legacy = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var terms = legacy["semesters"] as? [[String: Any]] else {
+            return check(false, "legacy backup fixture")
+        }
+        for i in terms.indices {
+            terms[i].removeValue(forKey: "role")
+            terms[i].removeValue(forKey: "teachingRecords")
+        }
+        legacy["semesters"] = terms
+        let backup = try PreviewStore.inspectArchive(JSONSerialization.data(withJSONObject: legacy))
+        guard first != second, let index = backup.semesters.firstIndex(where: { $0.id == first }),
+              let lesson = backup.semesters[index].courses.first else {
+            return check(false, "restore confirmation setup")
+        }
+        let term = backup.semesters[index]
+        let full = try FullBackupReview(backup, in: store)
+        let single = try SemesterBackupReview(term, in: store)
+
+        // A remote update can change an inactive term without dismissing the settings screen.
+        var remote = backup
+        remote.semesters[index].role = .teacher
+        remote.semesters[index].teachingRecords = [TeachingRecord(courseID: lesson.id, week: 8, prepared: true)]
+        remote.schema = remote.requiredSchema
+        try store.restore(from: remote)
+        let received = LocalRestoreSnapshot(store)
+        guard store.activeTermID == second, store.termContents[first]?.teachingRecords.count == 1 else {
+            return check(false, "remote teacher data while viewing the student calendar")
+        }
+        do { try full.restore(in: store); check(false, "stale full restore accepted") }
+        catch SettingsRestoreFailure.changed {}
+        do { try single.restore(in: store); check(false, "stale single restore accepted") }
+        catch SettingsRestoreFailure.changed {}
+        check(received == LocalRestoreSnapshot(store), "stale confirmations preserve new teaching records")
+
+        guard store.deleteTerm(first) else { return check(false, "remove the inactive term before recovery") }
+        let missing = try SemesterBackupReview(term, in: store)
+        try store.restoreSemester(remote.semesters[index])
+        do { try missing.restore(in: store); check(false, "an insertion became an unconfirmed replacement") }
+        catch SettingsRestoreFailure.changed {}
+        let confirmed = try SemesterBackupReview(term, in: store)
+        store.renameTerm(second, to: "另一个学期")
+        try confirmed.restore(in: store)
+        check(store.termContents[first]?.role == .student && store.termContents[second]?.name == "另一个学期",
+              "reconfirmed single restore preserves unrelated changes")
+
+        let damaged = PreviewStore(testingInMemory: true, recoveryTestData: Data("invalid".utf8))
+        check(damaged.storageReadOnly && (try? SemesterBackupReview(term, in: damaged)) == nil,
+              "read protection blocks partial restore")
+        try FullBackupReview(backup, in: damaged).restore(in: damaged)
+        check(!damaged.storageReadOnly && damaged.termContents[first]?.courses.first?.id == lesson.id
+              && damaged.termContents[second] != nil, "a confirmed full backup can recover an unreadable document")
+    }
+
     private static func checkImport(_ check: Check) throws {
         let store = fixture(teaching: false)
         let student = store.activeTermID
@@ -347,6 +407,19 @@ import Foundation
         check(store.switchRole(.student) && store.systemReminderOccurrences(at: day) == paired
               && store.systemAgendaOccurrences(at: day).allSatisfy { $0.termID == student },
               "changing the visible role does not turn off reminders for the other role")
+        check(!store.liveBothRoles && store.liveAgendaOccurrences(at: day).allSatisfy { $0.termID == student },
+              "live activities follow only the active role by default")
+        store.liveBothRoles = true
+        let reopened = try store.restartedForTesting()
+        check(reopened.liveBothRoles && reopened.liveAgendaOccurrences(at: day).map(\.termID) == [student, student],
+              "remember the device's live role choice and prefer the visible role in ties")
+        reopened.termContents[student]?.courseTasks.removeAll()
+        reopened.termContents[student]?.courses.removeAll()
+        check(reopened.liveAgendaOccurrences(at: day).map(\.termID) == [id, id],
+              "a second role on the lock screen survives switching to an empty timetable")
+        reopened.liveBothRoles = false
+        check(reopened.liveAgendaOccurrences(at: day).isEmpty,
+              "an empty role does not disclose another role after turning off combined live activities")
         _ = store.setCourseReminders(false, courseID: course.id, termID: id)
         let remaining = NotificationPlan.make(courses: store.systemReminderOccurrences(at: day), now: day,
             enabled: true, lead: 10, endEnabled: false, endLead: 0)

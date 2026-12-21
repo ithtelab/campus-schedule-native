@@ -230,10 +230,30 @@ struct SettingsView: View {
                     Label("导出到日历", systemImage: "calendar.badge.plus")
                 }
             }
+            if !store.isPreview {
+                let refresh = AcademicRefreshService.shared
+                if refresh.connection != nil || refresh.unreadableConnection {
+                    Section("学生教务连接") {
+                        if let connection = refresh.connection {
+                            LabeledContent("学校", value: connection.school)
+                            if let id = connection.termID, let term = store.termContents[id], term.role == .student {
+                                LabeledContent("绑定学期", value: term.name)
+                            } else {
+                                Text("原学生学期已不在课表中，教务检查已暂停。")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        AcademicDisconnectButton(refresh: refresh)
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(DesignSystem.inkCanvas)
         .navigationTitle("课表管理")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !store.isPreview { AcademicRefreshService.shared.restore() }
+        }
     }
 }

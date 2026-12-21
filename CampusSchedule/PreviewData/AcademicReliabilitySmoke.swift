@@ -50,6 +50,7 @@ import WebKit
         do { try await checkPageRoundTrip(check) } catch { check(false, "academic web collector and re-read") }
         do { try checkReview(check) } catch { check(false, "academic review setup or commit") }
         do { try checkIgnoredAdditions(check) } catch { check(false, "academic ignored addition setup or commit") }
+        do { try checkIgnoredTaskIdentity(check) } catch { check(false, "academic ignored split and merge identity") }
         do { try checkConflicts(check) } catch { check(false, "academic conflict setup") }
         do { try checkRooms(check) } catch { check(false, "academic room adjustment setup or commit") }
         do { try checkConfirmedRooms(check) } catch { check(false, "academic confirmed room adjustment setup or commit") }
@@ -324,6 +325,78 @@ import WebKit
               changes: withdrawn.diff.changes(totalWeeks: withdrawn.totalWeeks))
               && f.refresh.connection?.review?.ignoredAdditions == nil && f.store.termContents == local,
               "acknowledge a withdrawn addition without mutating the schedule")
+    }
+
+    private static func checkIgnoredTaskIdentity(_ check: Check) throws {
+        let original = "fixture-math", other = "another-task"
+        let first = row("B205", weeks: [7, 9]), second = row("C406", weeks: [8])
+        let merged = row("D507"), later = row("E608")
+
+        func receive(_ tasks: [ParsedCourse: String], in f: Fixture) throws -> Connection {
+            var snapshot = try f.connection()
+            let source = AcademicVerifiedSource(studentTag: "fixture-student", termTag: "fixture-term", tasks: tasks)
+            let checkedAt = snapshot.checkedAt.addingTimeInterval(1)
+            AcademicRefreshService.updateEvidence(&snapshot, rows: Set(tasks.keys), source: source, checkedAt: checkedAt)
+            f.refresh.installForTesting(snapshot, store: f.store)
+            return snapshot
+        }
+        func ignore(_ snapshot: Connection, in f: Fixture) throws {
+            let changes = snapshot.diff.changes(totalWeeks: snapshot.totalWeeks)
+            guard f.refresh.markReviewed(id: snapshot.id, latest: snapshot.latest, changes: changes)
+            else { throw Missing.review }
+        }
+
+        for (firstTask, secondTask, combined) in [(original, original, original), (other, other, other),
+                                                 (original, original, other), (original, other, original)] {
+            let f = try Fixture(automatic: true)
+            let before = f.store.termContents
+            try ignore(receive([first: firstTask, second: secondTask], in: f), in: f)
+            let data = try JSONEncoder().encode(f.connection())
+            f.refresh.installForTesting(try JSONDecoder().decode(Connection.self, from: data), store: f.store)
+            try ignore(receive([merged: combined], in: f), in: f)
+            let pending = try receive([later: combined], in: f)
+            guard let state = pending.review else { throw Missing.review }
+            let automatic = try f.candidate()
+            check(automatic == nil && f.store.termContents == before,
+                  "ignoring a split and merge leaves all local records intact")
+            if firstTask == original && secondTask == original && combined == original {
+                let edit = try f.prepare()
+                check(state.links[merged]?.courseID == "local-math" && state.links[merged]?.keptLocal == true
+                      && f.refresh.apply(edit, in: f.store) && f.store.courses.first?.room == later.room
+                      && f.store.courseTasks == edit.before.courseTasks && f.refresh.undo(in: f.store)
+                      && f.store.termContents == before && f.refresh.connection?.review == state,
+                      "the same verified task can still be confirmed and undone after regrouping")
+            } else {
+                check(state.links[merged] == nil && !state.wasIgnoredAddition(merged)
+                      && (try? f.prepare()) == nil && f.store.termContents == before,
+                      "a different task at split or merge cannot inherit the original assignment")
+            }
+        }
+
+        let f = try Fixture()
+        let before = f.store.termContents
+        var legacy = try f.connection()
+        legacy.review?.source = nil
+        legacy.latestSource = nil
+        f.refresh.installForTesting(legacy, store: f.store)
+        let pending = try receive([merged: original], in: f)
+        check((try? f.prepare()) == nil, "a legacy binding cannot transfer an assignment without an original task")
+        try ignore(pending, in: f)
+        let next = try receive([later: original], in: f)
+        check(next.review?.tag(for: merged) == nil && (try? f.prepare()) == nil && f.store.termContents == before,
+              "ignoring a newer verified row cannot confer its task on an unverified binding")
+
+        legacy.latest = [merged]
+        f.refresh.installForTesting(legacy, store: f.store)
+        f.store.termContents[f.termID]?.courseTasks = []
+        f.store.exceptions = [CourseException(courseID: "local-math", day: f.day, cancelled: true)]
+        let adjusted = f.store.termContents
+        check((try? f.prepare()) == nil && f.store.termContents == adjusted,
+              "unverified replacements also protect local adjustments without assignments")
+        f.store.exceptions = []
+        let plain = try f.prepare()
+        check(plain.after.courses.first?.room == merged.room && !plain.receipt.automatic,
+              "a plain unverified course can still be reviewed manually")
     }
 
     private static func checkConflicts(_ check: Check) throws {

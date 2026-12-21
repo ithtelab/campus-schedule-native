@@ -321,8 +321,10 @@ struct CourseDetailView: View {
     /// never changes the global preference or reopens a dismissed activity.
     private func canShowOnLockScreen(_ item: CourseOccurrence) -> Bool {
         guard !store.isPreview, !store.storageReadOnly, store.liveEnabled,
-              termID == store.todayTermID,
-              CourseLivePlan.canStartManually(item, now: store.now, lead: store.reminderMinutes) else { return false }
+              CourseLivePlan.canStartManually(item, now: store.now, lead: store.reminderMinutes),
+              store.liveAgendaOccurrences(at: store.now).contains(where: {
+                  $0.occurrenceKey == item.occurrenceKey.resolvingTerm(termID)
+              }) else { return false }
         return CourseLiveActivities.shared.canOfferManualStart(item, termID: termID)
     }
 

@@ -22,7 +22,8 @@ struct AcademicStatusNotice: View {
     }
 
     private var notice: Notice? {
-        guard !store.isPreview, !store.storageReadOnly else { return nil }
+        guard !store.isPreview, !store.storageReadOnly,
+              store.termContents[termID]?.role == .student else { return nil }
         let refresh = AcademicRefreshService.shared
         guard let connection = refresh.connection, connection.termID == termID else { return nil }
         if refresh.requiresReconnect(connection) {
@@ -85,6 +86,54 @@ struct AcademicStatusNotice: View {
             .accessibilityLabel([notice.title, notice.detail].compactMap { $0 }.joined(separator: "，"))
             .accessibilityHint(notice.hint)
             .padding(.bottom, spacingBelow)
+        }
+    }
+}
+
+/// A connection belongs to this device. The last student semester may have
+/// been removed or replaced, so its controls must also work while teaching.
+struct AcademicDisconnectButton: View {
+    let refresh: AcademicRefreshService
+    @State private var confirmation: Request?
+    @State private var problem: String?
+
+    private struct Request: Identifiable, Equatable {
+        let id: UUID?
+        let expires: Date?
+        let school: String?
+    }
+
+    private var request: Request? {
+        if let connection = refresh.connection {
+            return Request(id: connection.id, expires: connection.expires, school: connection.school)
+        }
+        return refresh.unreadableConnection ? Request(id: nil, expires: nil, school: nil) : nil
+    }
+
+    var body: some View {
+        if let current = request {
+            Button(current.id == nil ? "清除无法读取的教务会话" : "关闭检查并清除会话",
+                   systemImage: "trash", role: .destructive) {
+                problem = nil
+                confirmation = current
+            }
+            .accessibilityIdentifier("academic.disconnect")
+            .alert(item: $confirmation) { chosen in
+                let title = chosen.school.map { "关闭「\($0)」的教务检查？" } ?? "清除无法读取的教务会话？"
+                return Alert(title: Text(title),
+                    message: Text("本机的登录会话、比对记录和待核对变更都会清除。不能再撤销上次教务更新，已导入的课程会保留。"),
+                    primaryButton: .destructive(Text("关闭并清除会话")) {
+                        guard request == chosen else {
+                            problem = "教务连接已变更，请重新确认。"
+                            return
+                        }
+                        refresh.disconnect()
+                        if request != nil { problem = refresh.message ?? "未能清除教务会话，请重试。" }
+                    }, secondaryButton: .cancel(Text("取消")))
+            }
+            if let problem {
+                Text(problem).font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 }

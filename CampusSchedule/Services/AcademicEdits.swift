@@ -104,7 +104,8 @@ struct AcademicReviewState: Codable, Equatable {
     mutating func advance(_ changes: [AcademicRefreshChange], latest: Set<ParsedCourse>,
                           source latestSource: AcademicVerifiedSource?, ignoring: Bool) {
         var ignored = ignoredAdditions ?? []
-        var tags = reviewedTaskTags ?? source?.tasks ?? [:]
+        let previousTags = reviewedTaskTags ?? source?.tasks ?? [:]
+        var tags = previousTags
         let existing = links
         let outgoing = changes.compactMap(\.before)
         for change in changes {
@@ -119,27 +120,40 @@ struct AcademicReviewState: Codable, Equatable {
             if let row = change.after {
                 baseline.insert(row)
                 tags[row] = latestSource?.tasks[row]
-                if ignoring && binding == nil {
-                    // A declined split is still part of the original local
-                    // course. Do not treat a later edit as a brand-new lesson.
-                    let candidates = outgoing.compactMap { old -> AcademicBinding? in
-                        guard old.title == row.title, old.teacher == row.teacher,
-                              old.weekday == row.weekday, old.startPeriod == row.startPeriod,
-                              old.endPeriod == row.endPeriod,
-                              old.weeks.isEmpty || row.weeks.isEmpty || !old.weeks.isDisjoint(with: row.weeks)
-                        else { return nil }
-                        return existing[old]
+                guard ignoring else { continue }
+                if let old = change.before {
+                    if var binding {
+                        // Ignoring an edit must never give an unverified local
+                        // course the incoming task's authority over its records.
+                        tags[row] = previousTags[old]
+                        binding.keptLocal = true
+                        links[row] = binding
+                    } else if unaccepted {
+                        ignored.insert(row)
                     }
-                    if let first = candidates.first, candidates.allSatisfy({ $0.courseID == first.courseID }) {
-                        binding = first
-                    }
+                    continue
                 }
-                if ignoring, var binding {
-                    if let old = change.before, let oldTag = tag(for: old) { tags[row] = oldTag }
-                    binding.keptLocal = true
-                    links[row] = binding
-                } else if ignoring && unaccepted {
+                // Split and merged rows arrive as independent additions and
+                // withdrawals. Inspect every contributor before reusing an ID.
+                let candidates = outgoing.filter { old in
+                    old.title == row.title && old.teacher == row.teacher
+                        && old.weekday == row.weekday && old.startPeriod == row.startPeriod
+                        && old.endPeriod == row.endPeriod
+                        && (old.weeks.isEmpty || row.weeks.isEmpty || !old.weeks.isDisjoint(with: row.weeks))
+                }
+                if candidates.allSatisfy({ existing[$0] == nil && ignoredAdditions?.contains($0) == true }) {
                     ignored.insert(row)
+                } else if let first = candidates.first {
+                    guard var inherited = existing[first], let task = previousTags[first], !task.isEmpty,
+                          latestSource?.tasks[row] == task,
+                          candidates.allSatisfy({ existing[$0]?.courseID == inherited.courseID && previousTags[$0] == task }) else {
+                        // This may still be a local class. Leave it unlinked
+                        // without treating it as a never-imported addition.
+                        tags[row] = nil
+                        continue
+                    }
+                    inherited.keptLocal = true
+                    links[row] = inherited
                 }
             }
         }
@@ -207,6 +221,11 @@ extension PreviewStore {
         let periods = Dictionary(uniqueKeysWithValues: before.periods.map { ($0.id, $0) })
         let allWeeks = Set(1...before.totalWeeks)
         var affected = Set<String>()
+        func hasLinkedRecords(_ id: String) -> Bool {
+            before.courseTasks.contains { $0.courseID == id }
+                || before.exceptions.contains { $0.courseID == id }
+                || before.courses.contains { $0.sourceID == id || ($0.id == id && $0.sourceID != nil) }
+        }
         for change in changes {
             var index: Int?
             if let old = change.before, previous.wasIgnoredAddition(old) {
@@ -220,10 +239,6 @@ extension PreviewStore {
                     throw AcademicEditFailure("本机已有同名课程「\(old.title)」。请先核对课表，避免重复添加。")
                 }
             } else if let old = change.before {
-                if let row = change.after, let oldTask = previous.tag(for: old),
-                   let newTask = connection.latestSource?.tasks[row], oldTask != newTask {
-                    throw AcademicEditFailure("「\(old.title)」的教学任务已更换。为保留原课的待办和调课，请分别核对两门课。")
-                }
                 guard let binding = previous.links[old],
                       previous.links.values.filter({ $0.courseID == binding.courseID }).count == 1,
                       (old.weeks.isEmpty ? allWeeks : old.weeks) == binding.local.weeks,
@@ -232,14 +247,21 @@ extension PreviewStore {
                       affected.insert(binding.courseID).inserted else {
                     throw AcademicEditFailure("「\(old.title)」在本机已编辑或无法唯一匹配，请在课程详情中核对。")
                 }
+                if let row = change.after {
+                    let oldTask = previous.tag(for: old)
+                    let newTask = connection.latestSource?.tasks[row]
+                    if let oldTask, let newTask, oldTask != newTask {
+                        throw AcademicEditFailure("「\(old.title)」的教学任务已更换。为保留原课的待办和调课，请分别核对两门课。")
+                    }
+                    if (oldTask?.isEmpty != false || newTask?.isEmpty != false) && hasLinkedRecords(binding.courseID) {
+                        throw AcademicEditFailure("无法核实「\(old.title)」的教学任务。为保留关联记录，请在课程详情中核对。")
+                    }
+                }
                 index = match
             }
             guard var incoming = change.after else {
                 guard let index else { throw AcademicEditFailure("找不到要移除的课程。") }
-                let id = after.courses[index].id
-                guard !after.courseTasks.contains(where: { $0.courseID == id }),
-                      !after.exceptions.contains(where: { $0.courseID == id }),
-                      !after.courses.contains(where: { $0.sourceID == id }) else {
+                guard !hasLinkedRecords(after.courses[index].id) else {
                     throw AcademicEditFailure("这门课关联待办、补课或调停课记录，请在课程详情中处理。")
                 }
                 after.courses.remove(at: index)

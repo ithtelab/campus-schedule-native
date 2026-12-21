@@ -116,7 +116,7 @@ extension PreviewStore {
             return false
         }
         if !isPreview, AcademicRefreshService.shared.connection?.termID == expectedID {
-            errorMessage = "这个学期正在使用学生教务连接。请先在「导入课表」里关闭检查并清除会话。"
+            errorMessage = "这个学期仍有学生教务连接。请先在「设置 → 课表管理」里关闭检查并清除会话。"
             return false
         }
         if role == .student && (!original.teachingRecords.isEmpty || original.courses.contains(where: { $0.teaching != nil })) {

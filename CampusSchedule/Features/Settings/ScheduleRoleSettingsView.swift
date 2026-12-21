@@ -90,9 +90,12 @@ struct ScheduleRoleSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .alert(item: $move) { intent in
             let term = intent.snapshot
+            let summary = "包含 \(term.courses.count) 门课程、\(term.courseTasks.count) 项待办和 \(term.exams.count) 场考试。移动前会保留一份本机备份。"
+            let revealsTasks = intent.target == .student && !term.courseTasks.isEmpty
+            let privacy = "\n\n移到「我上课」后，原来显示为「授课待办」的提醒和小组件可能会显示待办原文。若包含学生信息，请先取消并修改标题。"
             return Alert(title: Text("将「\(term.name)」移到「\(intent.target.title)」？"),
-                         message: Text("包含 \(term.courses.count) 门课程、\(term.courseTasks.count) 项待办和 \(term.exams.count) 场考试。移动前会保留一份本机备份。"),
-                         primaryButton: .default(Text("确认移动")) {
+                         message: Text(summary + (revealsTasks ? privacy : "")),
+                         primaryButton: .default(Text(revealsTasks ? "允许显示标题并移动" : "确认移动")) {
                              if !store.assignCurrentSemester(to: intent.target, expectedID: intent.id, expected: term) {
                                  issue = store.errorMessage ?? "学期未移动，请重新核对。"
                              }

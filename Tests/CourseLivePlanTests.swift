@@ -6,6 +6,31 @@ import Testing
 @Suite struct CourseLivePlanTests {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     func course() -> CourseOccurrence { .init(id: "a", courseID: "a", title: "课", room: "A302", start: start, end: start.addingTimeInterval(5700)) }
+    @Test func bothRolesUseCurrentRoleOnlyToBreakStartTimeTies() {
+        var student = course()
+        student.termID = "study"
+        var teacher = student
+        teacher.termID = "teach"
+        teacher.isTeaching = true
+        var later = teacher
+        later.start = student.end.addingTimeInterval(60)
+        later.end = later.start.addingTimeInterval(3600)
+        let first = CourseLivePlan.combining(current: [student], other: [later, teacher], now: start)
+        #expect(first == [student, later])
+        #expect(CourseLivePlan.combining(current: [teacher, later], other: [student], now: start) == [teacher, later])
+        #expect(CourseLivePlan.combining(current: [], other: [later, teacher], now: start) == [teacher, later])
+        #expect(CourseLivePlan.combining(current: [teacher], other: [student, later], now: student.end) == [later])
+        #expect(CourseLivePlan.schedule(items: first, now: start, lead: 10).map(\.course) == [student, later])
+    }
+    @Test func invalidOrFinishedOccurrenceDoesNotBlockLongerLessonInOtherRole() {
+        var current = course()
+        let other = current
+        current.end = start
+        #expect(CourseLivePlan.combining(current: [current], other: [other], now: start.addingTimeInterval(-60)) == [other])
+        current.end = start.addingTimeInterval(90)
+        #expect(CourseLivePlan.combining(current: [current], other: [other], now: current.end) == [other])
+    }
+
     @Test func activityKeysAndDismissalsStayWithTheRescheduledTerm() {
         var first = course()
         first.termID = "春.1"

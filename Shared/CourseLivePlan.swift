@@ -94,6 +94,16 @@ enum CourseLivePlan {
     static func canStartManually(_ course: CourseOccurrence, now: Date, lead: Int) -> Bool {
         course.start < course.end && now >= earliestStart(for: course, lead: lead) && now < course.end
     }
+
+    /// Only the Live Activity needs a tie-break. Keep both entries in the
+    /// timetable, alerts and widgets, including identical imported IDs.
+    static func combining(current: [CourseOccurrence], other: [CourseOccurrence], now: Date) -> [CourseOccurrence] {
+        let preferred = current.filter { $0.end > now && $0.start < $0.end }
+        let occupied = Set(preferred.map(\.start))
+        let additional = other.filter { $0.end > now && $0.start < $0.end && !occupied.contains($0.start) }
+        return (preferred + additional).sorted(by: ScheduleRules.chronological)
+    }
+
     static func schedule(items: [CourseOccurrence], now: Date, lead: Int) -> [(course: CourseOccurrence, start: Date)] {
         let upcoming = items.filter { $0.end > now && $0.start < $0.end }.sorted(by: ScheduleRules.chronological)
         guard let first = upcoming.first else { return [] }

@@ -1,6 +1,40 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum SettingsRestoreFailure: LocalizedError {
+    case conflict, changed
+
+    var errorDescription: String? {
+        switch self {
+        case .conflict: "请先在「数据与同步」解决 iCloud 冲突，再重新选择备份并确认。"
+        case .changed: "本机数据或同步状态已变化，未恢复备份。请重新选择备份并确认。"
+        }
+    }
+}
+
+/// Settings also supports replacing an unreadable document and restoring while sync is enabled.
+@MainActor struct FullBackupReview {
+    let archive: ScheduleArchive
+    let local: LocalRestoreSnapshot
+    let readOnly: Bool
+    let syncEnabled: Bool
+
+    init(_ archive: ScheduleArchive, in store: PreviewStore) throws {
+        guard store.pendingCloudConflict == nil else { throw SettingsRestoreFailure.conflict }
+        self.archive = archive
+        local = LocalRestoreSnapshot(store)
+        readOnly = store.storageReadOnly
+        syncEnabled = store.cloudSyncEnabled
+    }
+
+    func restore(in store: PreviewStore) throws {
+        guard store.pendingCloudConflict == nil else { throw SettingsRestoreFailure.conflict }
+        guard readOnly == store.storageReadOnly, syncEnabled == store.cloudSyncEnabled,
+              local == LocalRestoreSnapshot(store) else { throw SettingsRestoreFailure.changed }
+        try store.restore(from: archive)
+    }
+}
+
 struct DataSettingsView: View {
     @Environment(PreviewStore.self) private var store
     @State private var confirmingCloudDeletion = false
@@ -9,7 +43,7 @@ struct DataSettingsView: View {
     @State private var showingImporter = false
     @State private var backupDocument: BackupDocument?
     @State private var importURL: URL?
-    @State private var pendingArchive: ScheduleArchive?
+    @State private var pendingArchive: FullBackupReview?
     @State private var feedback: String?
     @State private var failure: String?
 
@@ -53,11 +87,11 @@ struct DataSettingsView: View {
         }
         .alert("恢复备份？", isPresented: Binding(
             get: { pendingArchive != nil }, set: { if !$0 { pendingArchive = nil } }
-        ), presenting: pendingArchive) { archive in
-            Button("替换全部学期和纪念事件", role: .destructive) { restore(archive) }
+        ), presenting: pendingArchive) { review in
+            Button("替换全部学期和纪念事件", role: .destructive) { restore(review) }
             Button("取消", role: .cancel) {}
-        } message: { archive in
-            Text(restoreMessage(for: archive))
+        } message: { review in
+            Text(restoreMessage(for: review))
         }
         .alert("操作未完成", isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
@@ -190,33 +224,36 @@ struct DataSettingsView: View {
                 return try Data(contentsOf: url)
             }.value
             try Task.checkCancellation()
-            pendingArchive = try PreviewStore.inspectArchive(data)
+            pendingArchive = try FullBackupReview(PreviewStore.inspectArchive(data), in: store)
         } catch {
             if !Task.isCancelled { report(error, action: "读取备份") }
         }
     }
 
-    private func restoreMessage(for archive: ScheduleArchive) -> String {
+    private func restoreMessage(for review: FullBackupReview) -> String {
+        let archive = review.archive
         let names = archive.semesters.map(\.displayName).joined(separator: "、")
         let date = archive.exportedAt.formatted(date: .abbreviated, time: .shortened)
         let contents = "\(date) 的备份包含 \(archive.semesters.count) 个学期（\(names)）、\(archive.courseCount) 门课程、\(archive.teachingRecordCount) 条备课记录和 \(archive.milestones.count) 个纪念事件。"
-        let localRecords = store.termContents.values.reduce(0) { $0 + $1.teachingRecords.count }
-        let warning = store.storageReadOnly
+        let localRecords = review.local.terms.values.reduce(0) { $0 + $1.teachingRecords.count }
+        let warning = review.readOnly
             ? "本机数据暂时无法读取，恢复会替换「我上课」和「我授课」的全部学期、备课记录和纪念事件。"
-            : "将替换「我上课」和「我授课」的全部 \(store.termContents.count) 个学期、\(localRecords) 条备课记录和 \(store.milestones.count) 个纪念事件。"
-        let sync = store.cloudSyncEnabled ? "\n恢复后的数据也会参与 iCloud 同步。" : ""
+            : "将替换「我上课」和「我授课」的全部 \(review.local.terms.count) 个学期、\(localRecords) 条备课记录和 \(review.local.milestones.count) 个纪念事件。"
+        let sync = review.syncEnabled ? "\n恢复后的数据也会参与 iCloud 同步。" : ""
         return "\(warning)会先保留原始副本，无法保留时将停止恢复。\(sync)\n\n\(contents)"
     }
 
-    private func restore(_ archive: ScheduleArchive) {
+    private func restore(_ review: FullBackupReview) {
         do {
-            try store.restore(from: archive)
+            try review.restore(in: store)
+            let archive = review.archive
             feedback = "已恢复 \(archive.semesters.count) 个学期、\(archive.teachingRecordCount) 条备课记录和 \(archive.milestones.count) 个纪念事件。"
         } catch { report(error, action: "恢复备份") }
     }
 
     private func report(_ error: any Error, action: String) {
         if let error = error as? CocoaError, error.code == .userCancelled { return }
+        if error is SettingsRestoreFailure { failure = error.localizedDescription; return }
         failure = "未能\(action)。\(error.localizedDescription)"
     }
 

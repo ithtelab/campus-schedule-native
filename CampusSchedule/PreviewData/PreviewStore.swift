@@ -509,6 +509,8 @@ final class PreviewStore {
     private(set) var academicReceipt: AcademicReceipt?
     private(set) var academicTransactionID: UUID?
     var liveEnabled = false { didSet { save() } }
+    // Showing both in Today does not grant permission to show both on the lock screen.
+    var liveBothRoles = false { didSet { save() } }
     var endReminder = false { didSet { save() } }
     var endLead = 0 { didSet { save() } }
 
@@ -558,6 +560,7 @@ final class PreviewStore {
         var terms: [String: TermContent]
         var reminders: Bool; var lead: Int; var endReminder: Bool; var endLead: Int
         var liveEnabled: Bool
+        var liveBothRoles: Bool?
         var cloudSyncEnabled: Bool?
         /// 纪念事件跨学期保留，因此存在顶层而不是学期容器里。
         var milestones: [Milestone] = []
@@ -585,7 +588,7 @@ final class PreviewStore {
 
         // 纪念事件、外观偏好与备课状态都是后加的字段，旧文件没有它们。
         enum CodingKeys: String, CodingKey {
-            case activeTermID, terms, reminders, lead, endReminder, endLead, liveEnabled,
+            case activeTermID, terms, reminders, lead, endReminder, endLead, liveEnabled, liveBothRoles,
                  cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID, lastRoleTerms
         }
 
@@ -598,6 +601,7 @@ final class PreviewStore {
             endReminder = try container.decode(Bool.self, forKey: .endReminder)
             endLead = try container.decode(Int.self, forKey: .endLead)
             liveEnabled = try container.decode(Bool.self, forKey: .liveEnabled)
+            liveBothRoles = try container.decodeIfPresent(Bool.self, forKey: .liveBothRoles)
             cloudSyncEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled)
             milestones = try container.decodeIfPresent([Milestone].self, forKey: .milestones) ?? []
             appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance)
@@ -708,9 +712,14 @@ final class PreviewStore {
                     updated.weeks.remove(8)
                     return updated
                 }
-            case "task-link":
+            case "task-link", "dual-role":
                 if var otherTerm = activeContent {
                     otherTerm.name = "另一个学期"
+                    if ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_LAYOUT"] == "dual-role" {
+                        otherTerm.role = .teacher
+                    }
+                    otherTerm.startDate = ScheduleRules.calendar.date(byAdding: .day, value: -7, to: otherTerm.startDate)
+                        ?? otherTerm.startDate
                     otherTerm.courseTasks = [CourseTask(courseID: "english-mon", title: "跨学期待办")]
                     termContents["preview-other-term"] = otherTerm
                 }
@@ -798,6 +807,7 @@ final class PreviewStore {
             activeTermID = saved.terms[saved.activeTermID] != nil ? saved.activeTermID : (saved.terms.keys.sorted().first ?? "")
             reminderPreview = saved.reminders; reminderMinutes = saved.lead
             endReminder = saved.endReminder; endLead = saved.endLead; liveEnabled = saved.liveEnabled
+            liveBothRoles = saved.liveBothRoles ?? false
             milestones = saved.milestones
             appearance = saved.appearance ?? AppearancePreferences()
             academicTransactionID = saved.academicTransactionID
@@ -999,6 +1009,7 @@ final class PreviewStore {
             endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
             milestones: milestones, appearance: appearance)
         data.academicTransactionID = academicTransactionID
+        data.liveBothRoles = liveBothRoles
         data.lastRoleTerms = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
         if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
             data.academicReceipt = receipt
@@ -1331,6 +1342,13 @@ final class PreviewStore {
         systemAgendaOccurrences(at: date, role: activeRole)
     }
 
+    func liveAgendaOccurrences(at date: Date) -> [CourseOccurrence] {
+        let current = systemAgendaOccurrences(at: date)
+        guard liveBothRoles && hasBothRoles else { return current }
+        let other = systemAgendaOccurrences(at: date, role: activeRole == .teacher ? .student : .teacher)
+        return CourseLivePlan.combining(current: current, other: other, now: date)
+    }
+
     func systemReminderOccurrences(at date: Date) -> [CourseOccurrence] {
         ScheduleRole.allCases.flatMap { systemAgendaOccurrences(at: date, role: $0) }
             .filter { $0.end > date }.sorted(by: ScheduleRules.chronological)
@@ -1365,7 +1383,7 @@ final class PreviewStore {
         let now = Date()
         AcademicRefreshService.shared.updateLocalTerms(terms(for: .student))
         let snapshotTerm = systemTermID(at: now)
-        let items = systemAgendaOccurrences(at: now)
+        let items = liveAgendaOccurrences(at: now)
         let snapshotRole = activeRole
         let payloads = widgetPayloads(at: now)
         let reminderItems = systemReminderOccurrences(at: now)

@@ -101,6 +101,67 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(originalTerm.isSelected)
     }
 
+    @MainActor func testCourseLinkReturnsToTheLessonsSemester() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "task-link"]
+        app.launch()
+        let week = app.buttons["schedule.week.picker"]
+        XCTAssertTrue(week.waitForExistence(timeout: 12))
+        XCTAssertEqual(week.label, "第 8 周")
+        app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=english-mon&term=preview-other-term")))
+        confirmSystemOpenIfNeeded(app)
+        assertSession(app, title: "大学英语", screenshot: "linked-course-other-term")
+        app.navigationBars["本次课程"].buttons["返回课表"].tap()
+        XCTAssertTrue(week.waitForExistence(timeout: 8))
+        XCTAssertEqual(week.label, "第 9 周")
+        capture(app, name: "linked-course-return-week")
+        app.tabBars.buttons["设置"].tap()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        app.buttons["全部学期"].tap()
+        let destination = app.buttons["term.preview-other-term"]
+        XCTAssertTrue(destination.waitForExistence(timeout: 8))
+        XCTAssertTrue(destination.isSelected)
+    }
+
+    @MainActor func testRolePrivacyAndLockScreenChoice() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-appAppearance", "light"]
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_LAYOUT": "dual-role"]
+        app.launch()
+        openSettingsPage("settings.reminders", title: "提醒与实时活动", in: app)
+        let both = app.switches["settings.live.bothRoles"]
+        XCTAssertFalse(both.exists)
+        reveal(app.switches["settings.live"], in: app)
+        enableSwitch("settings.live", in: app)
+        reveal(both, in: app)
+        XCTAssertEqual(both.value as? String, "0")
+        enableSwitch("settings.live.bothRoles", in: app)
+        capture(app, name: "role-live-preferences")
+        backToSettings(from: "提醒与实时活动", in: app)
+        openSettingsPage("settings.role", title: "课表身份", in: app)
+        app.buttons["role.teacher"].tap()
+        XCTAssertTrue(app.buttons["schedule.week.picker"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["设置"].tap()
+        openSettingsPage("settings.role", title: "课表身份", in: app)
+        let move = app.buttons["role.moveSemester"]
+        reveal(move, in: app)
+        move.tap()
+        let warning = app.alerts.buttons["允许显示标题并移动"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 8))
+        capture(app, name: "role-move-task-privacy")
+        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(move.exists)
+        backToSettings(from: "课表身份", in: app)
+        openSettingsPage("settings.reminders", title: "提醒与实时活动", in: app)
+        reveal(both, in: app)
+        XCTAssertEqual(both.value as? String, "1")
+    }
+
     @MainActor func testExamReminderOptionsAndReadOnlyDetails() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

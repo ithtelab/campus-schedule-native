@@ -31,7 +31,6 @@ struct ImportView: View {
     }
     @State private var selectedSchool: SchoolDestination?
     @State private var schoolImportResult: String?
-    @State private var confirmingDisconnect = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
     @State private var refresh = AcademicRefreshService.shared
     @State private var reviewingChanges = false
@@ -197,16 +196,10 @@ struct ImportView: View {
         }
         .searchable(text: $query, prompt: "搜索学校名称或教务地址")
         .onChange(of: query) { _, _ in resultLimit = 60 }
-        .alert("关闭教务检查？", isPresented: $confirmingDisconnect) {
-            Button("关闭并清除会话", role: .destructive) { refresh.disconnect() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("本机保存的教务登录会话和待核对变更将被清除。已导入的课程会保留。")
-        }
     }
 
     @ViewBuilder private var refreshSection: some View {
-        if refresh.connection != nil || refresh.busy || refresh.message != nil {
+        if refresh.connection != nil || refresh.unreadableConnection || refresh.busy || refresh.message != nil {
             Section {
                 if let connection = refresh.connection {
                     LabeledContent("教务来源", value: connection.school)
@@ -260,12 +253,8 @@ struct ImportView: View {
                     if connection.mode == .classrooms {
                         Button("改为所有变更由我确认") { refresh.requireManualReview() }.disabled(refresh.busy)
                     }
-                    Button("关闭检查并清除会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
                 }
-                if refresh.unreadableConnection, refresh.connection == nil {
-                    Button("清除无法读取的教务会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
-                        .disabled(refresh.busy)
-                }
+                AcademicDisconnectButton(refresh: refresh)
                 if refresh.busy { ProgressView("正在检查教务课表…") }
                 if let message = refresh.message, message != refresh.connection?.warning {
                     Text(message).font(.footnote).foregroundStyle(.secondary)

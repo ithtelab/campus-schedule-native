@@ -291,14 +291,17 @@ struct RootView: View {
         } else if let target = CourseDeepLink.target(url) {
             selectedScreen = .week
             linkedCourse = store.resolveCourseLink(target)
-            if let termID = linkedCourse?.termID, store.termContents[termID]?.role != store.activeRole {
-                store.selectTerm(termID, now: store.now)
-            }
             linkUnavailable = linkedCourse == nil
             linkedTasks = target.opensTasks
             if !target.opensTasks, let termID = linkedCourse?.termID {
                 let occurrence = CourseDeepLink.occurrence(for: target, in: store.occurrences(in: termID), now: store.now)
                 linkedOccurrenceID = target.occurrenceID ?? occurrence?.id
+                // “返回课表” leads to this lesson's semester, even if the user
+                // was browsing a different semester of the same role. Tasks
+                // and stale links must not change the selected timetable.
+                if occurrence != nil, termID != store.activeTermID {
+                    store.selectTerm(termID, now: store.now)
+                }
                 if let occurrence, termID == store.activeTermID {
                     store.selectedWeek = min(store.totalWeeks, max(1, ScheduleRules.week(on: occurrence.start, semesterStart: store.semesterStart)))
                 }

@@ -62,6 +62,12 @@ struct ReminderSettingsView: View {
                     .disabled(store.storageReadOnly)
                     .accessibilityIdentifier("settings.live")
                 if settings.liveEnabled {
+                    if store.hasBothRoles {
+                        Toggle("同时显示上课和授课", isOn: $settings.liveBothRoles)
+                            .tint(DesignSystem.switchTint)
+                            .disabled(store.storageReadOnly)
+                            .accessibilityIdentifier("settings.live.bothRoles")
+                    }
                     // 上课提醒和课前活动共用同一提前量，通知关闭后仍可调节。
                     if !settings.reminderPreview {
                         leadPicker("提前显示").disabled(store.storageReadOnly)
@@ -73,6 +79,11 @@ struct ReminderSettingsView: View {
                     }
                 }
             } footer: {
+                if settings.liveEnabled && store.hasBothRoles {
+                    Text(settings.liveBothRoles
+                         ? "锁屏和灵动岛会按时间显示两份课表的课程。同时开始时优先显示当前身份的课。"
+                         : "锁屏和灵动岛只显示「\(store.activeRole.title)」的课程。「今日」合并查看不影响这里的选择。")
+                }
                 if !settings.liveEnabled {
                     Text("开启后，课前看教室，课中看下课时间。课程信息会显示在锁屏和灵动岛上。")
                 } else if !allowsActivities {
