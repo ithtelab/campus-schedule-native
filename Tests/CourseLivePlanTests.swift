@@ -47,6 +47,50 @@ import Testing
     @Test func compactClockHasBoundedWidth() {
         #expect(CourseLivePlan.compactTime(end: course().end).count == 5)
     }
+    @Test func teachingRoleSurvivesEveryPhaseWithoutExposingTheOriginalInstructor() {
+        var item = course()
+        item.isTeaching = true
+        item.teacher = "原学期教师"
+        item.nextRoom = "C203"
+        item.nextTitle = "数学"
+        item.wasRescheduled = true
+        item.originalRoom = "B205"
+        #expect(CourseLivePlan.instructor(item).isEmpty)
+        let before = CourseLivePresentation(course: item, now: start.addingTimeInterval(-60))
+        let during = CourseLivePresentation(course: item, now: start)
+        let after = CourseLivePresentation(course: item, now: item.end)
+        let stale = CourseLivePresentation(course: item, now: start, isStale: true)
+        #expect(before.timeLabel == "授课")
+        #expect(before.headline == "改到 A302")
+        #expect(before.compactValue == .room("A302"))
+        #expect(during.timeLabel == "授课结束")
+        #expect(during.note == "下节去 C203")
+        #expect(during.compactValue == .endsAt(ScheduleRules.time(item.end)))
+        #expect(after.timeLabel == "授课已结束" && after.compactValue == .ended)
+        #expect(stale.timeLabel == "授课待更新" && stale.compactValue == .needsUpdate)
+        for display in [before, during, after, stale] {
+            #expect(display.isTeaching)
+            #expect(display.teacher == nil)
+            #expect(display.accessibilitySummary.contains("授课"))
+            #expect(!display.accessibilitySummary.contains(item.teacher))
+        }
+    }
+    @Test func earlierActivitySnapshotsKeepStudentLabelsAndInstructor() throws {
+        var original = course()
+        original.teacher = "任老师"
+        let data = try JSONEncoder().encode(original)
+        #expect(!String(decoding: data, as: UTF8.self).contains("isTeaching"))
+        let restored = try JSONDecoder().decode(CourseOccurrence.self, from: data)
+        #expect(restored.isTeaching == nil)
+        let before = CourseLivePresentation(course: restored, now: start.addingTimeInterval(-60))
+        let during = CourseLivePresentation(course: restored, now: start)
+        let after = CourseLivePresentation(course: restored, now: restored.end)
+        #expect(!before.isTeaching && before.timeLabel == "上课")
+        #expect(before.teacher == original.teacher)
+        #expect(during.timeLabel == "下课" && during.accessibilitySummary.contains(original.teacher))
+        #expect(after.timeLabel == "已下课" && after.teacher == nil)
+        #expect(!after.accessibilitySummary.contains("授课"))
+    }
     @Test func scheduleRefreshesAtLeadClassStartAndEnd() {
         let item = course()
         let lead = item.start.addingTimeInterval(-600)

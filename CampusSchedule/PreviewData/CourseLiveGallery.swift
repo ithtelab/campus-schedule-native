@@ -1,6 +1,7 @@
 #if targetEnvironment(simulator)
 import SwiftUI
 import UIKit
+@preconcurrency import ActivityKit
 
 /// 直接复用扩展视图。这里的边框仅模拟系统容器，不代表真机锁屏的可用高度或实际刷新时间。
 struct CourseLiveGallery: View {
@@ -11,31 +12,37 @@ struct CourseLiveGallery: View {
 
     private enum Sample: String, CaseIterable {
         case upcoming, inClass, changed, transfer, ended, stale, long
+        case teachingSoon, teachingNow, teachingEnded, teachingStale
     }
 
     private func example(_ sample: Sample) -> CourseLiveDisplay {
-        let started = sample == .inClass || sample == .transfer
-        let start = now.addingTimeInterval(sample == .ended ? -6060 : started ? -3060 : 1140)
-        let adjusted = sample == .changed
+        let started = sample == .inClass || sample == .transfer || sample == .teachingNow
+        let ended = sample == .ended || sample == .teachingEnded
+        let start = now.addingTimeInterval(ended ? -6060 : started ? -3060 : 1140)
+        let adjusted = sample == .changed || sample == .teachingSoon
+        let teaching = [Sample.teachingSoon, .teachingNow, .teachingEnded, .teachingStale].contains(sample)
+        let transfer = sample == .transfer || sample == .teachingNow
         let long = sample == .long
         let course = CourseOccurrence(
             id: "preview-\(sample.rawValue)", courseID: "preview-english",
             title: long ? "大学英语视听说与学术交流" : "大学英语",
             room: long ? "第二教学楼北区 1205" : adjusted ? "C406" : "B205",
-            teacher: long ? "李老师、周老师" : "李老师",
+            teacher: teaching ? "" : long ? "李老师、周老师" : "李老师",
             start: start, end: start.addingTimeInterval(5700),
-            nextTitle: sample == .transfer ? "设计基础" : nil,
-            nextRoom: sample == .transfer ? "艺术楼 401" : nil,
-            wasRescheduled: adjusted, originalRoom: adjusted ? "B205" : nil
+            nextTitle: transfer ? "设计基础" : nil,
+            nextRoom: transfer ? "艺术楼 401" : nil,
+            wasRescheduled: adjusted, originalRoom: adjusted ? "B205" : nil,
+            isTeaching: teaching ? true : nil
         )
         var display = CourseLiveDisplay(course: course, appearance: appearance, now: now,
-                                        isStale: sample == .stale || sample == .ended)
+                                        isStale: sample == .stale || sample == .teachingStale || ended)
         display.previewDate = now
         return display
     }
 
     private var samples: (Sample, Sample) {
         switch mode {
+        case "teaching": (.teachingSoon, .teachingNow)
         case "change": (.changed, .transfer)
         case "ended": (.ended, .stale)
         default: (.upcoming, .inClass)
@@ -55,7 +62,7 @@ struct CourseLiveGallery: View {
                     compact(first)
                     compact(second)
                     Text("长按展开").font(.headline)
-                    expanded(mode == "1" ? second : first)
+                    expanded(mode == "1" || mode == "teaching" ? second : first)
                     if mode == "ended" {
                         Text("长课名与大字").font(.headline)
                         card(example(.long), scheme: .light).environment(\.dynamicTypeSize, .accessibility1)
@@ -111,6 +118,20 @@ struct CourseLiveGallery: View {
 
     @MainActor private func verifyLayout() {
         var results: [String] = []
+        do {
+            var item = example(.teachingSoon).content.course
+            item.teacher = "旧学期教师"
+            let attributes = CourseActivityAttributes(course: item, termID: "teacher-semester")
+            let state = CourseActivityAttributes.ContentState(course: item, appearance: appearance, scheduledAt: now, now: now)
+            let restored = try JSONDecoder().decode(CourseActivityAttributes.ContentState.self, from: JSONEncoder().encode(state))
+            let display = CourseLiveDisplay(attributes: attributes, state: restored, stale: false)
+            let teachingOK = attributes.teacher.isEmpty && display.content.course.teacher.isEmpty
+                && display.content.isTeaching && display.content.course.termID == "teacher-semester"
+                && restored.scheduledStart == now && restored.originalRoom == "B205"
+            results.append("\(teachingOK ? "PASS" : "FAIL"): teaching activity keeps role without private details")
+            let old = try JSONDecoder().decode(CourseActivityAttributes.ContentState.self, from: Data(#"{"end":0}"#.utf8))
+            results.append("\(old.isTeaching == nil ? "PASS" : "FAIL"): old activity has no teaching flag")
+        } catch { results.append("FAIL: activity state could not be decoded") }
         for sample in Sample.allCases {
             for size in [DynamicTypeSize.large, .accessibility1] {
                 let view = CourseLiveCard(display: example(sample)).environment(\.dynamicTypeSize, size)

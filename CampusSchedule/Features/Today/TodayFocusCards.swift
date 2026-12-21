@@ -73,7 +73,7 @@ struct TodayCourseFocus: View {
         InkSceneKind.course(course, now: now)
     }
     private var location: String {
-        TodayLessonInfo.location(campus: info.campus, room: course.room, shortened: true)
+        info.location.text(shortened: true)
     }
     private var handoff: String? {
         guard active else { return nil }

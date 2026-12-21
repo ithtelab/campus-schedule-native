@@ -6,7 +6,13 @@ struct TermListView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var renaming: TermSummary?
     @State private var renameText = ""
-    @State private var pendingDeletion: TermSummary?
+    private struct Removal {
+        let term: TermSummary
+        let original: PreviewStore.TermContent
+        let lastOfRole: Bool
+    }
+    @State private var pendingDeletion: Removal?
+    @State private var deletionIssue: String?
     @State private var showingNewTerm = false
 
     var body: some View {
@@ -24,9 +30,11 @@ struct TermListView: View {
                         .accessibilityAddTraits(term.id == store.activeTermID ? .isSelected : [])
                         .accessibilityIdentifier("term.\(term.id)")
                         .swipeActions(edge: .trailing) {
-                            if store.terms.count > 1 {
+                            if store.allTerms.count > 1 && !store.storageReadOnly {
                                 Button("删除", systemImage: "trash", role: .destructive) {
-                                    pendingDeletion = term
+                                    if let content = store.termContents[term.id] {
+                                        pendingDeletion = Removal(term: term, original: content, lastOfRole: store.terms.count == 1)
+                                    }
                                 }
                             }
                             Button("重命名", systemImage: "pencil") {
@@ -38,7 +46,7 @@ struct TermListView: View {
                 } header: {
                     Text("\(store.activeRole.title) · 全部学期")
                 } footer: {
-                    Text(store.hasBothRoles ? "这里只显示当前身份的学期。两个身份分别按日期安排提醒。" : "轻点切换查看课表。课程提醒和组件按学期日期自动选择课表。")
+                    Text(store.hasBothRoles ? "这里只显示当前身份的学期。两份课表分别按日期安排提醒。左滑移除最后一个学期时，也会移除这个身份。" : "轻点切换查看课表。课程提醒和组件按学期日期自动选择课表。")
                 }
             }
             .navigationTitle("学期")
@@ -64,15 +72,26 @@ struct TermListView: View {
             .alert("删除这个学期？", isPresented: .init(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
-            ), presenting: pendingDeletion) { term in
+            ), presenting: pendingDeletion) { intent in
                 Button("删除", role: .destructive) {
-                    store.deleteTerm(term.id)
+                    guard store.activeRole == intent.original.role, store.termContents[intent.term.id] == intent.original,
+                          store.allTerms.count > 1, (store.terms.count == 1) == intent.lastOfRole else {
+                        deletionIssue = "学期内容已变化，请重新核对后再删除。"
+                        return
+                    }
+                    if !store.deleteTerm(intent.term.id, now: store.now) {
+                        deletionIssue = store.errorMessage ?? "原学期已保留。"
+                    }
                     pendingDeletion = nil
                 }
                 Button("取消", role: .cancel) { pendingDeletion = nil }
-            } message: { term in
-                    Text("将删除「\(term.name)」的课程、作息、调停课、考试、待办和备课记录。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
+            } message: { intent in
+                let extra = intent.lastOfRole ? "这是「\(intent.original.role.title)」的最后一个学期。删除后将移除这个身份并返回另一份课表。" : ""
+                Text("\(extra)将删除「\(intent.term.name)」的课程、作息、调停课、考试、待办和备课记录。删除前会备份，可在「设置 → 数据与同步 → 备份记录与学期恢复」中恢复。")
             }
+            .alert("未能删除学期", isPresented: .init(get: { deletionIssue != nil }, set: { if !$0 { deletionIssue = nil } })) {
+                Button("知道了", role: .cancel) {}
+            } message: { Text(deletionIssue ?? "") }
             .sheet(isPresented: $showingNewTerm) { NewTermView() }
         }
     }

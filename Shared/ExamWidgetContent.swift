@@ -31,19 +31,21 @@ struct ExamWidgetContent: View {
         let active = exam.start <= date
         let day = exam.dateLabel(relativeTo: date)
         let time = ScheduleRules.time(active ? exam.end : exam.start)
-        let when = (role == .teacher ? "授课 · " : "") + (active ? "考试中 · \(time) 结束" : "\(day) \(time) 开考")
+        let teaching = role == .teacher ? WidgetTeachingClock(exam: exam, now: date) : nil
+        let when = teaching?.status ?? (active ? "考试中 · \(time) 结束" : "\(day) \(time) 开考")
         let voice = [when, exam.title, exam.location].filter { !$0.isEmpty }.joined(separator: "，")
         let story = InkWidgetStory(
             status: when, headline: exam.title, detail: NowStatus.shorten(exam.room),
             scene: active ? .desk : .exam, symbol: "graduationcap",
-            seat: exam.seat.isEmpty ? nil : "座位 \(exam.seat)", spoken: voice
+            seat: exam.seat.isEmpty ? nil : "座位 \(exam.seat)", spoken: voice, compactStatus: teaching?.compact
         )
         switch family {
         case .accessoryInline:
-            Text("\(when) · \(exam.title)").accessibilityLabel(voice)
+            Text("\(teaching?.compact ?? when) · \(exam.title)").accessibilityLabel(voice)
         case .accessoryCircular:
-            InkWidgetDial(label: active ? "结束" : day == "今天" ? "开考" : day,
-                          value: time, voice: voice, badge: appearance.density.showsCharacter ? .exam : nil)
+            let label = active ? "结束" : day == "今天" ? "开考" : day
+            InkWidgetDial(label: teaching?.dialAction ?? label, value: time, voice: voice,
+                          badge: appearance.density.showsCharacter ? .exam : nil, roleLabel: teaching?.dialRole)
         case .accessoryRectangular:
             InkWidgetLockRow(story: story, appearance: appearance)
         default:
@@ -56,9 +58,13 @@ struct ExamWidgetContent: View {
                                      headline: "暂无考试安排", detail: "轻点查看考试列表", scene: .empty)
         switch family {
         case .accessoryInline:
-            Text(message.headline)
+            Text(role == .teacher ? "授课 · 暂无考试" : message.headline)
         case .accessoryCircular:
-            Image(systemName: "graduationcap").font(.headline).accessibilityLabel(message.headline)
+            if role == .teacher {
+                InkWidgetDial(label: "授课考试", value: "暂无", voice: message.voice)
+            } else {
+                Image(systemName: "graduationcap").font(.headline).accessibilityLabel(message.headline)
+            }
         case .accessoryRectangular:
             InkWidgetLockRow(story: message, appearance: appearance)
         default:

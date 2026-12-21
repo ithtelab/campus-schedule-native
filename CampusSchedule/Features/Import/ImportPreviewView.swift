@@ -429,6 +429,9 @@ struct AcademicChangesView: View {
     private func sourceSection(_ connection: AcademicRefreshService.Connection) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
+                if !batch.rows.isEmpty && !connection.needsLogin {
+                    FirstUseNote(.changes, "先对照学校和本机的安排。忽略会保留本机课程，同一条变化不会再提醒。")
+                }
                 Text(connection.school).font(.headline)
                 Text(connection.termID.flatMap { store.termContents[$0]?.name } ?? connection.term)
                     .font(.subheadline).foregroundStyle(DesignSystem.inkNote)

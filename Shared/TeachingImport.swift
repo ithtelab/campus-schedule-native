@@ -11,13 +11,23 @@ struct TeachingImportRow: Equatable, Sendable {
 enum TeachingImport {
     static let maximumBytes = 1_048_576
     static let maximumRows = 400
+    static let maximumWeeks = 53
+    static let maximumPeriods = 20
+
+    /// Minimum bounds for the whole file. Never shrink the existing calendar.
+    struct Recovery: Equatable, Sendable {
+        let totalWeeks: Int
+        let periodCount: Int
+    }
 
     struct Issue: LocalizedError, Equatable, Sendable {
         let line: Int?
         let message: String
-        init(_ message: String, line: Int? = nil) {
+        let recovery: Recovery?
+        init(_ message: String, line: Int? = nil, recovery: Recovery? = nil) {
             self.line = line
             self.message = message
+            self.recovery = recovery
         }
         var errorDescription: String? {
             guard let line else { return message }
@@ -69,7 +79,7 @@ enum TeachingImport {
     }
 
     static func parse(_ text: String, totalWeeks: Int, periodCount: Int) throws -> [TeachingImportRow] {
-        guard (1...53).contains(totalWeeks), (1...20).contains(periodCount) else {
+        guard (1...maximumWeeks).contains(totalWeeks), (1...maximumPeriods).contains(periodCount) else {
             throw Issue("请先在「学期与作息」核对总周数和节次数。")
         }
         guard text.utf8.count <= maximumBytes else { throw Issue("内容超过 1 MB，请分批导入。") }
@@ -94,7 +104,12 @@ enum TeachingImport {
         let body = rows.dropFirst(hasHeader ? 1 : 0)
         guard !body.isEmpty else { throw Issue("只有表头，请从第二行开始填写授课安排。") }
         guard body.count <= maximumRows else { throw Issue("一次最多导入 \(maximumRows) 行，请分批导入。") }
-        return try body.map { row in
+        // Validate the entire template before asking for a schedule change.
+        // A malformed later row must not lead to an unnecessary calendar edit.
+        var firstOverflow: Int?
+        var neededWeeks = totalWeeks
+        var neededPeriods = periodCount
+        let result = try body.map { row in
             try Task.checkCancellation()
             let values = row.fields
             guard values.count <= columns.count, !columns.dropFirst(values.count).contains(where: \.required) else {
@@ -111,11 +126,16 @@ enum TeachingImport {
                   let end = period(fields[.end, default: ""]), start <= end else {
                 throw Issue("节次应为正整数，结束节不能早于开始节。", line: row.line)
             }
-            guard end <= periodCount else {
-                throw Issue("已超过本学期每天 \(periodCount) 节的作息，请核对节次或先补齐作息。", line: row.line)
+            guard end <= maximumPeriods else {
+                throw Issue("每天最多 \(maximumPeriods) 节，请核对开始节和结束节。", line: row.line)
             }
-            guard let weeks = weekSet(fields[.weeks, default: ""], limit: totalWeeks) else {
-                throw Issue("周次应在第 1 至 \(totalWeeks) 周内，可填「每周」「单周」「双周」或具体范围。", line: row.line)
+            guard let schedule = weekSet(fields[.weeks, default: ""], totalWeeks: totalWeeks) else {
+                throw Issue("周次应在第 1 至 \(maximumWeeks) 周内，可填「每周」「单周」「双周」或具体范围。", line: row.line)
+            }
+            if end > periodCount || schedule.requiredWeeks > totalWeeks {
+                if firstOverflow == nil { firstOverflow = row.line }
+                neededPeriods = max(neededPeriods, end)
+                neededWeeks = max(neededWeeks, schedule.requiredWeeks)
             }
             let assignment = TeachingAssignment(groups: TeachingAssignment.parseGroups(fields[.groups, default: ""]),
                                                 campus: fields[.campus, default: ""], taskCode: fields[.code, default: ""])
@@ -123,9 +143,18 @@ enum TeachingImport {
                 throw Issue("请填写教学班，合班用「/」分隔。", line: row.line)
             }
             let course = ParsedCourse(title: fields[.title, default: ""], room: fields[.room, default: ""],
-                                      weekday: weekday, startPeriod: start, endPeriod: end, weeks: weeks)
+                                      weekday: weekday, startPeriod: start, endPeriod: end, weeks: schedule.weeks)
             return TeachingImportRow(course: course, teaching: assignment)
         }
+        if let firstOverflow {
+            let bounds = Recovery(totalWeeks: neededWeeks, periodCount: neededPeriods)
+            var changes: [String] = []
+            if neededWeeks > totalWeeks { changes.append("学期从 \(totalWeeks) 周延至 \(neededWeeks) 周") }
+            if neededPeriods > periodCount { changes.append("每天的节次从 \(periodCount) 节增至 \(neededPeriods) 节") }
+            let message = "授课安排超出当前范围。导入前，请将" + changes.joined(separator: "，") + "。"
+            throw Issue(message, line: firstOverflow, recovery: bounds)
+        }
+        return result
     }
 
     private struct Record {
@@ -229,14 +258,16 @@ enum TeachingImport {
         return positive(raw)
     }
 
-    private static func weekSet(_ value: String, limit: Int) -> Set<Int>? {
+    private static func weekSet(_ value: String, totalWeeks: Int) -> (weeks: Set<Int>, requiredWeeks: Int)? {
         let raw = compact(value)
-        if ["每周", "全周", "整学期", "全学期"].contains(raw) { return Set(1...limit) }
+        if ["每周", "全周", "整学期", "全学期"].contains(raw) { return (Set(1...totalWeeks), totalWeeks) }
         if ["单周", "双周"].contains(raw) {
+            let limit = max(totalWeeks, raw == "双周" ? 2 : 1)
             let result = Set((1...limit).filter { $0.isMultiple(of: 2) == (raw == "双周") })
-            return result.isEmpty ? nil : result
+            return (result, limit)
         }
 
+        var requiredWeeks = 1
         var result = Set<Int>()
         let pieces = raw.split(omittingEmptySubsequences: false) { ",、;".contains($0) }
         for piece in pieces {
@@ -252,13 +283,15 @@ enum TeachingImport {
             if segment.hasPrefix("第") { segment.removeFirst() }
             let edges = segment.split(omittingEmptySubsequences: false) { "-~–—至".contains($0) }
             guard (1...2).contains(edges.count), let lower = positive(String(edges[0])),
-                  let upper = positive(String(edges[edges.count - 1])), lower <= upper, upper <= limit else { return nil }
+                  let upper = positive(String(edges[edges.count - 1])), lower <= upper, upper <= maximumWeeks else { return nil }
+            // "1-22周(单)" still declares a 22-week range, even if the last lecture is in week 21.
+            requiredWeeks = max(requiredWeeks, upper)
             let weeks = (lower...upper).filter { week in
                 even.map { week.isMultiple(of: 2) == $0 } ?? true
             }
             guard !weeks.isEmpty else { return nil }
             result.formUnion(weeks)
         }
-        return result.isEmpty ? nil : result
+        return result.isEmpty ? nil : (result, requiredWeeks)
     }
 }

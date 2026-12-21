@@ -188,11 +188,18 @@ private struct FirstScheduleReady: View {
                    let title = store.termContents[termID]?.name {
                     Text(title).font(.footnote).foregroundStyle(DesignSystem.inkNote)
                 }
-            Text(store.activeRole == .teacher
-                 ? (next.start <= store.now ? "正在授课" : "下一次授课")
-                 : (next.start <= store.now ? "正在上课" : "下一节课"))
+                Text(store.activeRole == .teacher
+                     ? (next.start <= store.now ? "正在授课" : "下一次授课")
+                     : (next.start <= store.now ? "正在上课" : "下一节课"))
                     .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                 Text(next.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true)
+                if store.activeRole == .teacher,
+                   let teaching = store.course(withID: next.courseID, in: next.termID ?? store.activeTermID)?.teaching {
+                    Text(CourseDisplay.details([teaching.groupLabel, CourseDisplay.weekCampus(teaching, room: next.room)]))
+                        .font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(DesignSystem.inkNote)
+                }
                 Text("\(stamp(next.start)) – \(store.time(next.end))").font(.headline)
                 if let room = CourseDisplay.room(next.room) {
                     Label(room, systemImage: "mappin.and.ellipse").font(.body)
@@ -202,7 +209,7 @@ private struct FirstScheduleReady: View {
                 Text(store.courses.isEmpty ? "当前学期还没有课程。" : "这个学期没有待上的课，请核对开学日期和上课周次。")
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !store.isPreview, let connection = AcademicRefreshService.shared.connection,
+            if !store.isPreview, store.activeRole == .student, let connection = AcademicRefreshService.shared.connection,
                connection.termID == store.activeTermID {
                 Divider()
                 Text(connection.needsLogin || AcademicRefreshService.shared.requiresReconnect(connection)

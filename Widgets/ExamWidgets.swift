@@ -159,8 +159,7 @@ struct WidgetRoleEmpty: View {
             case .accessoryInline:
                 Text("\(role.title) · \(story.headline)")
             case .accessoryCircular:
-                Image(systemName: "calendar.badge.plus")
-                    .font(.headline).accessibilityLabel(story.voice)
+                InkWidgetDial(label: role.title, value: "待设置", voice: story.voice)
             case .accessoryRectangular:
                 InkWidgetLockRow(story: story, appearance: appearance)
             default:

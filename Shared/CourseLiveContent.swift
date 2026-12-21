@@ -21,10 +21,10 @@ struct CourseLiveDisplay {
     init(attributes: CourseActivityAttributes, state: CourseActivityAttributes.ContentState, stale: Bool) {
         let course = CourseOccurrence(
             id: attributes.occurrenceID, courseID: attributes.courseID ?? "",
-            title: attributes.title, room: attributes.room, teacher: attributes.teacher,
+            title: attributes.title, room: attributes.room, teacher: state.isTeaching == true ? "" : attributes.teacher,
             start: attributes.start, end: state.end, nextTitle: state.nextTitle, nextRoom: state.nextRoom,
             wasRescheduled: state.wasRescheduled ?? false, originalRoom: state.originalRoom,
-            termID: attributes.termID
+            termID: attributes.termID, isTeaching: state.isTeaching
         )
         let appearance = SystemSnapshot.readAppearance() ?? AppearancePreferences(
             persona: state.persona ?? .fallback, density: state.decorationDensity ?? .light
@@ -50,14 +50,7 @@ struct CourseLiveDisplay {
         }
     }
 
-    var timeLabel: String {
-        switch content.phase {
-        case .upcoming: "上课"
-        case .inClass: "下课"
-        case .ended: "已下课"
-        case .needsUpdate: "待更新"
-        }
-    }
+    var timeLabel: String { content.timeLabel }
 }
 
 /// 系统根据时钟刷新“19 分钟后 / 3 分钟前”。即使 App 挂起，课前排版也不会卡在 00:00。
@@ -98,7 +91,7 @@ struct CourseLiveCard: View {
                 HStack(spacing: 5) {
                     InkBadge(symbol: display.symbol, size: 15)
                     CourseLiveRelativeTime(display: display)
-                    Text(display.timeLabel)
+                    Text(display.timeLabel).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
@@ -163,7 +156,7 @@ private struct CourseLiveAside: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("收起这次已结束的课程")
+            .accessibilityLabel(display.content.isTeaching ? "收起这次已结束的授课" : "收起这次已结束的课程")
         } else if display.density.showsCharacter && !largeType && display.content.phase != .needsUpdate
                     && display.content.headline.count <= 14 && display.content.detail.count <= 12 {
             InkScene(kind: display.scene, persona: display.persona, density: display.density,
@@ -205,9 +198,18 @@ struct CourseIslandExpanded: View {
 struct CourseIslandMark: View {
     let display: CourseLiveDisplay
     var body: some View {
-        InkBadge(symbol: display.symbol, size: 17, inverted: true)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(display.content.accessibilitySummary)
+        Group {
+            if display.content.isTeaching {
+                // 左侧保留独立身份，右侧完整留给门牌或时刻。
+                Text("授").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.black).frame(width: 17, height: 17)
+                    .background(.white, in: .rect(cornerRadius: 5))
+            } else {
+                InkBadge(symbol: display.symbol, size: 17, inverted: true)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(display.content.accessibilitySummary)
     }
 }
 
@@ -223,7 +225,7 @@ struct CourseIslandTrailing: View {
                     Text("至 \(time)").fixedSize()
                     Text(time)
                 }
-            case .ended: Text("下课")
+            case .ended: Text(display.content.isTeaching ? "结束" : "下课")
             case .needsUpdate: Image(systemName: "arrow.clockwise")
             }
         }

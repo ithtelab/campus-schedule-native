@@ -94,9 +94,11 @@ import Foundation
            let movedStart = ScheduleRules.date(day: target, time: "08:15"),
            let movedEnd = ScheduleRules.date(day: target, time: "09:50") {
             let same = CourseException(courseID: course.id, day: day, start: item.start, end: item.end, room: item.room)
+            let prior = calendarStore.exceptions
             check(calendarStore.updateCourseException(same, termID: term)
+                  && calendarStore.exceptions == prior
                   && calendarStore.occurrences.first(where: { $0.id == originalID })?.wasRescheduled == false,
-                  "unchanged session keeps normal presentation")
+                  "unchanged session keeps normal presentation and creates no false local edit")
             let move = CourseException(courseID: course.id, day: day, start: movedStart, end: movedEnd, room: "C406")
             check(calendarStore.updateCourseException(move, termID: term), "move session to a later week")
             let projection = calendarStore.occurrences.first(where: { $0.id == originalID })

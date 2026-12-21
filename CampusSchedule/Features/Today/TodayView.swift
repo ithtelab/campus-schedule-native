@@ -515,7 +515,7 @@ struct TodayView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(CourseDisplay.details([info.roleLabel, model.headline])).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(CourseDisplay.details([model.detail, info.campus, info.groups]))
+                    Text(CourseDisplay.details([model.detail, info.location.campus, info.groups]))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()

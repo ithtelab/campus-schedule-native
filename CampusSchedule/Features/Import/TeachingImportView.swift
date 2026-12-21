@@ -14,6 +14,8 @@ struct TeachingImportView: View {
     @State private var replacement: String?
     @State private var request: Request?
     @State private var plan: TeachingImportPlan?
+    @State private var recovery: Recovery?
+    @State private var editingCalendar = false
     @State private var issue: String?
     @State private var confirmingConflict = false
     @State private var format = TemplateFormat.csv
@@ -28,6 +30,12 @@ struct TeachingImportView: View {
         let id = UUID()
         let term: PreviewStore.TermContent
         let source: String
+    }
+
+    private struct Recovery {
+        let request: Request
+        let bounds: TeachingImport.Recovery
+        let proposed: [DemoPeriod]?
     }
 
     private var term: PreviewStore.TermContent? { store.termContents[termID] }
@@ -55,6 +63,9 @@ struct TeachingImportView: View {
                         Label(issue, systemImage: "exclamationmark.circle")
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("teacher.import.issue")
+                        if let recovery, recovery.request.term == term, recovery.request.source == text {
+                            calendarAction(recovery)
+                        }
                     }
                 }
                 if let plan { preview(plan) } else { entry }
@@ -65,6 +76,7 @@ struct TeachingImportView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(plan == nil ? "导入授课表" : "核对授课安排")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(!text.isEmpty || busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if plan != nil {
@@ -72,6 +84,7 @@ struct TeachingImportView: View {
                             .accessibilityIdentifier("teacher.import.back")
                     } else {
                         Button("取消") { dismiss() }
+                            .accessibilityIdentifier("teacher.import.cancel")
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -106,6 +119,16 @@ struct TeachingImportView: View {
             .task(id: request?.id) { if let request { await prepare(request) } }
             .task(id: fileURL) { if let fileURL { await loadFile(fileURL) } }
             .task(id: format) { shareFile = try? format.shareURL() }
+            .sheet(isPresented: $editingCalendar, onDismiss: resumeAfterCalendar) {
+                if let recovery {
+                    if let proposed = recovery.proposed {
+                        TeachingImportCalendarView(termID: termID, original: recovery.request.term,
+                                                   minimumWeeks: recovery.bounds.totalWeeks, periods: proposed)
+                    } else {
+                        AcademicSettingsView()
+                    }
+                }
+            }
             .fileImporter(isPresented: $pickingFile, allowedContentTypes: TemplateFormat.allowedTypes) { result in
                 switch result {
                 case .success(let url): fileURL = url
@@ -151,7 +174,7 @@ struct TeachingImportView: View {
                     .disabled(changed || busy)
                     .accessibilityLabel("粘贴授课表")
                     .accessibilityIdentifier("teacher.import.text")
-                    .onChange(of: text) { _, _ in issue = nil }
+                    .onChange(of: text) { _, _ in issue = nil; recovery = nil }
             }
             if busy { ProgressView(fileURL == nil ? "正在核对授课安排" : "正在读取文件") }
         } header: {
@@ -188,12 +211,33 @@ struct TeachingImportView: View {
         } footer: { Text("请在表格应用里另存为 CSV 或 TSV。也可直接粘贴，不必包含表头。") }
     }
 
+    @ViewBuilder private func calendarAction(_ recovery: Recovery) -> some View {
+        Button {
+            editing = false
+            editingCalendar = true
+        } label: {
+            Label(recovery.proposed == nil ? "调整学期与作息" : "核对学期与作息", systemImage: "calendar.badge.plus")
+        }
+        .accessibilityIdentifier("teacher.import.extend")
+        .disabled(busy || changed)
+        Group {
+            if recovery.proposed == nil {
+                Text("当前作息排不下新增节次。请先调整上课时间，再补齐节次。保存后会用原表重新预览。")
+            } else {
+                Text("输入内容会保留。保存作息后会重新预览，仍需确认才会导入课程。")
+            }
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private func preview(_ plan: TeachingImportPlan) -> some View {
         Section {
             LabeledContent("新增授课安排", value: "\(plan.additions.count) 条")
             if plan.skipped > 0 { LabeledContent("跳过重复安排", value: "\(plan.skipped) 条") }
             if plan.additions.isEmpty {
-                Label("这些安排已在课表中，无需再次导入。", systemImage: "checkmark.circle")
+                Text("这些安排已在课表中，无需再次导入。")
+                    .accessibilityIdentifier("teacher.import.duplicate")
             }
         } header: { Text("我授课 · \(term?.name ?? "")") }
 
@@ -272,7 +316,20 @@ struct TeachingImportView: View {
         guard !busy, !changed, let term else { return }
         editing = false
         issue = nil
+        recovery = nil
         request = Request(term: term, source: text)
+    }
+
+    private func resumeAfterCalendar() {
+        guard let recovery, recovery.request.source == text, !changed,
+              let term, term != recovery.request.term else { return }
+        // Reparse the retained text, including "每周" / "单双周", against the new bounds.
+        beginPreview()
+    }
+
+    private func offerRecovery(_ bounds: TeachingImport.Recovery, for item: Request) {
+        recovery = Recovery(request: item, bounds: bounds,
+                            proposed: DemoPeriod.extending(item.term.periods, to: bounds.periodCount))
     }
 
     private func prepare(_ item: Request) async {
@@ -290,8 +347,18 @@ struct TeachingImportView: View {
                 issue = "授课安排或作息已经变化，请重新预览。"
                 return
             }
+            if !item.term.calendarConfirmed {
+                issue = "请先核对授课学期的第一周和作息。"
+                offerRecovery(.init(totalWeeks: weeks, periodCount: count), for: item)
+                return
+            }
             plan = try store.prepareTeachingImport(rows, termID: termID)
         } catch is CancellationError {
+        } catch let problem as TeachingImport.Issue {
+            guard !Task.isCancelled, request?.id == item.id, item.term == term,
+                  item.source == text, !changed else { return }
+            issue = problem.localizedDescription
+            if let bounds = problem.recovery { offerRecovery(bounds, for: item) }
         } catch { issue = error.localizedDescription }
     }
 
@@ -316,7 +383,6 @@ struct TeachingImportView: View {
             } else if text != content {
                 replacement = content
             }
-            issue = nil
         } catch is CancellationError {
         } catch { reportFileError(error) }
     }
@@ -339,7 +405,119 @@ struct TeachingImportView: View {
 
     private func reportFileError(_ error: any Error) {
         if let error = error as? CocoaError, error.code == .userCancelled { return }
+        recovery = nil
         issue = (error as? TeachingImport.Issue)?.errorDescription ?? "无法打开或保存文件，请检查访问权限和文件格式。"
+    }
+}
+
+/// Only the calendar is saved from this sheet. Returning to the import always
+/// rebuilds the preview from the original source before asking to add courses.
+private struct TeachingImportCalendarView: View {
+    @Environment(PreviewStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let termID: String
+    let original: PreviewStore.TermContent
+    let minimumWeeks: Int
+    @State private var weeks: Int
+    @State private var start: Date
+    @State private var periods: [DemoPeriod]
+    @State private var saveError: String?
+
+    init(termID: String, original: PreviewStore.TermContent, minimumWeeks: Int, periods: [DemoPeriod]) {
+        self.termID = termID
+        self.original = original
+        self.minimumWeeks = minimumWeeks
+        _weeks = State(initialValue: minimumWeeks)
+        _start = State(initialValue: original.startDate)
+        _periods = State(initialValue: periods)
+    }
+
+    private var current: Bool {
+        !store.storageReadOnly && store.pendingCloudConflict == nil && store.activeTermID == termID
+            && store.termContents[termID] == original && original.role == .teacher
+    }
+
+    private var newCalendar: Bool {
+        !original.calendarConfirmed && original.courses.isEmpty && original.exceptions.isEmpty
+            && original.exams.isEmpty && original.courseTasks.isEmpty
+    }
+
+    private var firstEditable: Int { newCalendar ? 0 : original.periods.count }
+    private var isMonday: Bool { ScheduleRules.calendar.component(.weekday, from: start) == 2 }
+    private var canSave: Bool {
+        current && isMonday && weeks >= minimumWeeks && weeks >= original.totalWeeks
+            && (newCalendar || (start == original.startDate && periods.starts(with: original.periods)))
+            && periods.indices.allSatisfy { PeriodTimeRow.error(at: $0, in: periods) == nil }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if newCalendar {
+                        DatePicker("第一周周一", selection: $start, displayedComponents: .date)
+                        if !isMonday {
+                            Button("改为所选周的周一") {
+                                let calendar = ScheduleRules.calendar
+                                let offset = (calendar.component(.weekday, from: start) + 5) % 7
+                                start = calendar.date(byAdding: .day, value: -offset, to: start) ?? start
+                            }
+                        }
+                    }
+                    if minimumWeeks > original.totalWeeks || newCalendar {
+                        Stepper("共 \(weeks) 个教学周", value: $weeks, in: minimumWeeks...TeachingImport.maximumWeeks)
+                    } else {
+                        LabeledContent("教学周", value: "\(weeks) 周")
+                    }
+                    LabeledContent("每天", value: "\(periods.count) 节")
+                } header: { Text(original.name) }
+                footer: { Text("保存后会用原表重新预览。取消导入也会保留这里保存的学期与作息。") }
+
+                if firstEditable < periods.count {
+                    Section {
+                        if !newCalendar, let last = original.periods.last {
+                            LabeledContent("第 \(last.id) 节下课", value: last.end)
+                        }
+                        ForEach(firstEditable..<periods.count, id: \.self) { index in
+                            PeriodTimeRow(index: index, periods: $periods)
+                        }
+                    } header: { Text(newCalendar ? "每节课的时间" : "核对新增节次") }
+                    footer: { Text("请按学校公布的作息核对时间。") }
+                }
+                if !current {
+                    Section { Text("课表或同步状态已变化，请取消后重新预览。") }
+                } else if let saveError {
+                    Section { Text(saveError) }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
+            .navigationTitle("核对学期与作息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .accessibilityIdentifier("teacher.import.calendar.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存作息") { save() }
+                        .disabled(!canSave)
+                        .accessibilityIdentifier("teacher.import.calendar.save")
+                }
+            }
+        }
+        .environment(\.calendar, ScheduleRules.calendar)
+        .environment(\.timeZone, ScheduleRules.calendar.timeZone)
+    }
+
+    private func save() {
+        guard canSave else { return }
+        guard store.applyAcademicSettings(termID: termID, name: original.name, start: start,
+                                          weeks: weeks, periods: periods) else {
+            saveError = store.errorMessage ?? "未能保存作息，请核对时间。"
+            return
+        }
+        dismiss()
     }
 }
 

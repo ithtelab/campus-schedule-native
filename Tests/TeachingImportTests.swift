@@ -7,16 +7,20 @@ struct TeachingImportTests {
         try TeachingImport.parse(text, totalWeeks: weeks, periodCount: periods)
     }
 
-    private func errorLine(_ source: String, weeks: Int = 16, periods: Int = 10) -> Int? {
+    private func parseError(_ source: String, weeks: Int = 16, periods: Int = 10) -> TeachingImport.Issue? {
         do {
             _ = try rows(source, weeks: weeks, periods: periods)
             Issue.record("An invalid teaching row was accepted")
         } catch let issue as TeachingImport.Issue {
-            return issue.line
+            return issue
         } catch {
             Issue.record("Expected a teaching template error")
         }
         return nil
+    }
+
+    private func errorLine(_ source: String, weeks: Int = 16, periods: Int = 10) -> Int? {
+        parseError(source, weeks: weeks, periods: periods)?.line
     }
 
     @Test func templatesContainOnlyColumnsAndRoundTripCSVAndTSV() throws {
@@ -93,6 +97,51 @@ struct TeachingImportTests {
         for times in ["1,2,1", "周日,0,4", "周四,1.5,2", "0,1,2", "8,1,2", "周二周三,1,2", "1,2,X"] {
             #expect(errorLine("设计,一班,\(times),1-3,B205") == 1)
         }
+    }
+
+    @Test func combinedRecoveryScansAllRowsAndReparsesRelativeWeeks() throws {
+        let source = """
+        课程名称,教学班,星期,开始节,结束节,周次,地点
+        上午,甲,周一,1,2,每周,A205
+        晚课,乙,周二,11,11,双周,B202
+        实习,丙,周三,9,10,3-22周(单),D312
+        合班,甲/乙,周四,11,12,1-16,C304
+        """
+        let issue = try #require(parseError(source))
+        #expect(issue.line == 3)
+        let minimum = try #require(issue.recovery)
+        #expect(minimum == TeachingImport.Recovery(totalWeeks: 22, periodCount: 12))
+        let reparsed = try rows(source, weeks: minimum.totalWeeks, periods: minimum.periodCount)
+        try #require(reparsed.count == 4)
+        #expect(reparsed[0].course.weeks == Set(1...22))
+        #expect(reparsed[1].course.weeks == Set(stride(from: 2, through: 22, by: 2)))
+        #expect(reparsed[2].course.weeks == Set(stride(from: 3, through: 21, by: 2)))
+        #expect(reparsed[3].course.weeks == Set(1...16))
+        #expect(reparsed[3].teaching.groups == ["甲", "乙"])
+    }
+
+    @Test func recoveryPreservesLongerCalendarDimensions() throws {
+        let periods = try #require(parseError("设计,一班,1,11,12,1-8,A", weeks: 24)?.recovery)
+        #expect(periods == TeachingImport.Recovery(totalWeeks: 24, periodCount: 12))
+        let weeks = try #require(parseError("设计,一班,1,1,2,第53周,A", periods: 14)?.recovery)
+        #expect(weeks == TeachingImport.Recovery(totalWeeks: 53, periodCount: 14))
+        let full = try #require(parseError("设计,一班,1,19,20,1-53,A")?.recovery)
+        #expect(full == TeachingImport.Recovery(totalWeeks: 53, periodCount: 20))
+        #expect(try rows("设计,一班,1,19,20,1-53,A", weeks: 53, periods: 20).count == 1)
+        let even = try #require(parseError("设计,一班,1,1,2,双周,A", weeks: 1)?.recovery)
+        #expect(even.totalWeeks == 2)
+    }
+
+    @Test func invalidRowPreventsRecoveryEvenAfterRecoverableOverflow() throws {
+        let source = "晚课,甲,周二,11,12,1-21,A\n"
+        for invalid in ["设计,乙,1,1,21,1-4,B", "设计,乙,1,1,2,1-54,B", "设计,乙,2,13,12,1-25,B",
+                        "设计,乙,1,1,2,19-19双周,B", "设计,乙,1,1,2,18、错,B", "设计,,2,1,2,1-4,A"] {
+            let issue = try #require(parseError(source + invalid))
+            #expect(issue.line == 2)
+            #expect(issue.recovery == nil)
+        }
+        #expect(parseError(source, weeks: 0)?.recovery == nil)
+        #expect(parseError(source, periods: 21)?.recovery == nil)
     }
 
     @Test func requiredColumnsAndQuotesAreStrict() {

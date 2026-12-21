@@ -7,6 +7,8 @@ struct SmartAgendaWidgetContent: View {
     let selection: SmartAgendaSelection
     let appearance: AppearancePreferences
     var fixedRole: ScheduleRole? = nil
+    var displayRole: ScheduleRole? = nil
+    var teachingClock: WidgetTeachingClock? = nil
 
     var featured: Bool {
         guard let item = selection.primary else { return false }
@@ -38,10 +40,12 @@ struct SmartAgendaWidgetContent: View {
         switch family {
         case .accessoryInline:
             let title = item.changedRoom.map { "改到 \($0)" } ?? item.title
-            Text("\(item.statusWithQuantity) · \(title)").accessibilityLabel(item.accessibilityText)
+            Text("\(teachingClock?.compact ?? item.statusWithQuantity) · \(title)").accessibilityLabel(item.accessibilityText)
         case .accessoryCircular:
-            InkWidgetDial(label: dialLabel(item), value: item.quantity, voice: item.accessibilityText,
-                          badge: appearance.density.showsCharacter ? dialSymbol(item) : nil)
+            let roleLabel = item.kind == .task && displayRole == .teacher ? "授课" : teachingClock?.dialRole
+            InkWidgetDial(label: teachingClock?.dialAction ?? dialLabel(item), value: item.quantity,
+                          voice: item.accessibilityText, badge: appearance.density.showsCharacter ? dialSymbol(item) : nil,
+                          roleLabel: roleLabel)
         case .accessoryRectangular:
             InkWidgetLockRow(story: story(item), appearance: appearance)
         default:
@@ -84,21 +88,22 @@ struct SmartAgendaWidgetContent: View {
     private func story(_ item: SmartAgendaItem) -> InkWidgetStory {
         switch item.kind {
         case .exam:
-            return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
+            return InkWidgetStory(status: item.status, headline: item.title, detail: NowStatus.shorten(item.detail),
                                   scene: .exam, symbol: "graduationcap", seat: item.examSeat,
-                                  spoken: item.accessibilityText)
+                                  spoken: item.accessibilityText, compactStatus: teachingClock?.compact)
         case .course:
             if let room = item.changedRoom, item.urgency != .happening {
-                return InkWidgetStory(status: "临时换教室", headline: "改到 \(room)", detail: item.title,
+                return InkWidgetStory(status: teachingClock?.changedRoomTitle ?? "临时换教室",
+                                      headline: "改到 \(room)", detail: item.title,
                                       scene: .stairs, symbol: "arrow.turn.up.right",
-                                      time: item.status,
-                                      spoken: item.accessibilityText)
+                                      time: teachingClock?.when ?? item.status,
+                                      spoken: item.accessibilityText, compactStatus: teachingClock?.compact)
             }
             let active = item.urgency == .happening
             return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
                                   scene: active ? .desk : (item.urgency == .imminent ? .corridor : .reading),
                                   smallScene: item.urgency == .upcoming ? .sunrise : nil,
-                                  spoken: item.accessibilityText)
+                                  spoken: item.accessibilityText, compactStatus: teachingClock?.compact)
         case .task:
             return InkWidgetStory(status: item.status, headline: item.title, detail: item.detail,
                                   scene: .homework, smallScene: .books, symbol: "checklist",
@@ -112,13 +117,19 @@ struct SmartAgendaWidgetContent: View {
 
     @ViewBuilder private var empty: some View {
         let message = selection.overdueCount > 0 ? "有 \(selection.overdueCount) 项待办已逾期" : "暂无紧急安排"
-        let label = fixedRole?.title ?? "智能课间"
+        let teaching = displayRole == .teacher
+        let label = teaching ? ScheduleRole.teacher.title : fixedRole?.title ?? "智能课间"
         switch family {
         case .accessoryInline:
-            Text(message)
+            Text(teaching ? "授课 · \(message)" : message)
         case .accessoryCircular:
-            Image(systemName: selection.overdueCount > 0 ? "exclamationmark.circle" : "checkmark.circle")
-                .font(.headline).accessibilityLabel(message)
+            if teaching {
+                InkWidgetDial(label: "授课", value: selection.overdueCount > 0 ? "逾期" : "暂无",
+                              voice: "\(label)，\(message)")
+            } else {
+                Image(systemName: selection.overdueCount > 0 ? "exclamationmark.circle" : "checkmark.circle")
+                    .font(.headline).accessibilityLabel(message)
+            }
         case .accessoryRectangular:
             InkWidgetLockRow(story: InkWidgetStory(status: label, headline: message, detail: "", scene: .bench),
                              appearance: appearance)

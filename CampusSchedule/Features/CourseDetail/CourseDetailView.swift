@@ -154,8 +154,15 @@ struct CourseDetailView: View {
                 if tasksOnly {
                     title(original)
                 } else if let selected {
-                    CourseSessionHeader(item: selected, original: original, termID: termID)
-                        .accessibilityElement(children: .contain)
+                    VStack(spacing: 0) {
+                        CourseSessionHeader(item: selected, original: original, termID: termID)
+                            .accessibilityElement(children: .contain)
+                        if systemTarget == nil {
+                            FirstUseNote(.lesson, isTeaching
+                                ? "每次授课都能单独记备课。只改这一次的时间或教室，点「更多」。"
+                                : "只改这一次的时间或教室，点「更多」里的「单次停课或调课」。")
+                        }
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
                         if target != nil {
@@ -354,6 +361,7 @@ struct CourseExceptionView: View {
     }
 
     @State private var occurrences: [CourseOccurrence] = []
+    @State private var loadedOccurrence: CourseOccurrence?
     private var items: [CourseOccurrence] {
         occurrences.filter { $0.courseID == course.id && ($0.end > store.now || $0.id == initialOccurrenceID) }
     }
@@ -363,16 +371,20 @@ struct CourseExceptionView: View {
     }
 
     private var validationMessage: String? {
-        guard action == .reschedule, let term = store.terms.first(where: { $0.id == termID }) else { return nil }
+        guard let term = store.allTerms.first(where: { $0.id == termID }),
+              let current = store.course(withID: course.id, in: termID),
+              PreviewStore.parsedCourse(current) == PreviewStore.parsedCourse(course),
+              let chosen, chosen == loadedOccurrence else {
+            return "这次课的安排已变化，请重新打开后核对。"
+        }
+        guard action == .reschedule else { return nil }
         guard end > start else { return "结束时间需要晚于开始时间。" }
         guard term.contains(start), term.contains(end) else { return "请选择这个学期内的日期。" }
         guard ScheduleRules.calendar.isDate(start, inSameDayAs: end) else { return "开始和结束时间需要在同一天。" }
-        if let chosen {
-            let normalized = room.trimmingCharacters(in: .whitespacesAndNewlines)
-            let nextRoom = normalized.isEmpty ? course.room : normalized
-            if chosen.start == start && chosen.end == end && chosen.room == nextRoom {
-                return "请修改上课时间或教室。"
-            }
+        let normalized = room.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextRoom = normalized.isEmpty ? course.room : normalized
+        if chosen.start == start && chosen.end == end && chosen.room == nextRoom {
+            return "请修改上课时间或教室。"
         }
         if let conflict = ScheduleRules.newConflict(in: occurrences, replacing: selectedID, start: start, end: end) {
             return "时间与「\(conflict.title)」\(store.time(conflict.start))–\(store.time(conflict.end)) 重叠。"
@@ -424,7 +436,7 @@ struct CourseExceptionView: View {
                                 .accessibilityIdentifier("course.adjustment.room")
                         }
                     } footer: {
-                        if action == .cancel {
+                        if action == .cancel && validationMessage == nil {
                             Text("只停这一次课，其他周照常。可在「已调整的课程」里恢复。")
                         } else if let validationMessage {
                             Text(validationMessage)
@@ -506,6 +518,7 @@ struct CourseExceptionView: View {
 
     private func load() {
         action = .reschedule
+        loadedOccurrence = chosen
         guard let chosen else { return }
         start = chosen.start
         end = chosen.end

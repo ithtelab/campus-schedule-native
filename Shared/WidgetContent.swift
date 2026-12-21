@@ -91,9 +91,26 @@ struct InkWidgetStory {
     var counter = false
     var counterCaption: String? = nil
     var spoken: String? = nil
+    var compactStatus: String? = nil
 
     var voice: String {
         spoken ?? [status, headline, detail, seat ?? "", time ?? "", extra ?? ""].filter { !$0.isEmpty }.joined(separator: "，")
+    }
+}
+
+private struct InkWidgetStatus: View {
+    let story: InkWidgetStory
+
+    var body: some View {
+        if let compact = story.compactStatus {
+            ViewThatFits(in: .horizontal) {
+                Text(story.status).fixedSize(horizontal: true, vertical: false)
+                Text(compact)
+            }
+            .lineLimit(1)
+        } else {
+            Text(story.status).lineLimit(1)
+        }
     }
 }
 
@@ -125,25 +142,37 @@ struct InkWidgetDial: View {
     let value: String
     let voice: String
     var badge: InkSymbol? = nil
+    var roleLabel: String? = nil
 
     var body: some View {
         ZStack {
             AccessoryWidgetBackground()
-            ViewThatFits(in: .vertical) {
-                if let badge {
-                    VStack(spacing: 2) {
-                        InkBadge(symbol: badge, size: 12)
-                        words
+            if let roleLabel {
+                // 身份占用原插图的位置。空间更小时合成一行，不牺牲时刻。
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 0) {
+                        Text(roleLabel).font(.system(size: roleLabel.count > 2 ? 9 : 10, weight: .semibold)).lineLimit(1)
+                        words(label)
                     }
+                    words("\(roleLabel) \(label)")
                 }
-                words
+            } else {
+                ViewThatFits(in: .vertical) {
+                    if let badge {
+                        VStack(spacing: 2) {
+                            InkBadge(symbol: badge, size: 12)
+                            words(label)
+                        }
+                    }
+                    words(label)
+                }
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(voice)
     }
 
-    private var words: some View {
+    private func words(_ label: String) -> some View {
         VStack(spacing: 1) {
             Text(label).font(.system(size: 10, weight: .medium, design: .rounded))
             Text(value).font(.system(size: 14, weight: .bold, design: .rounded)).monospacedDigit()
@@ -161,23 +190,37 @@ struct InkWidgetLockRow: View {
         appearance.density.showsCharacter && typeSize <= .xLarge
             && story.headline.count <= 7 && story.detail.count <= 10
             && story.seat == nil && story.status.count <= 13
+            && (story.compactStatus == nil || story.status.count <= 10)
     }
 
     var body: some View {
         HStack(alignment: .center, spacing: 4) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(story.status)
-                    .font(.caption2.weight(.medium)).monospacedDigit().lineLimit(1)
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    if let caption = story.counterCaption {
-                        Text(caption).font(.caption2).lineLimit(1)
+                if typeSize.isAccessibilitySize, let compact = story.compactStatus {
+                    // 大字号用两行。换教室时主标题已经是新地点，课程名可由旁白完整读出。
+                    Text(compact).font(.caption2.weight(.medium)).monospacedDigit().lineLimit(1)
+                        .layoutPriority(1)
+                    HStack(spacing: 4) {
+                        Text(story.headline).font(.caption.bold()).lineLimit(1).truncationMode(.middle)
+                        if story.time == nil && !story.detail.isEmpty {
+                            Text(story.detail).font(.caption2).lineLimit(1).truncationMode(.middle)
+                                .layoutPriority(1)
+                        }
                     }
-                    Text(story.headline)
-                        .font(.subheadline.weight(.bold)).lineLimit(1).layoutPriority(1)
-                }
-                .layoutPriority(1)
-                if !story.detail.isEmpty || story.seat != nil {
-                    InkWidgetDetails(story: story).font(.caption2)
+                } else {
+                    InkWidgetStatus(story: story)
+                        .font(.caption2.weight(.medium)).monospacedDigit().lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        if let caption = story.counterCaption {
+                            Text(caption).font(.caption2).lineLimit(1)
+                        }
+                        Text(story.headline)
+                            .font(.subheadline.weight(.bold)).lineLimit(1).layoutPriority(1)
+                    }
+                    .layoutPriority(1)
+                    if !story.detail.isEmpty || story.seat != nil {
+                        InkWidgetDetails(story: story).font(.caption2)
+                    }
                 }
             }
             .minimumScaleFactor(0.74)
@@ -239,10 +282,10 @@ struct InkWidgetDesktop: View {
     private var copy: some View {
         VStack(alignment: .leading, spacing: small ? 4 : 6) {
             HStack(spacing: 5) {
-                if let symbol = story.symbol {
+                if let symbol = story.symbol, story.compactStatus == nil || (!small && typeSize <= .xLarge) {
                     Image(systemName: symbol).accessibilityHidden(true)
                 }
-                Text(story.status).lineLimit(1)
+                InkWidgetStatus(story: story)
             }
             .font(small ? .caption.weight(.medium) : .subheadline.weight(.medium))
             .monospacedDigit()
@@ -353,41 +396,44 @@ struct ScheduleWidgetContent: View {
                                     role: entry.role)
     }
 
-    private func story(for course: CourseOccurrence) -> InkWidgetStory {
+    private func story(for course: CourseOccurrence, teaching: WidgetTeachingClock?) -> InkWidgetStory {
         let active = course.start <= entry.date
         let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
-        let teaching = entry.role == .teacher || course.isTeaching == true
-        let teacher = teaching ? nil : CourseDisplay.teacher(course.teacher)
+        let teacher = teaching == nil ? CourseDisplay.teacher(course.teacher) : nil
         let sameDay = ScheduleRules.calendar.isDate(course.start, inSameDayAs: entry.date)
         if let old = change(course), !active {
-            return InkWidgetStory(status: teaching ? "授课换教室" : "临时换教室", headline: "改到 \(room)",
+            let heading = teaching?.changedRoomTitle ?? "临时换教室"
+            return InkWidgetStory(status: heading, headline: "改到 \(room)",
                                   detail: course.title, scene: .stairs,
-                                  symbol: "arrow.turn.up.right", time: clock(course),
+                                  symbol: "arrow.turn.up.right", time: teaching?.when ?? clock(course),
                                   extra: "原教室 \(NowStatus.shorten(old))",
-                                  spoken: "\(course.title)，\(clock(course))，本次从\(old)改到\(course.room)")
+                                  spoken: "\(heading)，\(course.title)，\(clock(course))，本次从\(old)改到\(course.room)",
+                                  compactStatus: teaching?.compact)
         }
         let state = course.wasRescheduled ? "本次调整 · " : ""
-        let status = active ? (teaching ? "正在授课 · " : "正在上课 · ") + clock(course)
-                            : state + clock(course) + (teaching ? " 授课" : "")
+        let status = active ? (teaching?.status ?? "正在上课 · \(clock(course))")
+                            : state + (teaching?.status ?? clock(course))
         let kind = InkSceneKind.course(course, now: entry.date)
         let place = change(course) == nil ? room : "本次改到 \(room)"
         return InkWidgetStory(status: status, headline: course.title, detail: place, scene: kind,
-                              smallScene: sameDay ? nil : .sunrise, extra: teacher)
+                              smallScene: sameDay ? nil : .sunrise, extra: teacher, compactStatus: teaching?.compact)
     }
 
     @ViewBuilder private func content(_ course: CourseOccurrence) -> some View {
-        let story = story(for: course)
+        let teaching = entry.role == .teacher || course.isTeaching == true
+            ? WidgetTeachingClock(course: course, now: entry.date) : nil
+        let story = story(for: course, teaching: teaching)
         switch family {
         case .accessoryInline:
-            let action = entry.role == .teacher ? "授课 " : ""
-            let label = change(course) == nil ? action + course.title : "改到 \(NowStatus.shorten(course.room))"
-            Text("\(clock(course)) · \(label)").accessibilityLabel(story.voice)
+            let label = change(course) == nil ? course.title : "改到 \(NowStatus.shorten(course.room))"
+            Text("\(teaching?.compact ?? clock(course)) · \(label)").accessibilityLabel(story.voice)
         case .accessoryCircular:
             let active = course.start <= entry.date
             let label = active ? "下课" : day(course.start)
             let badge: InkSymbol = change(course) == nil ? .course(course.title) : .moved
-            InkWidgetDial(label: label, value: ScheduleRules.time(active ? course.end : course.start),
-                          voice: story.voice, badge: entry.appearance.density.showsCharacter ? badge : nil)
+            InkWidgetDial(label: teaching?.dialAction ?? label, value: ScheduleRules.time(active ? course.end : course.start),
+                          voice: story.voice, badge: entry.appearance.density.showsCharacter ? badge : nil,
+                          roleLabel: teaching?.dialRole)
         case .accessoryRectangular:
             InkWidgetLockRow(story: story, appearance: entry.appearance)
         case .systemMedium, .systemLarge:
@@ -451,14 +497,18 @@ struct ScheduleWidgetContent: View {
         let initial = entry.courses.isEmpty && entry.hasSavedCourses == false
         let title = missing ? "等待课表更新" : initial ? "课表还空着" : "暂时没有课"
         let message = InkWidgetStory(status: entry.role?.title ?? "课间册", headline: title,
-                                     detail: missing ? "打开课间册刷新" : initial ? "从今日页添加课程" : "把时间留给自己",
+                                     detail: missing ? "打开课间册刷新" : initial ? "打开课间册添加课程" : "把时间留给自己",
                                      scene: missing ? .books : initial ? .empty : .bench)
         switch family {
         case .accessoryInline:
-            Text(title)
+            Text(entry.role == .teacher ? "授课 · \(title)" : title)
         case .accessoryCircular:
-            Image(systemName: missing ? "arrow.clockwise" : initial ? "calendar.badge.plus" : "moon.stars")
-                .font(.headline).accessibilityLabel(title)
+            if entry.role == .teacher {
+                InkWidgetDial(label: "授课", value: initial ? "待添加" : "无课", voice: message.voice)
+            } else {
+                Image(systemName: missing ? "arrow.clockwise" : initial ? "calendar.badge.plus" : "moon.stars")
+                    .font(.headline).accessibilityLabel(title)
+            }
         case .accessoryRectangular:
             InkWidgetLockRow(story: message, appearance: entry.appearance)
         default:

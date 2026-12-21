@@ -6,7 +6,7 @@ private extension CourseActivityAttributes {
     /// 学期、课程和原课次决定点击目标。调课改了不可更新的属性时应当重新请求活动。
     func represents(_ item: CourseOccurrence, fallbackTermID: String?) -> Bool {
         occurrenceKey == item.occurrenceKey.resolvingTerm(fallbackTermID) && courseID == item.courseID
-            && title == item.title && room == item.room && start == item.start && teacher == item.teacher
+            && title == item.title && room == item.room && start == item.start && teacher == CourseLivePlan.instructor(item)
     }
 }
 
@@ -70,14 +70,16 @@ private extension CourseActivityAttributes {
         let key = item.occurrenceKey.resolvingTerm(termID)
         guard !suppressed.contains(key.dismissalID) else { throw StartError.dismissed }
         if activities.contains(where: { $0.attributes.represents(item, fallbackTermID: termID) }) { return }
-        let attributes = CourseActivityAttributes(occurrenceID: item.id, title: item.title, room: item.room, start: item.start,
-                                                  teacher: item.teacher, courseID: item.courseID, termID: key.termID)
+        let attributes = CourseActivityAttributes(course: item, termID: key.termID)
         let appearance = appearance ?? SystemSnapshot.readAppearance()
         let activity: CourseActivity
         if let scheduledAt, scheduledAt > now, #available(iOS 26.0, *) {
             let content = activityContent(for: item, appearance: appearance, scheduledAt: scheduledAt)
+            let alert = item.isTeaching == true
+                ? AlertConfiguration(title: "即将授课", body: "请查看授课安排", sound: .default)
+                : AlertConfiguration(title: "即将上课", body: "请查看课程安排", sound: .default)
             activity = try CourseActivity.request(attributes: attributes, content: content, pushType: nil, style: .standard,
-                alertConfiguration: AlertConfiguration(title: "即将上课", body: "请查看课程安排", sound: .default), start: scheduledAt)
+                alertConfiguration: alert, start: scheduledAt)
             pending[activity.id] = activity
         } else {
             guard scheduledAt.map({ $0 <= now }) ?? true,
@@ -91,11 +93,7 @@ private extension CourseActivityAttributes {
 
     private func activityContent(for item: CourseOccurrence, appearance: AppearancePreferences?,
                                  scheduledAt: Date? = nil) -> ActivityContent<CourseActivityAttributes.ContentState> {
-        ActivityContent(state: .init(end: item.end, nextTitle: item.nextTitle, nextRoom: item.nextRoom,
-                                     originalRoom: CourseLivePlan.changedFrom(item),
-                                     wasRescheduled: item.wasRescheduled, hasStarted: Date() >= item.start,
-                                     decorationDensity: appearance?.density, persona: appearance?.persona,
-                                     scheduledStart: scheduledAt), staleDate: item.end)
+        ActivityContent(state: .init(course: item, appearance: appearance, scheduledAt: scheduledAt), staleDate: item.end)
     }
 
     private func observe(_ activity: CourseActivity) {
@@ -181,7 +179,9 @@ private extension CourseActivityAttributes {
             }
             if #available(iOS 26.0, *), activity.activityState == .pending,
                !plan.contains(where: { entry in
+                   // 预排时的提示语不能随内容更新。整学期转为授课后需重排该次提示。
                    guard entry.course.occurrenceKey.resolvingTerm(termID) == key,
+                         (state.isTeaching == true) == (item.isTeaching == true),
                          let scheduledStart = state.scheduledStart else { return false }
                    return entry.start == scheduledStart || max(entry.start, scheduledStart) <= planningTime
                }) {

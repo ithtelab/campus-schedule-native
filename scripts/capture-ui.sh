@@ -122,7 +122,7 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == ink && "${CAMPUS_INK_PHASE:-all}" != interac
       capture_ink "widget-$gallery-$appearance-$hero" "$hero" rich 9:41 SIMCTL_CHILD_CAMPUS_WIDGET_PREVIEW="$gallery"
     done
     # Live and accessory screenshots are layout previews, not system-hosted activities.
-    for mode in 1 change ended; do
+    for mode in 1 change ended teaching; do
       capture_ink "live-$mode-$appearance-$alternate" "$alternate" rich 9:41 SIMCTL_CHILD_CAMPUS_LIVE_PREVIEW="$mode"
     done
   done

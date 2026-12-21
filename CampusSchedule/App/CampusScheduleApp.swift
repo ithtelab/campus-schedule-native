@@ -153,6 +153,9 @@ struct RootView: View {
             } else if let route = store.introduction, !store.storageReadOnly {
                 FirstRunFlow(route: route) { didSetUp in
                     if didSetUp { selectedScreen = .week }
+                    if didSetUp && !store.isPreview && (route == .welcome || route == .review) {
+                        FirstUseMoment.enable()
+                    }
                     store.finishIntroduction()
                 }
                 .id(route)
@@ -211,7 +214,10 @@ struct RootView: View {
             NavigationStack {
                 Group {
                     if let session = store.examSession(for: target) { ExamSessionView(session: session) }
-                    else { ExamListView() }
+                    else if target.examID != nil || (target.termID != nil && target.termID != store.activeTermID) {
+                        ContentUnavailableView("考试安排已更新", systemImage: "calendar.badge.exclamationmark",
+                                               description: Text("这条考试记录或所属学期已移除，请查看最新安排。"))
+                    } else { ExamListView() }
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("完成") { examLink = nil } }

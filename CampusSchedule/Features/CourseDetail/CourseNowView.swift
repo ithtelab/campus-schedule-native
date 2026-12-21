@@ -118,7 +118,7 @@ struct CourseSessionHeader: View {
 
             if let previousRoom {
                 Divider().padding(.horizontal, 18)
-                if let campus = lesson.campus {
+                if let campus = lesson.location.campus {
                     Text(campus).font(.subheadline.weight(.medium))
                         .padding(.horizontal, 19).padding(.top, 12)
                 }
@@ -131,7 +131,7 @@ struct CourseSessionHeader: View {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: "mappin.and.ellipse").font(.body.weight(.semibold))
                         .accessibilityHidden(true)
-                    Text(TodayLessonInfo.location(campus: lesson.campus, room: item.room))
+                    Text(lesson.location.text())
                         .font(.title3.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("course.now.room")

@@ -139,20 +139,23 @@ struct FirstRunCalibration: View {
         }
         .foregroundStyle(DesignSystem.inkTitle)
         .onChange(of: store.termContents[sourceID]) { _, term in
-            acceptAppendedPeriods(from: term)
+            acceptImportExpansion(from: term)
         }
     }
 
-    /// The import preview saves additional time slots independently. Cancelling
-    /// that import must retain them, while unrelated edits still stop this draft.
-    private func acceptAppendedPeriods(from term: PreviewStore.TermContent?) {
+    /// Import may confirm extra periods or weeks before writing courses.
+    /// Cancelling that import must retain the calendar the user just saved.
+    private func acceptImportExpansion(from term: PreviewStore.TermContent?) {
         guard openedImport, !hasRecords, sourceID == store.activeTermID, let term,
               start == original.startDate, weeks == original.totalWeeks, periods == original.periods,
-              term.periods.count > periods.count, term.periods.starts(with: periods) else { return }
+              term.periods.count > periods.count || term.totalWeeks > weeks,
+              term.totalWeeks >= weeks, term.periods.starts(with: periods) else { return }
         var extended = original
         extended.periods = term.periods
+        extended.totalWeeks = term.totalWeeks
         guard extended == term else { return }
         original = term
+        weeks = term.totalWeeks
         periods = term.periods
         hiddenPeriods = []
         issue = nil

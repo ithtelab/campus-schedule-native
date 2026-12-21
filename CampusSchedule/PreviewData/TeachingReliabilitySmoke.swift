@@ -75,6 +75,18 @@ import Foundation
         renamed.role = .teacher
         check(store.termContents[first] == renamed && store.occurrences.allSatisfy { $0.teacher.isEmpty },
               "migration preserves local instructor, tasks and exams but hides instructor on teaching projections")
+        let day = store.date(week: 8)
+        guard var empty = store.termContents.removeValue(forKey: teaching) else {
+            return check(false, "missing blank teaching calendar")
+        }
+        for confirmed in [false, true] {
+            empty.calendarConfirmed = confirmed
+            store.termContents["000-earlier-sorting-blank"] = empty
+            check(store.systemTermID(at: day, role: .teacher) == first
+                  && store.systemReminderOccurrences(at: day).first?.termID == first
+                  && store.widgetPayloads(at: day)[.teacher]?.courses.first?.termID == first,
+                  "an empty second calendar with the same date never masks the migrated timetable")
+        }
     }
 
     private static func checkImport(_ check: Check) throws {

@@ -289,12 +289,12 @@ final class PreviewStore {
             return false
         }
         let occurrenceID = course.id + ":" + String(Int(originalDay.timeIntervalSince1970))
+        let currentChanges = content.exceptions.filter {
+            $0.courseID == course.id && calendar.isDate($0.day, inSameDayAs: originalDay)
+        }
         if deleting {
             // 恢复时必须核对整条记录。同一个 ID 的教室或时间也可能已在别处改过。
-            let matching = content.exceptions.filter {
-                $0.courseID == course.id && calendar.isDate($0.day, inSameDayAs: originalDay)
-            }
-            guard matching == [exception] else {
+            guard currentChanges == [exception] else {
                 errorMessage = "这次调整已变更或移除，请重新打开课程核对。"
                 return false
             }
@@ -314,6 +314,14 @@ final class PreviewStore {
                   (1...content.totalWeeks).contains(ScheduleRules.week(on: start, semesterStart: content.startDate)) else {
                 errorMessage = "调课须在本学期内，开始和结束时间须在同一天。"
                 return false
+            }
+            if let existing = occurrences(in: termID).first(where: { $0.id == occurrenceID }),
+               existing.start == start, existing.end == end,
+               (CourseDisplay.room(exception.room) ?? course.room) == existing.room {
+                // A harmless repeated request must not create a local override
+                // that blocks the next verified classroom change.
+                errorMessage = nil
+                return true
             }
             if let conflict = ScheduleRules.newConflict(in: occurrences(in: termID), replacing: occurrenceID,
                                                         start: start, end: end) {
@@ -1271,12 +1279,21 @@ final class PreviewStore {
     /// 新设备的空白占位学期不应盖过已导入的真实学期。它仍可在课表里选择和编辑。
     private func systemTerms(for role: ScheduleRole) -> [TermSummary] {
         let sameRole = terms(for: role)
-        guard sameRole.count > 1, sameRole.contains(where: { !courses(in: $0.id).isEmpty }) else { return sameRole }
+        guard sameRole.count > 1 else { return sameRole }
+        let teachingDays = Set(sameRole.filter { !courses(in: $0.id).isEmpty }.map {
+            ScheduleRules.calendar.startOfDay(for: $0.startDate)
+        })
+        guard !teachingDays.isEmpty else { return sameRole }
         return sameRole.filter { term in
-            guard let content = termContents[term.id], content.name == "我的学期",
-                  content.courses.isEmpty, content.exams.isEmpty, content.totalWeeks == 20,
-                  content.periods == Self.defaultPeriods else { return true }
-            return false
+            guard let content = termContents[term.id], content.courses.isEmpty else { return true }
+            // A second identity may be created with the same calendar as
+            // an existing term. Its empty placeholder must not win by UUID.
+            if teachingDays.contains(ScheduleRules.calendar.startOfDay(for: term.startDate)) { return false }
+            guard content.exams.isEmpty, content.courseTasks.isEmpty, content.teachingRecords.isEmpty,
+                  content.exceptions.isEmpty else { return true }
+            if !content.calendarConfirmed { return false }
+            // Archives predating calendar confirmation used this default.
+            return !(content.name == "我的学期" && content.totalWeeks == 20 && content.periods == Self.defaultPeriods)
         }
     }
 
@@ -1687,16 +1704,25 @@ final class PreviewStore {
     @discardableResult
     func deleteTerm(_ id: String, now: Date = Date()) -> Bool {
         guard !storageReadOnly, termContents.count > 1, termContents[id] != nil else { return false }
+        guard pendingCloudConflict == nil else { errorMessage = "请先核对 iCloud 的课表差异，学期已保留。"; return false }
         do { try backupBeforeReplacing() } catch { errorMessage = "无法备份原学期，未删除。"; return false }
         let role = activeRole
-        return commitBatch {
+        let alternate: ScheduleRole = role == .student ? .teacher : .student
+        let saved = commitBatch {
             termContents.removeValue(forKey: id)
+            lastRoleTerms = lastRoleTerms.filter { $0.value != id }
             if activeTermID == id {
                 activeTermID = TermSelection.afterRemoving(id, from: terms(for: role), on: now)?.id
+                    ?? lastRoleTerms[alternate.rawValue].flatMap { termContents[$0]?.role == alternate ? $0 : nil }
+                    ?? systemTermID(at: now, role: alternate)
                     ?? termContents.keys.sorted().first ?? ""
                 selectedWeek = min(totalWeeks, max(1, ScheduleRules.week(on: now, semesterStart: semesterStart)))
             }
         }
+        guard saved else { return false }
+        if !isPreview { AcademicRefreshService.shared.localDataReplaced(in: self) }
+        if activeRole != role { roleNavigationRevision += 1 }
+        return true
     }
 
     /// 重命名学期。

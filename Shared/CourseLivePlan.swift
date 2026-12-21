@@ -47,6 +47,11 @@ enum CourseLivePlan {
         CourseDisplay.room(value)
     }
 
+    /// 刚从学生学期转来的课程仍保留原教师，不能写入授课活动。
+    static func instructor(_ course: CourseOccurrence) -> String {
+        course.isTeaching == true ? "" : course.teacher
+    }
+
     /// 课前可直接找教室；不截取长地点的末尾，以免丢掉教学楼。
     /// 如果系统稍后才刷新卡片，课前的教室和下课时刻仍然有效。
     static func compactValue(phase: Phase, room: String, end: Date) -> CompactValue {
@@ -124,14 +129,24 @@ struct CourseLivePresentation: Equatable, Sendable {
     }
 
     var originalRoom: String? { CourseLivePlan.changedFrom(course) }
+    var isTeaching: Bool { course.isTeaching == true }
+    /// 与系统动态的“几分钟后 / 前”并排，App 挂起时仍可读出时间含义。
+    var timeLabel: String {
+        switch phase {
+        case .upcoming: isTeaching ? "授课" : "上课"
+        case .inClass: isTeaching ? "授课结束" : "下课"
+        case .ended: isTeaching ? "授课已结束" : "已下课"
+        case .needsUpdate: isTeaching ? "授课待更新" : "待更新"
+        }
+    }
     var room: String { CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认" }
     var teacher: String? {
         guard phase == .upcoming || phase == .inClass else { return nil }
-        return CourseDisplay.teacher(course.teacher)
+        return CourseDisplay.teacher(CourseLivePlan.instructor(course))
     }
     var title: String {
         let value = course.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? "本次课程" : value
+        return value.isEmpty ? (isTeaching ? "本次授课" : "本次课程") : value
     }
     var timeRange: String { "\(ScheduleRules.time(course.start))–\(ScheduleRules.time(course.end))" }
     var compactValue: CourseLivePlan.CompactValue {
@@ -145,8 +160,8 @@ struct CourseLivePresentation: Equatable, Sendable {
 
     var detail: String {
         switch phase {
-        case .ended: return "\(ScheduleRules.time(course.end)) 下课"
-        case .needsUpdate: return "打开课间册核对课表"
+        case .ended: return ScheduleRules.time(course.end) + (isTeaching ? " 结束" : " 下课")
+        case .needsUpdate: return isTeaching ? "打开课间册核对授课表" : "打开课间册核对课表"
         case .upcoming: return originalRoom == nil ? room : title
         case .inClass: return originalRoom == nil ? room : "已改到 \(room)"
         }
@@ -166,11 +181,20 @@ struct CourseLivePresentation: Equatable, Sendable {
 
     var accessibilitySummary: String {
         var fragments = [headline, detail]
+        if isTeaching {
+            let role: String = switch phase {
+            case .upcoming: "即将授课"
+            case .inClass: "授课中"
+            case .ended: "授课已结束"
+            case .needsUpdate: "授课信息待更新"
+            }
+            fragments.insert(role, at: 0)
+        }
         switch phase {
         case .upcoming, .inClass:
             fragments.append(contentsOf: [teacher ?? "", timeRange, note ?? ""])
-        case .ended: fragments.append("已下课")
-        case .needsUpdate: fragments.append("信息待更新")
+        case .ended: if !isTeaching { fragments.append("已下课") }
+        case .needsUpdate: if !isTeaching { fragments.append("信息待更新") }
         }
         return fragments.filter { !$0.isEmpty }.joined(separator: "，")
     }

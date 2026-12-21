@@ -81,6 +81,29 @@ import Foundation
               "teacher agenda omits student schedule, exams and tasks")
         check(store.inkDay(on: day, combined: true).remaining == combined.remaining,
               "switching identity preserves the combined timeline")
+
+        let west = "西校区 B203"
+        teacher.exceptions = [CourseException(courseID: moved.id, day: original, start: start, end: end, room: west)]
+        store.termContents[teacherID] = teacher
+        let changed = store.inkDay(on: day, combined: true)
+        guard let relocated = changed.courses.first(where: { $0.courseID == moved.id }) else {
+            check(false, "relocated teaching occurrence")
+            return
+        }
+        let updated = store.lessonInfo(for: relocated, in: teacherID, combined: true)
+        check(updated.location.campus == nil && updated.location.text() == west
+              && updated.location.text(shortened: true) == west
+              && !updated.rowNote(for: relocated).contains("东校区")
+              && updated.rowNote(for: relocated).contains("改到 \(west)"),
+              "new campus in a one-off room takes precedence in cards and details")
+        let transfer = store.lessonHandoff(after: first, in: studentID, combined: true, dayCourses: changed.courses)
+        check(transfer == "我授课 · 下节去 \(west)"
+              && transfer == store.lessonHandoff(after: first, in: studentID, combined: true),
+              "handoff uses the next occurrence's campus rather than its original teaching assignment")
+        let implicitEast = TodayLessonLocation(room: "B203", teaching: moved.teaching)
+        let explicitEast = TodayLessonLocation(room: "东校区 B203", teaching: moved.teaching)
+        check(implicitEast.needsMove(to: updated.location) && !implicitEast.needsMove(to: explicitEast),
+              "same room number across campuses requires moving but equivalent labels do not")
     }
 }
 #endif

@@ -665,13 +665,16 @@ final class CourseLinkUITests: XCTestCase {
         settings.tap()
         XCTAssertTrue(app.buttons["settings.appearance"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["人物与主题"].isHittable)
+        reveal(app.buttons["settings.role"], in: app)
         XCTAssertFalse(app.buttons["全部学期"].exists)
         XCTAssertFalse(app.switches["settings.icloud"].exists)
         XCTAssertFalse(app.buttons["试发一条提醒"].exists)
         capture(app, name: "ink-settings-home")
 
         openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        reveal(app.buttons["全部学期"], in: app)
         XCTAssertTrue(app.buttons["全部学期"].isHittable)
+        reveal(app.buttons["导入课表"], in: app)
         XCTAssertTrue(app.buttons["导入课表"].isHittable)
         capture(app, name: "ink-settings-schedule")
         backToSettings(from: "课表管理", in: app)
@@ -696,10 +699,13 @@ final class CourseLinkUITests: XCTestCase {
         let lock = app.staticTexts["添加到锁定屏幕"]
         XCTAssertTrue(home.waitForExistence(timeout: 5))
         XCTAssertFalse(lock.exists)
+        let roles = app.descendants(matching: .any)["settings.widgets.role"].firstMatch
+        XCTAssertTrue(roles.exists)
         capture(app, name: "ink-settings-widget-home")
         app.buttons["锁屏"].tap()
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
         XCTAssertFalse(home.exists)
+        XCTAssertTrue(roles.exists)
         capture(app, name: "ink-settings-widget-lock")
         app.buttons["桌面"].tap()
         XCTAssertTrue(home.waitForExistence(timeout: 5))
@@ -1042,19 +1048,23 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(app.switches["teacher.prepared"].value as? String, "1")
     }
 
-    @MainActor func testFirstRunTeacherImportsCombinedClassTemplate() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        defer { app.terminate() }
-        startTeacherSetup(in: app, importing: true)
+    @MainActor private func previewTeachingTemplate(_ source: String, in app: XCUIApplication) {
         let input = app.textViews["teacher.import.text"].firstMatch
         XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 8))
         let preview = app.buttons["teacher.import.preview"]
         XCTAssertFalse(preview.isEnabled)
         input.tap()
-        input.typeText("Design,2401/2402,2,3,4,1-16,B205,East,T01")
+        input.typeText(source)
         XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         preview.tap()
+    }
+
+    @MainActor func testFirstRunTeacherImportsCombinedClassTemplate() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        startTeacherSetup(in: app, importing: true)
+        previewTeachingTemplate("Design,2401/2402,2,3,4,1-16,B205,East,T01", in: app)
         let groups = app.staticTexts["teacher.import.groups.0"].firstMatch
         XCTAssertTrue(groups.waitForExistence(timeout: 8))
         XCTAssertEqual(groups.label, "2401 / 2402")
@@ -1077,6 +1087,82 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(hit.waitForExistence(timeout: 5))
         XCTAssertTrue(hit.label.contains("2401 / 2402"), hit.label)
         capture(app, name: "teacher-search-task-code")
+    }
+
+    @MainActor func testTeacherImportExtendsCalendarWithoutLosingDraftOrDuplicatingCourse() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        startTeacherSetup(in: app, importing: true)
+        let source = "Design,2401/2402,2,11,12,1-22,B205,East,T01"
+        previewTeachingTemplate(source, in: app)
+        let extend = app.buttons["teacher.import.extend"]
+        let input = app.textViews["teacher.import.text"].firstMatch
+        let course = app.staticTexts["teacher.import.course.0"].firstMatch
+        let confirm = app.buttons["teacher.import.confirm"]
+        XCTAssertTrue(extend.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(confirm.exists)
+        extend.tap()
+        let cancelCalendar = app.buttons["teacher.import.calendar.cancel"]
+        XCTAssertTrue(cancelCalendar.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        capture(app, name: "teacher-extend-periods")
+        cancelCalendar.tap()
+        XCTAssertTrue(extend.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(input.value as? String, source)
+        XCTAssertFalse(course.exists)
+
+        extend.tap()
+        let saveCalendar = app.buttons["teacher.import.calendar.save"]
+        XCTAssertTrue(saveCalendar.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saveCalendar.tap()
+        XCTAssertTrue(course.waitForExistence(timeout: 10))
+        XCTAssertEqual(course.label, "Design")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "第 11–12 节", "20:40–22:15"
+        )).firstMatch.exists)
+        capture(app, name: "teacher-extended-preview")
+        app.buttons["teacher.import.back"].tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertEqual(input.value as? String, source)
+        app.buttons["teacher.import.cancel"].tap()
+
+        // Only the calendar was confirmed. Reopening the importer should use the new times.
+        let retry = app.buttons["firstRun.import"]
+        XCTAssertTrue(retry.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(retry.isEnabled)
+        let controls = app.descendants(matching: .any)
+        XCTAssertFalse(controls["firstRun.issue"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["firstRun.complete"].exists)
+        XCTAssertTrue(controls["firstRun.periodCount"].firstMatch.label.contains("12"))
+        XCTAssertTrue(controls["firstRun.weeks"].firstMatch.label.contains("22"))
+        retry.tap()
+        previewTeachingTemplate(source, in: app)
+        XCTAssertTrue(course.waitForExistence(timeout: 8))
+        XCTAssertFalse(extend.exists)
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        confirm.tap()
+        finishSetup("Design", teaching: true, in: app)
+        checkWeekFocus(["Design", "2401", "2402", "20:40", "22:15"], in: app)
+
+        // A second import of the same assignment must not create another course.
+        app.tabBars.buttons["设置"].tap()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        let open = app.buttons["导入授课模板"]
+        reveal(open, in: app)
+        open.tap()
+        previewTeachingTemplate(source, in: app)
+        XCTAssertTrue(controls["teacher.import.duplicate"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(course.exists)
+        XCTAssertEqual(confirm.label, "完成")
+        capture(app, name: "teacher-template-skipped-duplicate")
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8))
+        app.tabBars.buttons["课表"].tap()
+        let query = openWeekSearch(in: app)
+        query.typeText("T01")
+        let matches = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "schedule.search.course."))
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(matches.count, 1)
     }
 
     @MainActor private func chooseRole(_ id: String, in app: XCUIApplication) {
@@ -1138,6 +1224,19 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(name.label, "Calculus")
         XCTAssertFalse(app.buttons["teacher.prepare"].exists)
         let detail = app.navigationBars["课程详情"]
+        app.buttons["course.more"].tap()
+        app.buttons["单次停课或调课"].tap()
+        let adjustment = app.navigationBars["单次调整"]
+        let room = app.textFields["course.adjustment.room"]
+        XCTAssertTrue(room.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let save = adjustment.buttons["保存"]
+        XCTAssertFalse(save.isEnabled, "An unmodified student lesson cannot be saved from the teaching calendar")
+        room.tap()
+        room.typeText("D301")
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        adjustment.buttons["取消"].tap()
+        XCTAssertTrue(adjustment.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(name.label, "Calculus")
         detail.buttons["完成"].tap()
         XCTAssertTrue(detail.waitForNonExistence(timeout: 8))
         let teaching = app.buttons["我授课"].firstMatch

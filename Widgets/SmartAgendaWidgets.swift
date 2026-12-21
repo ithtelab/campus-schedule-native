@@ -30,6 +30,8 @@ struct SmartAgendaEntry: TimelineEntry {
     var selection: SmartAgendaSelection
     var appearance = AppearancePreferences()
     var fixedRole: ScheduleRole? = nil
+    var displayRole: ScheduleRole? = nil
+    var teachingClock: WidgetTeachingClock? = nil
     var unavailable = false
 }
 
@@ -75,11 +77,13 @@ struct SmartAgendaProvider: AppIntentTimelineProvider {
 
     private func entry(at date: Date, payload: SystemSnapshot.Payload?, role: ScheduleRole?,
                        options: SmartAgendaOptions) -> SmartAgendaEntry {
-        let selection = payload?.agendaSelection(at: date, options: options)
+        let presentation = payload?.agendaPresentation(at: date, options: options)
+        let selection = presentation?.selection
             ?? SmartAgendaSelection(primary: nil, secondary: nil, overdueCount: 0)
         return SmartAgendaEntry(date: date, selection: selection,
                                 appearance: payload?.appearance ?? SystemSnapshot.readAppearance() ?? .init(),
-                                fixedRole: role, unavailable: payload == nil)
+                                fixedRole: role, displayRole: payload?.role,
+                                teachingClock: presentation?.clock, unavailable: payload == nil)
     }
 }
 
@@ -92,7 +96,8 @@ private struct SmartAgendaWidgetView: View {
             WidgetRoleEmpty(role: role, appearance: entry.appearance)
         } else {
             SmartAgendaWidgetContent(family: family, selection: entry.selection,
-                                     appearance: entry.appearance, fixedRole: entry.fixedRole)
+                                     appearance: entry.appearance, fixedRole: entry.fixedRole,
+                                     displayRole: entry.displayRole, teachingClock: entry.teachingClock)
         }
     }
 }

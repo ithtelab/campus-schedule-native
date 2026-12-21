@@ -209,6 +209,10 @@ struct WeekScheduleView: View {
                 weekControls
             }
             .padding(.top, 2)
+            if canReturnToCurrentWeek && week == store.selectedWeek && !emptyTerm {
+                FirstUseNote(.week, "点顶部的周次可跳到任意一周。想看今天，点「回到本周」。")
+                    .id(week)
+            }
             AcademicStatusNotice(termID: store.activeTermID, destination: $importDestination, spacingBelow: 7)
             if !showsWeekend && plan.hasWeekend {
                 Button {

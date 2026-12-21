@@ -70,13 +70,15 @@ struct CourseActivityAttributes: ActivityAttributes {
         var end: Date
         var nextTitle: String?
         var nextRoom: String?
-        // 旧活动没有以下三个字段，保持可解码。旧主题字段由 Codable 自动忽略。
+        // 旧活动缺少以下字段时仍可解码。旧主题字段由 Codable 自动忽略。
         var originalRoom: String? = nil
         var wasRescheduled: Bool? = nil
         var hasStarted: Bool? = nil
         var decorationDensity: DecorationDensity? = nil
         var persona: CampusPersona? = nil
         var scheduledStart: Date? = nil
+        /// 仅记录身份，教学班与备课资料不进入系统活动。
+        var isTeaching: Bool? = nil
     }
     var occurrenceID: String
     var title: String
@@ -86,4 +88,20 @@ struct CourseActivityAttributes: ActivityAttributes {
     var teacher: String = ""
     var courseID: String? = nil
     var termID: String? = nil
+}
+
+extension CourseActivityAttributes {
+    init(course: CourseOccurrence, termID: String?) {
+        self.init(occurrenceID: course.id, title: course.title, room: course.room, start: course.start,
+                  teacher: CourseLivePlan.instructor(course), courseID: course.courseID, termID: course.termID ?? termID)
+    }
+}
+
+extension CourseActivityAttributes.ContentState {
+    init(course: CourseOccurrence, appearance: AppearancePreferences?, scheduledAt: Date?, now: Date = Date()) {
+        self.init(end: course.end, nextTitle: course.nextTitle, nextRoom: course.nextRoom,
+                  originalRoom: CourseLivePlan.changedFrom(course), wasRescheduled: course.wasRescheduled,
+                  hasStarted: now >= course.start, decorationDensity: appearance?.density, persona: appearance?.persona,
+                  scheduledStart: scheduledAt, isTeaching: course.isTeaching)
+    }
 }
