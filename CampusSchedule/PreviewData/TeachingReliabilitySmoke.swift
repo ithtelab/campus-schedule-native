@@ -63,6 +63,15 @@ import Foundation
         check(fresh.hasBothRoles && fresh.activeRole == .teacher && fresh.activeTermID == both.activeTermID
               && fresh.courses == both.courses && fresh.terms(for: .student).count == 1,
               "an empty student placeholder must not hide recovered teaching data")
+        let reopened = try fresh.restartedForTesting()
+        check(!reopened.storageReadOnly && reopened.activeRole == .teacher && reopened.termContents == fresh.termContents
+              && reopened.lastRoleTerms == fresh.lastRoleTerms && reopened.introduction == nil,
+              "local serialization preserves recovered identities, records and selection")
+        let afterCalibration = try store.restartedForTesting()
+        check(!afterCalibration.storageReadOnly && afterCalibration.semesterStart == newStart
+              && afterCalibration.totalWeeks == 21 && afterCalibration.exams == [exam]
+              && afterCalibration.termContents[id]?.calendarConfirmed == true,
+              "a calibrated exam-only term survives reopening with the confirmed week")
     }
 
     // Both calendars deliberately have the same dates, course ID, title and times.

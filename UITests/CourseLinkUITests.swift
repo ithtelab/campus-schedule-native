@@ -885,6 +885,98 @@ final class CourseLinkUITests: XCTestCase {
         capture(app, name: "first-run-first-course")
     }
 
+    @MainActor func testAcademicReviewAndUndo() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-appAppearance", "light"]
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_UI_ACADEMIC_REVIEW": "1"]
+        app.launch()
+
+        let once = app.buttons["academic.consent.importOnly"]
+        let manual = app.buttons["academic.consent.review"]
+        let automatic = app.buttons["academic.consent.classrooms"]
+        let days = app.buttons["academic.consent.days"].firstMatch
+        XCTAssertTrue(once.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(once.isSelected)
+        XCTAssertFalse(days.exists)
+        XCTAssertTrue(manual.exists)
+        reveal(automatic, in: app)
+        automatic.tap()
+        XCTAssertTrue(automatic.isSelected)
+        XCTAssertFalse(once.isSelected)
+        reveal(days, in: app)
+        XCTAssertTrue((days.label + (days.value as? String ?? "")).contains("30 天"))
+        days.tap()
+        let ninety = app.buttons["90 天"].firstMatch
+        XCTAssertTrue(ninety.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        ninety.tap()
+        XCTAssertTrue(days.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue((days.label + (days.value as? String ?? "")).contains("90 天"))
+        capture(app, name: "academic-update-options")
+        reveal(manual, in: app, towardTop: true)
+        manual.tap()
+        XCTAssertTrue(manual.isSelected)
+        XCTAssertFalse(automatic.isSelected)
+        XCTAssertTrue((days.label + (days.value as? String ?? "")).contains("90 天"))
+        app.buttons["academic.consent.accept"].tap()
+
+        let change = app.buttons["academic.review.change.0"]
+        let apply = app.buttons["academic.review.apply"]
+        let ignore = app.buttons["academic.review.ignore"]
+        let undo = app.buttons["academic.review.undo"]
+        let controls = app.descendants(matching: .any)
+        let move = controls.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "数学", "第 8 周", "A302", "B205"
+        )).firstMatch
+        @MainActor func confirm(_ title: String, action: String, feedback: String, screenshot: String? = nil) {
+            let sheet = app.navigationBars[title]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+            let button = app.buttons["academic.review.confirm"]
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertEqual(button.label, action)
+            XCTAssertTrue(move.waitForExistence(timeout: 5))
+            if let screenshot { capture(app, name: screenshot) }
+            button.tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts[feedback].firstMatch.waitForExistence(timeout: 8))
+        }
+
+        // The school splits a series to move just one lesson. Show one decision for both rows.
+        XCTAssertTrue(change.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(controls.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value == %@", "变更由我确认", "变更由我确认"
+        )).firstMatch.exists)
+        XCTAssertFalse(app.buttons["academic.review.change.1"].exists)
+        XCTAssertTrue(move.exists)
+        XCTAssertFalse(apply.exists || ignore.exists || undo.exists)
+        change.tap()
+        XCTAssertTrue(apply.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(apply.label, "核对 1 个课次")
+        capture(app, name: "academic-review-changes")
+        apply.tap()
+        confirm("确认更换教室", action: "更新 1 个课次的教室", feedback: "已更新 1 个课次的教室。",
+                screenshot: "academic-review-confirmation")
+        XCTAssertTrue(undo.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(change.exists)
+        capture(app, name: "academic-review-applied")
+
+        undo.tap()
+        confirm("撤销上次更新？", action: "撤销上次更新", feedback: "已恢复上次更新前的课表。")
+        XCTAssertTrue(change.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(move.exists)
+        XCTAssertFalse(change.isSelected || undo.exists)
+        capture(app, name: "academic-review-undone")
+        change.tap()
+        XCTAssertTrue(ignore.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        ignore.tap()
+        confirm("忽略所选变更？", action: "忽略本次换教室", feedback: "已忽略本次教室调整，本机课表保持原样。")
+        XCTAssertTrue(change.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(apply.exists || ignore.exists || undo.exists)
+    }
+
     @MainActor func testFirstRunDarkRestoreAndBackPreserveEmptyTerm() {
         continueAfterFailure = false
         let app = XCUIApplication()

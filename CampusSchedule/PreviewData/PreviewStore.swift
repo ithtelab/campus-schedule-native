@@ -992,6 +992,20 @@ final class PreviewStore {
         }
         return result
     }
+
+    private func localDocument() -> Saved {
+        var data = Saved(activeTermID: activeTermID, terms: termContents,
+            reminders: reminderPreview, lead: reminderMinutes, endReminder: endReminder,
+            endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
+            milestones: milestones, appearance: appearance)
+        data.academicTransactionID = academicTransactionID
+        data.lastRoleTerms = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
+        if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
+            data.academicReceipt = receipt
+        }
+        return data
+    }
+
     @discardableResult
     func save() -> Bool {
         guard batchDepth == 0 else { return true }
@@ -1004,15 +1018,7 @@ final class PreviewStore {
             errorMessage = "课表数据未通过校验，原始存储未改写。"; return false
         }
         do {
-            var data = Saved(activeTermID: activeTermID, terms: termContents,
-                reminders: reminderPreview, lead: reminderMinutes, endReminder: endReminder,
-                endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
-                milestones: milestones, appearance: appearance)
-            data.academicTransactionID = academicTransactionID
-            data.lastRoleTerms = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
-            if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
-                data.academicReceipt = receipt
-            }
+            let data = localDocument()
             let encoded = try JSONEncoder().encode(data)
             try persistence.save(encoded)
             academicReceipt = data.academicReceipt
@@ -1478,6 +1484,12 @@ final class PreviewStore {
     }
 
     #if targetEnvironment(simulator)
+    /// Encode with the production schema and load a separate store, never a live container.
+    func restartedForTesting() throws -> PreviewStore {
+        guard testingInMemory else { throw CocoaError(.fileReadNoPermission) }
+        return try PreviewStore(testingInMemory: true, recoveryTestData: JSONEncoder().encode(localDocument()))
+    }
+
     func archiveForTesting() throws -> ScheduleArchive {
         guard isPreview else { throw ArchiveError.emptySemesterList }
         return try assembledArchive(exportedAt: now)

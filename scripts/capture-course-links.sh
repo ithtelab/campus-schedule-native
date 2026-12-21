@@ -7,6 +7,7 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" == smart-agenda ]]; then
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == exam-tasks ]]; then
   tests=(
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testExamReminderOptionsAndReadOnlyDetails
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAcademicReviewAndUndo
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseTaskAppearsInTodayAndCanBeCompleted
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testNewTermSetupOpensEmptyTermWithImportActions

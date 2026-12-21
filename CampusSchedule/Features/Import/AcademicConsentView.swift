@@ -84,6 +84,7 @@ struct AcademicConsentView: View {
                                     Text("\(days) 天").tag(days)
                                 }
                             }
+                            .pickerStyle(.menu)
                             .accessibilityIdentifier("academic.consent.days")
                         }
                         Toggle("有教务变化时通知我", isOn: $draft.notify)

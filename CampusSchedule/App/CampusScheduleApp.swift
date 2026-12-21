@@ -32,7 +32,9 @@ private struct CampusWindowContent: View {
     var body: some View {
         Group {
             #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["CAMPUS_INK_GALLERY"] != nil {
+            if store.isPreview, ProcessInfo.processInfo.environment["CAMPUS_UI_ACADEMIC_REVIEW"] == "1" {
+                AcademicReliabilitySmoke.ReviewScenario()
+            } else if ProcessInfo.processInfo.environment["CAMPUS_INK_GALLERY"] != nil {
                 InkSymbolGallery()
             } else if ProcessInfo.processInfo.environment["CAMPUS_LIVE_PREVIEW"] != nil {
                 CourseLiveGallery()

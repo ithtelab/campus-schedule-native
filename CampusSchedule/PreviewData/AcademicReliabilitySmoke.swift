@@ -1,5 +1,6 @@
 #if targetEnvironment(simulator)
 import Foundation
+import SwiftUI
 import WebKit
 
 /// Use the same change resolution, course projections and transaction guards
@@ -8,6 +9,42 @@ import WebKit
     typealias Check = (Bool, String) -> Void
     private typealias Connection = AcademicRefreshService.Connection
     private enum Missing: Error { case fixture, connection, review, candidate }
+
+    /// Simulator UI automation drives the real consent, confirmation, undo
+    /// and ignore views without access to a school's page or any device data.
+    struct ReviewScenario: View {
+        @State private var fixture: Fixture?
+        @State private var consent: AcademicConsent?
+
+        var body: some View {
+            Group {
+                if let fixture {
+                    AcademicChangesView(refresh: fixture.refresh)
+                        .environment(fixture.store)
+                } else {
+                    ProgressView()
+                }
+            }
+            .sheet(item: $consent) { choice in
+                AcademicConsentView(request: choice) { accepted in
+                    guard let fixture, var settings = fixture.refresh.connection else { return }
+                    settings.chosenMode = accepted.mode
+                    settings.chosenDays = accepted.days
+                    settings.notifyChanges = accepted.notify
+                    fixture.refresh.installForTesting(settings, store: fixture.store)
+                }
+            }
+            .task {
+                guard fixture == nil, let value = try? Fixture(), let term = value.store.terms.first,
+                      let page = try? value.receive([AcademicReliabilitySmoke.row("A302", weeks: [7, 9]),
+                                                    AcademicReliabilitySmoke.row("B205", weeks: [8])]) else { return }
+                fixture = value
+                consent = AcademicConsent(scope: page.scope, pageRevision: UUID(), term: term,
+                    previousID: nil, previousSchool: nil, reconnecting: false, mode: .importOnly,
+                    days: 30, notify: false)
+            }
+        }
+    }
 
     static func run(_ check: Check) async {
         do { try await checkPageRoundTrip(check) } catch { check(false, "academic web collector and re-read") }
@@ -76,6 +113,13 @@ import WebKit
         check(fixture.rooms().suffix(2) == ["B205", "B205"] && service.canUndo(in: store)
               && service.connection?.diff.isEmpty == true && store.courseTasks.first?.title == "交报告",
               "refresh applies only a verified future room and preserves the local task")
+        let reopened = try store.restartedForTesting()
+        let restoredService = AcademicRefreshService(testingInMemory: true)
+        let serialized = try JSONEncoder().encode(fixture.connection())
+        restoredService.installForTesting(try JSONDecoder().decode(Connection.self, from: serialized), store: reopened)
+        check(!reopened.storageReadOnly && restoredService.canUndo(in: reopened)
+              && restoredService.undo(in: reopened) && reopened.termContents == before,
+              "a fresh process can reverse an automatic change using only persisted models")
         check(service.undo(in: store) && store.termContents == before,
               "undo restores the exact local semester after an automatic update")
         await service.check(force: true, store: store)
