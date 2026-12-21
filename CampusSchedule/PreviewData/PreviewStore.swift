@@ -454,7 +454,8 @@ final class PreviewStore {
     var storageReadOnly: Bool { storageIssue != nil }
     @ObservationIgnored private var originalRecoveryData: Data?
     @ObservationIgnored private var batchDepth = 0
-    private var academicUndo: (termID: String, before: TermContent, after: TermContent)?
+    private(set) var academicReceipt: AcademicReceipt?
+    private(set) var academicTransactionID: UUID?
     var liveEnabled = false { didSet { save() } }
     var endReminder = false { didSet { save() } }
     var endLead = 0 { didSet { save() } }
@@ -510,6 +511,8 @@ final class PreviewStore {
         var milestones: [Milestone] = []
         /// 外观偏好。旧文件没有这个键，缺省即可。
         var appearance: AppearancePreferences?
+        var academicReceipt: AcademicReceipt?
+        var academicTransactionID: UUID?
 
         init(activeTermID: String, terms: [String: TermContent], reminders: Bool, lead: Int,
              endReminder: Bool, endLead: Int, liveEnabled: Bool,
@@ -530,7 +533,7 @@ final class PreviewStore {
         // 纪念事件、外观偏好与备课状态都是后加的字段，旧文件没有它们。
         enum CodingKeys: String, CodingKey {
             case activeTermID, terms, reminders, lead, endReminder, endLead, liveEnabled,
-                 cloudSyncEnabled, milestones, appearance
+                 cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID
         }
 
         init(from decoder: any Decoder) throws {
@@ -545,6 +548,8 @@ final class PreviewStore {
             cloudSyncEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudSyncEnabled)
             milestones = try container.decodeIfPresent([Milestone].self, forKey: .milestones) ?? []
             appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance)
+            academicReceipt = try? container.decode(AcademicReceipt.self, forKey: .academicReceipt)
+            academicTransactionID = try container.decodeIfPresent(UUID.self, forKey: .academicTransactionID)
         }
     }
 
@@ -740,6 +745,11 @@ final class PreviewStore {
             endReminder = saved.endReminder; endLead = saved.endLead; liveEnabled = saved.liveEnabled
             milestones = saved.milestones
             appearance = saved.appearance ?? AppearancePreferences()
+            academicTransactionID = saved.academicTransactionID
+            if let receipt = saved.academicReceipt, receipt.id == academicTransactionID,
+               saved.terms[receipt.termID] == receipt.after, Self.isValid(receipt.before) {
+                academicReceipt = receipt
+            }
             restoreCloudSync = saved.cloudSyncEnabled == true
             return true
         }
@@ -928,12 +938,17 @@ final class PreviewStore {
             errorMessage = "课表数据未通过校验，原始存储未改写。"; return false
         }
         do {
-            let data = Saved(activeTermID: activeTermID, terms: termContents,
+            var data = Saved(activeTermID: activeTermID, terms: termContents,
                 reminders: reminderPreview, lead: reminderMinutes, endReminder: endReminder,
                 endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
                 milestones: milestones, appearance: appearance)
+            data.academicTransactionID = academicTransactionID
+            if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
+                data.academicReceipt = receipt
+            }
             let encoded = try JSONEncoder().encode(data)
             try persistence.save(encoded)
+            academicReceipt = data.academicReceipt
             synchronize()
             // 云端统一使用归档格式：它有版本号与校验，恢复路径也复用它。
             if cloudSyncEnabled, hasCloudContent {
@@ -949,6 +964,7 @@ final class PreviewStore {
     private func commitBatch(_ changes: () -> Void) -> Bool {
         let oldTerms = termContents, oldActive = activeTermID, oldWeek = selectedWeek
         let oldMilestones = milestones, oldAppearance = appearance
+        let oldReceipt = academicReceipt, oldTransactionID = academicTransactionID
         batchDepth += 1
         changes()
         batchDepth -= 1
@@ -957,6 +973,8 @@ final class PreviewStore {
         termContents = oldTerms; activeTermID = oldActive; selectedWeek = oldWeek
         milestones = oldMilestones
         appearance = oldAppearance
+        academicReceipt = oldReceipt
+        academicTransactionID = oldTransactionID
         batchDepth -= 1
         return false
     }
@@ -1571,91 +1589,43 @@ final class PreviewStore {
         return plan
     }
 
-    private static func parsedCourse(_ course: DemoCourse) -> ParsedCourse {
+    static func parsedCourse(_ course: DemoCourse) -> ParsedCourse {
         ParsedCourse(title: course.title, teacher: course.teacher, room: course.room, weekday: course.weekday,
                      startPeriod: course.startPeriod, endPeriod: course.endPeriod, weeks: course.weeks)
     }
 
-    func applyAcademicChanges(_ changes: [AcademicRefreshChange], termID: String) -> Bool {
-        guard !storageReadOnly, let before = termContents[termID], !changes.isEmpty else { return false }
-        var after = before
-        let calendar = ScheduleRules.calendar
-        let periods = Dictionary(uniqueKeysWithValues: before.periods.map { ($0.id, $0) })
-        let allWeeks = Set(1...before.totalWeeks)
-        func normalized(_ parsed: ParsedCourse) -> ParsedCourse {
-            var copy = parsed
-            if copy.weeks.isEmpty { copy.weeks = allWeeks }
-            return copy
-        }
-        for change in changes {
-            var index: Int?
-            if let old = change.before {
-                let matches = after.courses.indices.filter { Self.parsedCourse(after.courses[$0]) == normalized(old) }
-                guard matches.count == 1, let match = matches.first else {
-                    errorMessage = "本机课程已编辑或无法唯一匹配，请核对后手动修改。"
-                    return false
-                }
-                index = match
-            }
-            guard let incoming = change.after.map(normalized) else {
-                guard let index else { return false }
-                let id = after.courses[index].id
-                guard !after.courseTasks.contains(where: { $0.courseID == id }),
-                      !after.exceptions.contains(where: { $0.courseID == id }) else {
-                    errorMessage = "这门课关联待办或调停课记录，请在课程详情中处理。"
-                    return false
-                }
-                after.courses.remove(at: index)
-                continue
-            }
-            guard let start = periods[incoming.startPeriod], let end = periods[incoming.endPeriod],
-                  incoming.weeks.isSubset(of: allWeeks), incoming.startPeriod <= incoming.endPeriod else {
-                errorMessage = "教务安排超出本学期的作息或周数。"
-                return false
-            }
-            let original = index.map { after.courses[$0] }
-            guard !after.courses.enumerated().contains(where: { offset, course in
-                offset != index && ImportPlanner.sameIdentity(Self.parsedCourse(course), incoming, totalWeeks: before.totalWeeks)
-            }) else {
-                errorMessage = "本机已存在对应的课程，请先核对课表。"
-                return false
-            }
-            if let original, after.exceptions.contains(where: { exception in
-                exception.courseID == original.id && (
-                    (calendar.component(.weekday, from: exception.day) + 5) % 7 != incoming.weekday
-                    || !incoming.weeks.contains(ScheduleRules.week(on: exception.day, semesterStart: before.startDate))
-                )
-            }) {
-                errorMessage = "变更会影响本机已有的单次调整，请先核对该课程。"
-                return false
-            }
-            var course = DemoCourse(id: original?.id ?? "import-\(UUID().uuidString)", title: incoming.title,
-                room: incoming.room, teacher: incoming.teacher, weekday: incoming.weekday,
-                startPeriod: incoming.startPeriod, endPeriod: incoming.endPeriod, startTime: start.start,
-                endTime: end.end, color: original?.color ?? Self.color(for: incoming.title), weeks: incoming.weeks)
-            course.sourceID = original?.sourceID
-            course.remindersEnabled = original?.remindersEnabled ?? true
-            if let index { after.courses[index] = course }
-            else { after.courses.append(course) }
-        }
-        do { try backupBeforeReplacing() }
-        catch { errorMessage = "无法备份变更前的数据，未应用。"; return false }
-        guard commitBatch({ termContents[termID] = after }) else { return false }
-        academicUndo = (termID, before, after)
+    /// The transaction marker and the updated term always share a single local save.
+    func commitAcademicEdit(_ edit: AcademicEdit) throws {
+        guard !storageReadOnly, pendingCloudConflict == nil, termContents[edit.termID] == edit.before,
+              Self.isValid(edit.after) else { throw AcademicEditFailure("本机数据发生了变化，请重新核对。") }
+        try backupBeforeReplacing()
+        guard commitBatch({
+            academicReceipt = edit.receipt
+            academicTransactionID = edit.receipt.id
+            termContents[edit.termID] = edit.after
+        }) else { throw AcademicEditFailure(errorMessage ?? "未能保存课表变更。") }
         errorMessage = nil
-        return true
     }
 
     func canUndoAcademicChanges(termID: String) -> Bool {
-        guard let undo = academicUndo else { return false }
-        return undo.termID == termID && termContents[termID] == undo.after
+        guard let undo = academicReceipt, !storageReadOnly, pendingCloudConflict == nil else { return false }
+        return undo.termID == termID && undo.id == academicTransactionID && termContents[termID] == undo.after
     }
 
-    func undoAcademicChanges(termID: String) -> Bool {
-        guard canUndoAcademicChanges(termID: termID), let undo = academicUndo,
-              commitBatch({ termContents[termID] = undo.before }) else { return false }
-        academicUndo = nil
-        return true
+    func undoAcademicChanges(termID: String, transactionID: UUID) throws {
+        guard canUndoAcademicChanges(termID: termID), let undo = academicReceipt,
+              Self.isValid(undo.before) else { throw AcademicEditFailure("本机记录已变化，无法安全撤销。") }
+        try backupBeforeReplacing()
+        guard commitBatch({
+            academicReceipt = nil
+            academicTransactionID = transactionID
+            termContents[termID] = undo.before
+        }) else { throw AcademicEditFailure(errorMessage ?? "未能保存撤销结果。") }
+        errorMessage = nil
+    }
+
+    func waitForScheduleRefresh() async {
+        await syncTask?.value
     }
 
     @discardableResult

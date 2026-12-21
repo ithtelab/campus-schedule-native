@@ -59,7 +59,7 @@ struct AcademicRefreshCookie: Codable, Equatable, Sendable {
     private static let nameSeparators = Set("()<>@,;:\\\"/[]?={}".utf8)
 }
 
-struct AcademicRefreshChange: Hashable, Identifiable, Sendable {
+struct AcademicRefreshChange: Hashable, Identifiable, Codable, Sendable {
     let before: ParsedCourse?
     let after: ParsedCourse?
 

@@ -15,7 +15,7 @@ struct WeekScheduleView: View {
     @State private var conflictCourse: CourseSelection?
     @State private var showingWeeks = false
     @State private var showingEditor = false
-    @State private var showingImport = false
+    @State private var importDestination: AcademicImportDestination?
     @State private var showingSearch = false
     private let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -126,7 +126,9 @@ struct WeekScheduleView: View {
             .sheet(item: $selectedDay) { WeekDaySheet(date: $0.date, termID: $0.termID) }
             .sheet(isPresented: $showingEditor) { CourseEditorView(targetTermID: store.activeTermID) }
             .sheet(isPresented: $showingWeeks) { WeekPickerSheet() }
-            .sheet(isPresented: $showingImport) { ImportView() }
+            .sheet(item: $importDestination) { destination in
+                ImportView(showChangesOnOpen: destination == .changes)
+            }
             .sheet(isPresented: $showingSearch) { CourseSearchView() }
         }
     }
@@ -155,6 +157,7 @@ struct WeekScheduleView: View {
                 weekControls
             }
             .padding(.top, 2)
+            AcademicStatusNotice(termID: store.activeTermID, destination: $importDestination, spacingBelow: 7)
             if !showsWeekend && plan.hasWeekend {
                 Button {
                     withAnimation(motion) { showsWeekend = true }
@@ -306,7 +309,7 @@ struct WeekScheduleView: View {
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     Button("导入课表") {
-                        if !store.beginCalendarIfNeeded(.school) { showingImport = true }
+                        if !store.beginCalendarIfNeeded(.school) { importDestination = .sources }
                     }
                         .buttonStyle(WeekEntryStyle(primary: true))
                         .accessibilityIdentifier("schedule.empty.import")

@@ -57,7 +57,8 @@ private struct PrivacyPolicyView: View {
     private var blocks: [String] {
         guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return text.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !$0.hasPrefix("# ") }
     }
 

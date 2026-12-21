@@ -1,6 +1,7 @@
 import BackgroundTasks
 import CoreFoundation
 import Foundation
+import CryptoKit
 import Observation
 import Security
 import UserNotifications
@@ -9,7 +10,6 @@ import UserNotifications
 final class AcademicRefreshService {
     static let shared = AcademicRefreshService()
     nonisolated static let taskID = "com.ithtelab.campustimetable.academic-refresh"
-    private static let interval: TimeInterval = 6 * 60 * 60
     private static let changeNoticeID = "academic.refresh.changes"
 
     struct Connection: Codable {
@@ -29,7 +29,45 @@ final class AcademicRefreshService {
         var attemptedAt: Date
         var needsLogin = false
 
+
+        // Optional storage preserves previously granted seven-day sessions
+        // without silently extending or elevating their permissions.
+        var chosenMode: AcademicCheckMode?
+        var chosenDays: Int?
+        var notifyChanges: Bool?
+        var failures: Int?
+        var warning: String?
+        var signingScope: Data?
+        var review: AcademicReviewState?
+        var latestSource: AcademicVerifiedSource?
+        var pending: PendingReview?
+        var lastCommit: CompletedReview?
+
+        var mode: AcademicCheckMode { chosenMode ?? .review }
+        var retentionDays: Int { AcademicCheckPolicy.retentionDays(requested: chosenDays ?? 7, usesHTTP: scope.usesHTTP) }
+        var notificationsEnabled: Bool { notifyChanges ?? true }
         var diff: AcademicRefreshDiff { .init(baseline: baseline, latest: latest) }
+
+        func nextCheck(at now: Date) -> Date? {
+            AcademicCheckPolicy.nextAttempt(checkedAt: checkedAt, attemptedAt: attemptedAt,
+                failures: failures ?? 0, expires: expires, needsLogin: needsLogin, now: now)
+        }
+    }
+
+    struct PendingReview: Codable {
+        let id: UUID
+        let target: AcademicReviewState
+        let undo: Bool
+    }
+
+    struct CompletedReview: Codable {
+        let id: UUID
+        let previous: AcademicReviewState
+    }
+
+    private struct Fetched: Sendable {
+        let rows: Set<ParsedCourse>
+        let source: AcademicVerifiedSource?
     }
 
     private(set) var connection: Connection?
@@ -37,7 +75,12 @@ final class AcademicRefreshService {
     private(set) var message: String?
     private var revision = UUID()
     private var localTerms: [TermSummary]?
-    @ObservationIgnored private var lastAppliedReview: (UUID, Set<ParsedCourse>, [AcademicRefreshChange])?
+    @ObservationIgnored private let inMemory: Bool
+    @ObservationIgnored private var committing = false
+
+    init(testingInMemory: Bool = false) {
+        inMemory = testingInMemory
+    }
 
     func updateLocalTerms(_ terms: [TermSummary]) {
         guard localTerms != terms else { return }
@@ -52,65 +95,146 @@ final class AcademicRefreshService {
     }
 
     func restore() {
-        guard !busy else { return }
+        guard !busy, !committing else { return }
         do {
-            if connection == nil { connection = try AcademicRefreshKeychain.read() }
-            // 学期变动会阻止下一次联网，因而不能只靠抓取失败来清理过期会话。
-            guard var active = connection, !active.cookies.isEmpty else { return }
+            if connection == nil && !inMemory { connection = try AcademicRefreshKeychain.read() }
+            guard var active = connection else { return }
+            // Old versions allowed arbitrary query strings. Discard, rather than
+            // replay, a stored URL which can carry a ticket or student number.
+            guard AcademicVerifiedSource.permitsReuse(active.scope) else {
+                disconnect()
+                message = "旧教务地址不适合长期保留，请从学校的课表页重新连接。"
+                return
+            }
             let now = Date()
-            guard active.expires <= now || !active.cookies.contains(where: { $0.isUsable(in: active.scope, now: now) })
-            else { return }
-            active.cookies.removeAll()
-            active.needsLogin = true
-            try save(active)
-            message = nil
-        } catch { message = error.localizedDescription }
+            if !active.needsLogin && (active.expires <= now || !active.cookies.contains(where: {
+                $0.isUsable(in: active.scope, now: now)
+            })) {
+                active.cookies.removeAll()
+                active.needsLogin = true
+                try save(active)
+                message = nil
+            }
+        } catch { message = safeMessage(error) }
     }
 
-    /// Enroll only if a fresh GET with the captured cookies reproduces the exact table the user reviewed.
+    private nonisolated static func verified(_ html: String, scope: AcademicRefreshScope, school: String,
+                            keyData: Data?, weeks: Int, numbering: AcademicSystemProfile.WeekdayNumbering,
+                            rows: Set<ParsedCourse>) -> AcademicVerifiedSource? {
+        guard !scope.usesHTTP, let keyData, keyData.count == 32 else { return nil }
+        let key = SymmetricKey(data: keyData)
+        let prefix = "\(scope.page.host?.lowercased() ?? "")|\(scope.page.port ?? 443)|\(school)|"
+        return AcademicVerifiedSource.extract(html: html, totalWeeks: weeks, numbering: numbering, expected: rows) { raw in
+            let value = HMAC<SHA256>.authenticationCode(for: Data((prefix + raw).utf8), using: key)
+            return Data(value).base64EncodedString()
+        }
+    }
+
+    /// A second read must reproduce what the user saw. Renewing the login
+    /// preserves the last reviewed table so the changes remain inspectable.
+    @discardableResult
     func connect(school: String, term: TermSummary, scope: AcademicRefreshScope,
                  numbering: AcademicSystemProfile.WeekdayNumbering, cookies: [AcademicRefreshCookie],
-                 baseline: Set<ParsedCourse>) async {
-        guard !busy else {
-            message = "已有教务检查正在进行。这次课表已导入，自动检查连接未更新。"
-            return
+                 baseline: Set<ParsedCourse>, mode: AcademicCheckMode, retentionDays: Int,
+                 notificationsEnabled: Bool, pageHTML: String, reconnecting: Bool, store: PreviewStore) async -> Bool {
+        guard !busy, !store.storageReadOnly, !store.isPreview, !inMemory else {
+            message = "已有教务检查正在进行，或当前无法修改课表。请稍后重试。"
+            return false
+        }
+        updateLocalTerms(store.terms)
+        guard mode != .importOnly, !baseline.isEmpty, AcademicVerifiedSource.permitsReuse(scope),
+              let local = store.termContents[term.id], store.activeTermID == term.id,
+              local.totalWeeks == term.totalWeeks, local.startDate == term.startDate else {
+            message = "学期或课表页已变化，未更新自动检查。请重新核对。"
+            return false
+        }
+        do { try recoverInterruptedWrite(in: store) }
+        catch { message = safeMessage(error); return false }
+        let old = reconnecting ? connection : nil
+        if reconnecting {
+            guard let old, old.termID == term.id, old.school == school,
+                  old.scope.entrance == scope.entrance, !requiresReconnect(old) else {
+                message = "原连接的学校、学期或周次不匹配。请先核对学期设置，需要更换时请重新导入。"
+                return false
+            }
         }
         let now = Date()
-        let candidate = Connection(id: UUID(), school: school, term: term.name, termID: term.id,
-                                    termStart: term.startDate, scope: scope, totalWeeks: term.totalWeeks,
-                                   numbering: numbering.rawValue, expires: now.addingTimeInterval(7 * 24 * 3600),
-                                   cookies: cookies.filter { $0.isUsable(in: scope, now: now) }, baseline: baseline,
-                                   latest: baseline, checkedAt: now, attemptedAt: now)
+        let days = AcademicCheckPolicy.retentionDays(requested: retentionDays, usesHTTP: scope.usesHTTP)
+        let key = old?.signingScope ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let retained = cookies.filter { $0.isUsable(in: scope, now: now) }
+        guard !retained.isEmpty else { message = "页面没有可复查的登录会话。"; return false }
+        var candidate = Connection(id: old?.id ?? UUID(), school: school, term: term.name, termID: term.id,
+            termStart: term.startDate, scope: scope, totalWeeks: term.totalWeeks, numbering: numbering.rawValue,
+            expires: now.addingTimeInterval(Double(days) * 86_400), cookies: retained, baseline: old?.baseline ?? baseline,
+            latest: baseline, checkedAt: now, attemptedAt: now)
+        candidate.chosenDays = days
+        candidate.notifyChanges = notificationsEnabled
+        candidate.signingScope = key
         busy = true
         message = nil
         let currentRevision = revision
         defer { busy = false; scheduleNext() }
         do {
-            guard try await Self.fetch(candidate) == baseline else { throw RefreshError.notReplayable }
+            let initial = await Task.detached(priority: .utility) {
+                Self.verified(pageHTML, scope: scope, school: school, keyData: key, weeks: term.totalWeeks,
+                              numbering: numbering, rows: baseline)
+            }.value
+            let repeated = try await Self.fetch(candidate)
             try Task.checkCancellation()
-            guard revision == currentRevision else { return }
-            guard !requiresReconnect(candidate) else {
-                message = "学期设置已变化，自动检查连接未更新。请重新提取课表。"
-                return
+            guard revision == currentRevision, store.termContents[term.id] == local, store.activeTermID == term.id,
+                  !requiresReconnect(candidate) else { throw RefreshError.changed }
+            guard repeated.rows == baseline, repeated.source == initial else { throw RefreshError.notReplayable }
+            var previous = old?.review ?? AcademicReviewState.bind(candidate.baseline, to: local,
+                                                                  source: reconnecting ? nil : initial)
+            if let old {
+                if let identity = old.latestSource ?? previous.source {
+                    guard let initial, identity.sameAccountAndTerm(as: initial) else { throw RefreshError.identity }
+                }
+                guard AcademicRefreshDiff.hasContinuity(baseline: old.latest, latest: baseline) else {
+                    throw RefreshError.identity
+                }
+                if AcademicCheckPolicy.suspiciousDrop(previous: old.latest, next: baseline, totalWeeks: term.totalWeeks) {
+                    candidate.warning = Self.incompleteMessage
+                }
+                if previous.baseline == baseline { previous.source = initial }
+                candidate.lastCommit = old.lastCommit
             }
+            let eligible = !scope.usesHTTP && initial != nil && previous.source != nil &&
+                previous.links.count == previous.baseline.count && !previous.links.values.contains { $0.keptLocal }
+            candidate.chosenMode = mode == .classrooms && eligible ? .classrooms : .review
+            candidate.review = previous
+            candidate.latestSource = initial
+            candidate.checkedAt = Date()
             try save(candidate)
-            lastAppliedReview = nil
+            revision = UUID()
             clearChangeNotice()
-        } catch is CancellationError {
-        } catch {
-            guard revision == currentRevision, !Task.isCancelled else { return }
-            message = "未开启自动检查。\(error.localizedDescription)"
+            if mode == .classrooms && !eligible {
+                message = "已连接并启用检查。页面无法完整验证账号、学期和课次，所有变更都由你确认。"
+            } else if !candidate.diff.isEmpty {
+                message = "登录已更新，已保留你的课表。请核对这次发现的变化。"
+            } else {
+                message = reconnecting ? "登录已更新，课表没有新变化。" : "已通过再次读取验证，自动检查已开启。"
+            }
+            return true
+        } catch is CancellationError { return false }
+        catch {
+            guard revision == currentRevision, !Task.isCancelled else { return false }
+            message = (reconnecting ? "没有更新原连接。" : "未开启本次检查。") + safeMessage(error)
+            return false
         }
     }
 
-    func check(force: Bool = false) async {
+    private static let incompleteMessage = "教务返回的课次明显减少。请先确认学期或重试，课间册没有自动删除课程。"
+
+    func check(force: Bool = false, store: PreviewStore) async {
+        guard !busy, !store.storageReadOnly, !store.isPreview, !inMemory else { return }
+        updateLocalTerms(store.terms)
         restore()
-        guard !busy, var active = connection, !active.needsLogin, !requiresReconnect(active) else { return }
+        do { try recoverInterruptedWrite(in: store) }
+        catch { message = safeMessage(error); return }
+        guard var active = connection, !active.needsLogin, !requiresReconnect(active) else { return }
         let now = Date()
-        guard force || now.timeIntervalSince(active.attemptedAt) >= Self.interval else {
-            scheduleNext()
-            return
-        }
+        guard let next = active.nextCheck(at: now), force || next <= now else { scheduleNext(); return }
         busy = true
         message = nil
         let currentRevision = revision
@@ -118,97 +242,266 @@ final class AcademicRefreshService {
         do {
             active.attemptedAt = now
             try save(active)
-            let latest = try await Self.fetch(active)
+            let fetched = try await Self.fetch(active)
             try Task.checkCancellation()
-            guard revision == currentRevision, !Task.isCancelled, !requiresReconnect(active) else { return }
-            guard AcademicRefreshDiff.hasContinuity(baseline: active.latest, latest: latest) else {
-                active.needsLogin = true
-                active.cookies = []
-                try save(active)
-                message = "教务页面已没有上次课表中的课程。请重新登录并核对教务页面上的学期。"
+            guard revision == currentRevision, !requiresReconnect(active),
+                  active.expires > Date(), connection?.id == active.id else { return }
+            if let oldSource = active.latestSource ?? active.review?.source {
+                guard let newSource = fetched.source, oldSource.sameAccountAndTerm(as: newSource) else {
+                    throw RefreshError.identity
+                }
+            }
+            guard AcademicRefreshDiff.hasContinuity(baseline: active.latest, latest: fetched.rows) else {
+                throw RefreshError.identity
+            }
+            let drop = AcademicCheckPolicy.suspiciousDrop(previous: active.baseline, next: fetched.rows,
+                                                          totalWeeks: active.totalWeeks)
+            let changed = fetched.rows != active.latest && fetched.rows != active.baseline
+            let noOutstandingChanges = active.diff.isEmpty
+            active.latest = fetched.rows
+            active.latestSource = fetched.source
+            active.checkedAt = Date()
+            active.failures = 0
+            active.warning = drop ? Self.incompleteMessage : nil
+            if active.diff.isEmpty, var state = active.review {
+                state.source = fetched.source
+                active.review = state
+            }
+            // Keep an explicit, durable review path even if automatic application fails.
+            try save(active)
+            if active.diff.isEmpty {
+                clearChangeNotice()
+                if force { message = "已检查，未发现新变化。" }
                 return
             }
-            let changed = latest != active.latest && latest != active.baseline
-            active.latest = latest
-            active.checkedAt = Date()
-            try save(active)
-            if active.diff.isEmpty { clearChangeNotice() }
-            if force {
-                message = active.diff.isEmpty ? "已检查，未发现新变化。" : "有待核对的课表变更。"
+            var appliedCount = 0
+            if changed, noOutstandingChanges, !drop, let state = active.review,
+               let edit = store.automaticRoomEdit(connection: active, previous: state) {
+                do {
+                    try commit(edit, using: active, in: store)
+                    appliedCount = edit.receipt.roomChanges.count
+                    message = "已更新 \(appliedCount) 次上课地点，可查看记录或撤销。"
+                    await store.waitForScheduleRefresh()
+                } catch {
+                    message = "没有自动应用这次变化。" + safeMessage(error)
+                }
+            } else if force {
+                message = drop ? Self.incompleteMessage : "有待核对的课表变更。"
             }
-            if changed { await alertIfAllowed(revision: currentRevision) }
+            if changed && active.notificationsEnabled {
+                await alertIfAllowed(revision: currentRevision, appliedCount: appliedCount)
+            }
         } catch is CancellationError {
+            // attemptedAt is durable. An interrupted check retries after a short wait.
         } catch {
-            guard revision == currentRevision else { return }
-            if (error as? RefreshError) == .needsLogin {
+            guard revision == currentRevision, !Task.isCancelled else { return }
+            let detail = safeMessage(error)
+            if let reason = error as? RefreshError, reason == .needsLogin || reason == .identity {
                 active.needsLogin = true
                 active.cookies = []
-                do { try save(active) }
-                catch { message = error.localizedDescription; return }
+                active.warning = detail
+            } else {
+                active.failures = min(4, max(0, active.failures ?? 0) + 1)
+                active.warning = detail
             }
-            message = error.localizedDescription
+            do { try save(active); message = detail }
+            catch { message = safeMessage(error) }
         }
     }
 
     func canReview(id: UUID, latest: Set<ParsedCourse>, changes: [AcademicRefreshChange]) -> Bool {
-        guard !busy, let active = connection, active.id == id, active.latest == latest,
-              !requiresReconnect(active), !changes.isEmpty else { return false }
+        guard !busy, !committing, let active = connection, active.pending == nil,
+              active.id == id, active.latest == latest, !requiresReconnect(active), !changes.isEmpty,
+              Set(changes).count == changes.count else { return false }
         return Set(changes).isSubset(of: Set(active.diff.changes(totalWeeks: active.totalWeeks)))
     }
 
+    func localCourse(for change: AcademicRefreshChange, store: PreviewStore) -> ParsedCourse? {
+        guard let active = connection, let id = active.termID, let term = store.termContents[id],
+              let old = change.before else { return nil }
+        let state = active.review ?? AcademicReviewState.bind(active.baseline, to: term, source: nil)
+        guard let binding = state.links[old], let course = term.courses.first(where: { $0.id == binding.courseID })
+        else { return nil }
+        return PreviewStore.parsedCourse(course)
+    }
+
+    func prepare(_ chosen: [AcademicRefreshChange], in store: PreviewStore) throws -> AcademicEdit {
+        try recoverInterruptedWrite(in: store)
+        guard let active = connection, let id = active.termID,
+              let local = store.termContents[id], !active.needsLogin,
+              canReview(id: active.id, latest: active.latest, changes: chosen) else { throw RefreshError.changed }
+        let state = active.review ?? AcademicReviewState.bind(active.baseline, to: local, source: nil)
+        return try store.manualAcademicEdit(chosen, connection: active, previous: state)
+    }
+
     @discardableResult
-    func markReviewed(id: UUID, latest: Set<ParsedCourse>, changes: [AcademicRefreshChange], applied: Bool = false) -> Bool {
-        guard canReview(id: id, latest: latest, changes: changes), var active = connection else { return false }
-        active.baseline.subtract(changes.compactMap(\.before))
-        active.baseline.formUnion(changes.compactMap(\.after))
+    func apply(_ edit: AcademicEdit, in store: PreviewStore) -> Bool {
+        do {
+            guard let active = connection, edit.receipt.connectionID == active.id,
+                  canReview(id: active.id, latest: active.latest, changes: edit.changes) else { throw RefreshError.changed }
+            try commit(edit, using: active, in: store)
+            message = nil
+            return true
+        } catch { message = safeMessage(error); return false }
+    }
+
+    private func commit(_ edit: AcademicEdit, using active: Connection, in store: PreviewStore) throws {
+        guard active.id == edit.receipt.connectionID, active.checkedAt == edit.checkedAt,
+              active.termID == edit.termID, !active.needsLogin, !requiresReconnect(active),
+              active.baseline == edit.previous.baseline, active.pending == nil,
+              active.review == nil || active.review == edit.previous,
+              !edit.receipt.automatic || (edit.conflicts.isEmpty && active.mode == .classrooms
+                  && active.latest == edit.next.baseline && !active.scope.usesHTTP) else {
+            throw RefreshError.changed
+        }
+        let pending = PendingReview(id: edit.receipt.id, target: edit.next, undo: false)
+        var current = active
+        current.review = edit.previous
+        try transaction(pending, on: current, store: store) { try store.commitAcademicEdit(edit) }
+        if connection?.diff.isEmpty == true { clearChangeNotice() }
+    }
+
+    @discardableResult
+    func markReviewed(id: UUID, latest: Set<ParsedCourse>, changes: [AcademicRefreshChange]) -> Bool {
+        guard canReview(id: id, latest: latest, changes: changes), var active = connection,
+              var state = active.review else { return false }
+        state.advance(changes, latest: latest, source: active.latestSource, ignoring: true)
+        active.review = state
+        active.baseline = state.baseline
+        active.lastCommit = nil
+        if active.diff.isEmpty { active.warning = nil }
         do {
             try save(active)
-            if applied { lastAppliedReview = (id, latest, changes) }
             if active.diff.isEmpty { clearChangeNotice() }
             message = nil
             return true
-        }
-        catch { message = error.localizedDescription; return false }
+        } catch { message = safeMessage(error); return false }
     }
 
-    func reopenLastAppliedReview() {
-        guard let (id, latest, changes) = lastAppliedReview, var active = connection,
-              active.id == id, active.latest == latest, !busy else { return }
-        active.baseline.subtract(changes.compactMap(\.after))
-        active.baseline.formUnion(changes.compactMap(\.before))
+    func receipt(in store: PreviewStore) -> AcademicReceipt? {
+        guard let saved = store.academicReceipt, let active = connection,
+              saved.connectionID == active.id, saved.termID == active.termID else { return nil }
+        return saved
+    }
+
+    func canUndo(in store: PreviewStore) -> Bool {
+        guard !busy, let active = connection, active.pending == nil, !requiresReconnect(active),
+              let receipt = receipt(in: store), receipt.id == active.lastCommit?.id else { return false }
+        return store.canUndoAcademicChanges(termID: receipt.termID)
+    }
+
+    @discardableResult
+    func undo(in store: PreviewStore) -> Bool {
+        do {
+            try recoverInterruptedWrite(in: store)
+            guard canUndo(in: store), let active = connection, let termID = active.termID,
+                  let completed = active.lastCommit else { throw RefreshError.changed }
+            let pending = PendingReview(id: UUID(), target: completed.previous, undo: true)
+            try transaction(pending, on: active, store: store) {
+                try store.undoAcademicChanges(termID: termID, transactionID: pending.id)
+            }
+            message = "已撤销上次写入。教务变化仍可核对。"
+            return true
+        } catch { message = safeMessage(error); return false }
+    }
+
+    // A transaction intentionally has no suspension point. Stage the review
+    // in Keychain, then write one timetable + receipt, then finalize Keychain.
+    // After termination, the local receipt decides which review to keep.
+    private func transaction(_ pending: PendingReview, on original: Connection,
+                             store: PreviewStore, write: () throws -> Void) throws {
+        guard !committing, original.pending == nil else { throw RefreshError.changed }
+        committing = true
+        defer { committing = false }
+        var staged = original
+        staged.pending = pending
+        try save(staged)
+        do { try write() }
+        catch {
+            try? save(original)
+            throw error
+        }
+        do { try recoverInterruptedWrite(in: store) }
+        catch {
+            // Local commit already succeeded. Never invite a second write.
+            message = "课表已保存。解锁设备后将继续核对写入记录。"
+        }
+    }
+
+    func recoverInterruptedWrite(in store: PreviewStore) throws {
+        guard var active = connection, !store.storageReadOnly else { return }
+        if let pending = active.pending {
+            if store.academicTransactionID == pending.id {
+                if pending.undo {
+                    active.lastCommit = nil
+                } else if let previous = active.review {
+                    active.lastCommit = CompletedReview(id: pending.id, previous: previous)
+                }
+                active.review = pending.target
+                active.baseline = pending.target.baseline
+                if active.diff.isEmpty { active.warning = nil }
+            }
+            active.pending = nil
+            try save(active)
+        }
+        if active.review == nil, !requiresReconnect(active), let termID = active.termID,
+           let local = store.termContents[termID] {
+            active.review = AcademicReviewState.bind(active.baseline, to: local, source: nil)
+            try save(active)
+        }
+    }
+
+    func updateNotificationPreference(_ enabled: Bool) {
+        guard var active = connection, !busy, !committing else { return }
+        active.notifyChanges = enabled
         do {
             try save(active)
-            lastAppliedReview = nil
-            message = nil
-        } catch { message = error.localizedDescription }
+            if !enabled { clearChangeNotice() }
+        } catch { message = safeMessage(error) }
     }
+
+    func requireManualReview() {
+        guard var active = connection, !busy, !committing else { return }
+        active.chosenMode = .review
+        do { try save(active); message = "新的变更会等你确认后再应用。" }
+        catch { message = safeMessage(error) }
+    }
+
+    #if targetEnvironment(simulator)
+    func installForTesting(_ active: Connection, store: PreviewStore) {
+        guard inMemory, store.isPreview else { return }
+        localTerms = store.terms
+        connection = active
+        try? recoverInterruptedWrite(in: store)
+    }
+    #endif
 
     func disconnect() {
         do {
-            try AcademicRefreshKeychain.remove()
+            if !inMemory { try AcademicRefreshKeychain.remove() }
             revision = UUID()
             connection = nil
-            lastAppliedReview = nil
             clearChangeNotice()
             message = nil
             scheduleNext()
-        } catch { message = error.localizedDescription }
+        } catch { message = safeMessage(error) }
     }
 
     private func save(_ active: Connection) throws {
-        try AcademicRefreshKeychain.write(active)
+        if !inMemory { try AcademicRefreshKeychain.write(active) }
         connection = active
     }
 
     private func clearChangeNotice() {
+        guard !inMemory else { return }
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.changeNoticeID])
     }
 
     func scheduleNext() {
+        guard !inMemory else { return }
         let now = Date()
         let academicDate = connection.flatMap { active in
-            active.needsLogin || requiresReconnect(active) ? nil
-                : max(now.addingTimeInterval(60), active.attemptedAt.addingTimeInterval(Self.interval))
+            requiresReconnect(active) ? nil : active.nextCheck(at: now).map { max(now.addingTimeInterval(60), $0) }
         }
         let cleanupDate = CourseLiveActivities.shared.cleanupDeadline
         let refillDate = CourseNotifications.refillDeadline
@@ -224,22 +517,22 @@ final class AcademicRefreshService {
         }
     }
 
-    private func alertIfAllowed(revision currentRevision: UUID) async {
+    private func alertIfAllowed(revision currentRevision: UUID, appliedCount: Int) async {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
-        guard revision == currentRevision, !Task.isCancelled,
+        guard revision == currentRevision, !Task.isCancelled, connection?.notificationsEnabled == true,
               settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
         let content = UNMutableNotificationContent()
-        content.title = "教务课表有变化"
-        content.body = "轻点核对新旧安排。"
+        content.title = appliedCount > 0 ? "上课地点已更新" : "教务课表有变化"
+        content.body = appliedCount > 0 ? "轻点查看变更记录或撤销。" : "轻点核对新旧安排。"
         content.userInfo = [CourseNotifications.destinationKey: "campusschedule://import"]
         try? await center.add(UNNotificationRequest(identifier: Self.changeNoticeID, content: content, trigger: nil))
     }
 
-    private static func fetch(_ active: Connection) async throws -> Set<ParsedCourse> {
+    private static func fetch(_ active: Connection) async throws -> Fetched {
         let now = Date()
         guard let scope = AcademicRefreshScope(entrance: active.scope.entrance, page: active.scope.page),
-              scope == active.scope else { throw RefreshError.notReplayable }
+              scope == active.scope, AcademicVerifiedSource.permitsReuse(scope) else { throw RefreshError.notReplayable }
         let cookies = active.cookies.filter { $0.isUsable(in: scope, now: now) }
         guard active.expires > now, !cookies.isEmpty else { throw RefreshError.needsLogin }
         var request = URLRequest(url: scope.page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
@@ -260,7 +553,7 @@ final class AcademicRefreshService {
         if (300..<400).contains(http.statusCode) || http.statusCode == 401 || http.statusCode == 403 {
             throw RefreshError.needsLogin
         }
-        guard http.statusCode == 200 else { throw RefreshError.unavailable }
+        guard http.url == scope.page, http.statusCode == 200 else { throw RefreshError.unavailable }
         let limit = 4 * 1024 * 1024
         guard http.expectedContentLength <= limit else { throw RefreshError.notReplayable }
         var data = Data()
@@ -274,23 +567,37 @@ final class AcademicRefreshService {
             throw RefreshError.notReplayable
         }
         let numbering = AcademicSystemProfile.WeekdayNumbering(rawValue: active.numbering) ?? .automatic
-        let result = await Task.detached(priority: .utility) {
-            AcademicSystemProfile.parsePage(html, totalWeeks: active.totalWeeks, numbering: numbering)
+        let school = active.school, weeks = active.totalWeeks, key = active.signingScope
+        return try await Task.detached(priority: .utility) {
+            if AcademicCheckPolicy.looksLikeLogin(html) { throw RefreshError.needsLogin }
+            let result = AcademicSystemProfile.parsePage(html, totalWeeks: weeks, numbering: numbering)
+            guard !result.courses.isEmpty, result.courses.count <= 400, result.warnings.isEmpty else {
+                throw RefreshError.notReplayable
+            }
+            let rows = Set(result.courses)
+            guard rows.count == result.courses.count else { throw RefreshError.notReplayable }
+            let source = Self.verified(html, scope: scope, school: school, keyData: key,
+                                       weeks: weeks, numbering: numbering, rows: rows)
+            return Fetched(rows: rows, source: source)
         }.value
-        guard !result.courses.isEmpty, result.courses.count <= 400, result.warnings.isEmpty else {
-            throw RefreshError.notReplayable
-        }
-        return Set(result.courses)
+    }
+
+    private func safeMessage(_ error: any Error) -> String {
+        if error is URLError { return "暂时连不上教务系统，网络恢复后可点「立即检查」。" }
+        if error is DecodingError { return "本机教务连接无法读取，请清除连接后重新登录。" }
+        return error.localizedDescription
     }
 
     private enum RefreshError: LocalizedError, Equatable {
-        case needsLogin, notReplayable, unavailable
+        case needsLogin, notReplayable, unavailable, changed, identity
 
         var errorDescription: String? {
             switch self {
-            case .needsLogin: "教务登录已失效或页面要求重新验证。请重新登录并提取课表。"
+            case .needsLogin: "教务登录已失效或页面要求重新验证。请重新登录并核对课表。"
             case .notReplayable: "无法直接读取与导入时一致的教务课表。请打开教务网页核对。"
             case .unavailable: "暂时无法读取教务课表。"
+            case .changed: "学期或教务结果已经变化，请重新核对。"
+            case .identity: "暂时无法确认账号、学期或课表来源一致。请重新登录后核对，本机课表未改动。"
             }
         }
     }
@@ -325,7 +632,9 @@ private enum AcademicRefreshKeychain {
 
     static func write(_ connection: AcademicRefreshService.Connection) throws {
         let data = try JSONEncoder().encode(connection)
-        guard data.count <= 256 * 1024 else { throw unavailable }
+        guard data.count <= 1024 * 1024 else {
+            throw AcademicEditFailure("教务数据量过大，未保存这次变更。可从学校页面核对后手动调整。")
+        }
         let attributes: [String: Any] = [kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)

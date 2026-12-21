@@ -275,137 +275,440 @@ struct AcademicChangesView: View {
     let refresh: AcademicRefreshService
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selection: Set<AcademicRefreshChange> = []
-    @State private var removalConfirmation: (connectionID: UUID, latest: Set<ParsedCourse>, changes: [AcademicRefreshChange])?
-    @State private var confirmingRemoval = false
+    @State private var selectedSource: Source?
+    @State private var confirmation: Confirmation?
     @State private var feedback: String?
+
+    // Even a successful refresh with identical rows invalidates a previous selection.
+    // Keep only the comparison inputs here, never the school's login session.
+    private struct Source: Equatable {
+        let id: UUID
+        let checkedAt: Date
+        let baseline: Set<ParsedCourse>
+        let latest: Set<ParsedCourse>
+        let termID: String?
+        let activeID: String
+        let local: PreviewStore.TermContent?
+        let needsLogin: Bool
+        let cloudConflict: Bool
+        let warning: String?
+    }
+
+    private struct Confirmation: Identifiable {
+        enum Action { case apply(AcademicEdit), ignore, undo(AcademicReceipt) }
+        let id = UUID()
+        let source: Source
+        let action: Action
+        let changes: [AcademicRefreshChange]
+
+        var removals: Int { changes.filter { $0.after == nil }.count }
+
+        var title: String {
+            switch action {
+            case .apply: "确认课表变更"
+            case .ignore: "忽略所选变更？"
+            case .undo: "撤销上次更新？"
+            }
+        }
+
+        var buttonTitle: String {
+            switch action {
+            case .apply(let edit):
+                if removals > 0 { return "应用并移除 \(removals) 条安排" }
+                return edit.conflicts.isEmpty ? "应用 \(changes.count) 条变更" : "保留重叠并应用"
+            case .ignore: return "忽略这 \(changes.count) 条"
+            case .undo: return "撤销上次更新"
+            }
+        }
+
+        var destructive: Bool {
+            if case .apply = action { return removals > 0 }
+            return false
+        }
+    }
+
+    private var source: Source? {
+        guard let connection = refresh.connection else { return nil }
+        return Source(id: connection.id, checkedAt: connection.checkedAt, baseline: connection.baseline,
+                      latest: connection.latest, termID: connection.termID, activeID: store.activeTermID,
+                      local: connection.termID.flatMap { store.termContents[$0] },
+                      needsLogin: connection.needsLogin, cloudConflict: store.pendingCloudConflict != nil,
+                      warning: connection.warning)
+    }
 
     private var changes: [AcademicRefreshChange] {
         guard let connection = refresh.connection, !refresh.requiresReconnect(connection) else { return [] }
         return connection.diff.changes(totalWeeks: connection.totalWeeks)
     }
 
-    private var selectedChanges: [AcademicRefreshChange] { changes.filter { selection.contains($0) } }
-
     var body: some View {
         NavigationStack {
             List {
                 if let connection = refresh.connection {
+                    let rows = changes
                     sourceSection(connection)
-                    if changes.isEmpty {
-                        Text("当前没有待核对的变更。")
-                    } else {
-                        Section {
-                            ForEach(changes) { change in
-                                Toggle(isOn: binding(for: change)) { changeRow(change) }
-                            }
-                        } header: { Text("选择要处理的变更") }
-                        actions(connection)
-                    }
-                    if let termID = connection.termID, store.canUndoAcademicChanges(termID: termID) {
-                        Button("撤销上次应用", systemImage: "arrow.uturn.backward") {
-                            if store.undoAcademicChanges(termID: termID) {
-                                refresh.reopenLastAppliedReview()
-                                feedback = "已恢复应用变更前的本地课表。"
-                            } else {
-                                feedback = store.errorMessage ?? "课表已再次编辑，无法撤销上次应用。"
-                            }
-                        }
-                        .disabled(refresh.busy)
+                    if let receipt = refresh.receipt(in: store) { lastUpdate(receipt) }
+                    if !rows.isEmpty {
+                        changeList(rows)
+                    } else if refresh.requiresReconnect(connection) {
+                        Text("绑定的学期已变化，请返回导入页核对并重新连接。")
+                    } else if connection.warning == nil && !connection.needsLogin && !refresh.busy {
+                        Label("本次检查没有待核对的变更", systemImage: "checkmark.circle")
                     }
                 } else {
                     Text("教务连接已关闭。")
                 }
-                if let feedback { Section { Text(feedback).font(.footnote) } }
-                if let message = refresh.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
             }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
             .navigationTitle("教务课表变更")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-            .onChange(of: changes) { _, current in selection.formIntersection(current) }
-            .onChange(of: refresh.connection?.id) { _, _ in
-                selection.removeAll()
-                removalConfirmation = nil
-                feedback = nil
+            .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
+            .onChange(of: source) { _, _ in
+                if !selection.isEmpty || confirmation != nil { invalidate() }
             }
-            .alert("应用选中的教务变更？", isPresented: $confirmingRemoval) {
-                Button("取消", role: .cancel) {}
-                Button("应用并移除", role: .destructive) {
-                    if let removalConfirmation, let connection = refresh.connection,
-                       connection.id == removalConfirmation.connectionID, connection.latest == removalConfirmation.latest {
-                        apply(removalConfirmation.changes, to: connection)
-                    } else { feedback = "教务结果已更新，请重新选择。" }
-                }
-            } message: { Text("选中的移除会从本地课表删除对应安排。请先对照学校通知。") }
+            .sheet(item: $confirmation) { request in review(request) }
         }
     }
 
     private func sourceSection(_ connection: AcademicRefreshService.Connection) -> some View {
-        Section("教务来源") {
-            LabeledContent("学校", value: connection.school)
-            LabeledContent("学期", value: store.terms.first { $0.id == connection.termID }?.name ?? connection.term)
-        }
-    }
-
-    private func actions(_ connection: AcademicRefreshService.Connection) -> some View {
         Section {
-            Button("应用所选到课表", systemImage: "checkmark.circle") {
-                if selectedChanges.contains(where: { $0.after == nil }) {
-                    removalConfirmation = (connection.id, connection.latest, selectedChanges)
-                    confirmingRemoval = true
-                } else { apply(selectedChanges, to: connection) }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(connection.school).font(.headline)
+                Text(connection.termID.flatMap { store.termContents[$0]?.name } ?? connection.term)
+                    .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
             }
-            .disabled(selectedChanges.isEmpty || refresh.busy || store.storageReadOnly)
-            Button("忽略所选", systemImage: "minus.circle") {
-                if refresh.markReviewed(id: connection.id, latest: connection.latest, changes: selectedChanges) {
-                    selection.removeAll()
-                    feedback = "已标记所选变更为忽略。"
-                } else { feedback = refresh.message ?? "教务结果已更新，请重新选择。" }
+            LabeledContent("最近成功检查") { Text(connection.checkedAt, format: .dateTime.month().day().hour().minute()) }
+            LabeledContent("更新方式", value: modeName(connection.mode))
+            if refresh.busy { ProgressView("正在核对教务课表…") }
+            if connection.needsLogin {
+                Label(connection.warning ?? "登录已失效。以下是上次的检查结果，请返回导入页重新登录。", systemImage: "person.badge.key")
+                    .font(.subheadline)
+            } else if let warning = connection.warning {
+                Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline)
             }
-            .disabled(selectedChanges.isEmpty || refresh.busy)
-        } footer: { Text("只处理选中的条目。页面未见的课程，请核对停课通知后再移除。") }
+            if store.pendingCloudConflict != nil {
+                Label("请先到「数据与同步」核对 iCloud 课表，再处理教务变更。", systemImage: "icloud")
+                    .font(.subheadline)
+            }
+            if let message = refresh.message, message != connection.warning, message != feedback {
+                Text(message).font(.footnote).foregroundStyle(DesignSystem.inkNote)
+            }
+        } header: { Text("教务来源") }
     }
 
-    private func apply(_ chosen: [AcademicRefreshChange], to connection: AcademicRefreshService.Connection) {
-        guard let termID = connection.termID, refresh.canReview(id: connection.id, latest: connection.latest, changes: chosen) else {
-            feedback = "教务结果已更新，请重新选择。"
+    private func modeName(_ mode: AcademicCheckMode) -> String {
+        switch mode {
+        case .importOnly: "仅本次导入"
+        case .review: "变更由我确认"
+        case .classrooms: "仅自动更新教室"
+        }
+    }
+
+    private var reviewBlocked: Bool {
+        refresh.busy || store.storageReadOnly || store.pendingCloudConflict != nil || refresh.connection?.needsLogin != false
+    }
+
+    private func changeList(_ rows: [AcademicRefreshChange]) -> some View {
+        return Section {
+            ForEach(Array(rows.enumerated()), id: \.element) { index, change in
+                let picked = selection.contains(change)
+                Button {
+                    guard let current = source else { return }
+                    if let selectedSource, selectedSource != current { invalidate(); return }
+                    if picked { selection.remove(change) }
+                    else { selection.insert(change) }
+                    selectedSource = selection.isEmpty ? nil : current
+                    feedback = nil
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle(picked ? DesignSystem.inkTitle : DesignSystem.inkNote)
+                            .accessibilityHidden(true)
+                        changeRow(change, includeLocal: true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(picked ? DesignSystem.inkSelected : DesignSystem.inkCard)
+                .accessibilityAddTraits(picked ? [.isSelected] : [])
+                .accessibilityHint(picked ? "取消选择" : "选择这条变更")
+                .accessibilityIdentifier("academic.review.change.\(index)")
+                .disabled(reviewBlocked)
+            }
+        } header: {
+            Text("待核对 \(rows.count) 条 · 已选 \(selection.count) 条")
+        } footer: {
+            Text("只处理选中的安排。教务页面没显示的课程，请先核实学校是否停课。")
+        }
+    }
+
+    @ViewBuilder private var actionBar: some View {
+        if feedback != nil || !selection.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if let feedback {
+                    HStack {
+                        Text(feedback).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("知道了") { self.feedback = nil }
+                            .font(.subheadline).frame(minHeight: 44)
+                    }
+                }
+                if !selection.isEmpty {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
+                        Button { prepare(ignore: true) } label: {
+                            Text("忽略所选").frame(minWidth: 78, minHeight: 44).contentShape(.rect)
+                        }
+                        .accessibilityIdentifier("academic.review.ignore")
+                        Button { prepare(ignore: false) } label: {
+                            Text("核对并应用 \(selection.count) 条")
+                                .font(.headline).multilineTextAlignment(.center)
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .foregroundStyle(DesignSystem.inkCanvas)
+                                .background(DesignSystem.inkTitle, in: Capsule())
+                        }
+                        .accessibilityIdentifier("academic.review.apply")
+                    }
+                    .disabled(reviewBlocked)
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 10)
+            .background(.regularMaterial)
+        }
+    }
+
+    private func lastUpdate(_ receipt: AcademicReceipt) -> some View {
+        Section {
+            DisclosureGroup {
+                history(receipt)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(receipt.automatic ? "已自动更新教室 · \(receipt.roomChanges.count) 个课次" : "已应用 \(receipt.changes.count) 条变更")
+                        .font(.headline)
+                    Text("\(receipt.school) · \(receipt.date, format: .dateTime.month().day().hour().minute())")
+                        .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                }
+            }
+            if refresh.canUndo(in: store) {
+                Button("撤销上次更新", systemImage: "arrow.uturn.backward") {
+                    guard let source else { return }
+                    feedback = nil
+                    confirmation = Confirmation(source: source, action: .undo(receipt), changes: [])
+                }
+                .disabled(refresh.busy || store.storageReadOnly || store.pendingCloudConflict != nil)
+                .accessibilityIdentifier("academic.review.undo")
+            }
+        } header: { Text("上次写入课表") }
+    }
+
+    @ViewBuilder private func history(_ receipt: AcademicReceipt) -> some View {
+        if receipt.automatic {
+            ForEach(receipt.roomChanges.indices, id: \.self) { index in
+                let change = receipt.roomChanges[index]
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(change.title).font(.headline)
+                    Text(change.day, format: .dateTime.year().month().day().weekday())
+                        .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                    Text("\(change.from) → \(change.to)").font(.subheadline.weight(.medium))
+                }
+                .accessibilityElement(children: .combine)
+            }
+        } else {
+            let rows = localHistory(receipt)
+            ForEach(rows.indices, id: \.self) { index in changeRow(rows[index], includeLocal: false) }
+        }
+    }
+
+    /// After an ignored A → B and an accepted B → C, undo restores A, not B.
+    /// Derive both sides of the receipt from the saved local course IDs.
+    private func localHistory(_ receipt: AcademicReceipt) -> [AcademicRefreshChange] {
+        let before = Dictionary(receipt.before.courses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(receipt.after.courses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = receipt.after.courses.map(\.id) + receipt.before.courses.filter { after[$0.id] == nil }.map(\.id)
+        return ids.compactMap { id in
+            let old = before[id].map { PreviewStore.parsedCourse($0) }
+            let current = after[id].map { PreviewStore.parsedCourse($0) }
+            guard old != current else { return nil }
+            return AcademicRefreshChange(before: old, after: current)
+        }
+    }
+
+    private func review(_ request: Confirmation) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(request.source.local?.name ?? "当前学期").font(.headline)
+                    if case .apply = request.action, let warning = request.source.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                    }
+                    switch request.action {
+                    case .apply(let edit):
+                        if request.removals > 0 {
+                            Label("将从本机课表移除 \(request.removals) 条安排。确认学校已停课或删除安排后再继续。",
+                                  systemImage: "exclamationmark.triangle")
+                        }
+                        if !edit.conflicts.isEmpty {
+                            ScheduleConflictWarning(conflicts: edit.conflicts)
+                        }
+                        Text("已开启的课程提醒会随课表更新。")
+                    case .ignore:
+                        Text("保留本机安排，这一版教务变更将从待核对列表移除。之后有新变化时会再次列出。")
+                        if refresh.canUndo(in: store) { Text("忽略后将无法再撤销上次更新。") }
+                    case .undo:
+                        Text("下列安排会一起恢复到更新前的状态。")
+                    }
+                }
+                if case .undo(let receipt) = request.action {
+                    Section("将撤销的更新") { history(receipt) }
+                } else {
+                    Section("所选变更") {
+                        ForEach(request.changes) { change in changeRow(change, includeLocal: true) }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
+            .navigationTitle(request.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { confirmation = nil } }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button(role: request.destructive ? .destructive : nil) {
+                    commit(request)
+                } label: {
+                    Text(request.buttonTitle).font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(refresh.busy || store.storageReadOnly || source != request.source)
+                .accessibilityIdentifier("academic.review.confirm")
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+        }
+    }
+
+    private func prepare(ignore: Bool) {
+        guard let source, selectedSource == source, !reviewBlocked else { invalidate(); return }
+        let chosen = changes.filter { selection.contains($0) }
+        guard chosen.count == selection.count, !chosen.isEmpty,
+              refresh.canReview(id: source.id, latest: source.latest, changes: chosen) else { invalidate(); return }
+        do {
+            let action: Confirmation.Action = ignore ? .ignore : .apply(try refresh.prepare(chosen, in: store))
+            feedback = nil
+            confirmation = Confirmation(source: source, action: action, changes: chosen)
+        } catch { feedback = error.localizedDescription }
+    }
+
+    private func commit(_ request: Confirmation) {
+        guard confirmation?.id == request.id, source == request.source, !refresh.busy, !store.storageReadOnly else {
+            invalidate()
             return
         }
-        guard store.applyAcademicChanges(chosen, termID: termID) else {
-            feedback = store.errorMessage ?? "本机课表已变动，请核对后再试。"
-            return
+        confirmation = nil
+        let saved: Bool
+        let success: String
+        switch request.action {
+        case .apply(let edit):
+            saved = refresh.apply(edit, in: store)
+            success = "已应用 \(request.changes.count) 条变更。"
+        case .ignore:
+            saved = refresh.markReviewed(id: request.source.id, latest: request.source.latest, changes: request.changes)
+            success = "已忽略 \(request.changes.count) 条变更，本机课表保持原样。"
+        case .undo(let receipt):
+            guard refresh.receipt(in: store)?.id == receipt.id, refresh.canUndo(in: store) else {
+                invalidate()
+                return
+            }
+            saved = refresh.undo(in: store)
+            success = "已恢复上次更新前的课表。"
         }
-        let reviewed = refresh.markReviewed(id: connection.id, latest: connection.latest, changes: chosen, applied: true)
         selection.removeAll()
-        feedback = reviewed ? "已应用 \(chosen.count) 条变更。" : "本机课表已更新，教务核对状态暂未保存。"
+        selectedSource = nil
+        feedback = saved ? success : (refresh.message ?? "课表已变化，请重新核对。")
     }
 
-    private func binding(for change: AcademicRefreshChange) -> Binding<Bool> {
-        Binding(get: { selection.contains(change) }, set: { selected in
-            if selected { selection.insert(change) }
-            else { selection.remove(change) }
-        })
+    private func invalidate() {
+        selection.removeAll()
+        selectedSource = nil
+        confirmation = nil
+        feedback = "教务结果或本机课表已变化，请重新选择。"
     }
 
-    private func changeRow(_ change: AcademicRefreshChange) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(change.after?.title ?? change.before?.title ?? "课程").font(.headline)
-            if let before = change.before { courseSummary(before, label: change.after == nil ? "页面未见" : "原安排") }
-            if let after = change.after { courseSummary(after, label: change.before == nil ? "新增" : "新安排") }
+    private func changeRow(_ change: AcademicRefreshChange, includeLocal: Bool) -> some View {
+        let local = includeLocal ? refresh.localCourse(for: change, store: store) : nil
+        let title = change.after?.title ?? change.before?.title ?? "课程"
+        let isNew = change.before == nil
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.headline).foregroundStyle(DesignSystem.inkTitle)
+            if includeLocal, let before = change.before {
+                if let local {
+                    if !sameValue(local, before) { summary(local, title: title, label: "本机", emphasized: true) }
+                } else {
+                    Label("无法确认本机对应的课程", systemImage: "questionmark.circle").font(.footnote)
+                }
+            }
+            if let before = change.before, let after = change.after,
+               roomOnly(before, after) {
+                Text(CourseDisplay.details([lessonTime(after), CourseDisplay.teacher(after.teacher)]))
+                    .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                let previous = CourseDisplay.room(before.room) ?? "未注明"
+                let current = CourseDisplay.room(after.room) ?? "未注明"
+                let label = includeLocal ? "教务记录" : "本机教室"
+                Text("\(label)  \(previous) → \(current)").font(.subheadline.weight(.semibold))
+                    .accessibilityLabel("\(label)从\(previous)变为\(current)")
+            } else {
+                if let before = change.before { summary(before, title: title, label: includeLocal ? "上次教务" : "更新前") }
+                if let after = change.after {
+                    let label = includeLocal ? (isNew ? "教务新增" : "本次教务") : (isNew ? "新增" : "更新后")
+                    summary(after, title: title, label: label, emphasized: true)
+                } else {
+                    Label(includeLocal ? "本次教务页面未列出" : "本机已移除此安排",
+                          systemImage: "minus.circle")
+                        .font(.footnote.weight(.medium))
+                }
+            }
         }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 
-    private func courseSummary(_ course: ParsedCourse, label: String) -> some View {
-        let weeks = course.weeks.isEmpty ? "整学期"
-            : "第 \(course.weeks.sorted().map(String.init).joined(separator: "、")) 周"
-        let room = CourseDisplay.room(course.room) ?? "教室待确认"
-        return VStack(alignment: .leading, spacing: 2) {
-            Text("\(label) · 周\(ImportPlanner.weekdayName(course.weekday)) 第 \(course.startPeriod)–\(course.endPeriod) 节")
-            Text("\(room) · \(weeks)")
-            if let teacher = CourseDisplay.teacher(course.teacher) { Text(teacher) }
+    private func sameValue(_ lhs: ParsedCourse, _ rhs: ParsedCourse) -> Bool {
+        var first = lhs, second = rhs
+        let allWeeks = Set(1...min(53, max(1, refresh.connection?.totalWeeks ?? 1)))
+        if first.weeks.isEmpty { first.weeks = allWeeks }
+        if second.weeks.isEmpty { second.weeks = allWeeks }
+        return first == second
+    }
+
+    private func roomOnly(_ before: ParsedCourse, _ after: ParsedCourse) -> Bool {
+        guard CourseDisplay.room(before.room) != CourseDisplay.room(after.room) else { return false }
+        var copy = before
+        copy.room = after.room
+        return sameValue(copy, after)
+    }
+
+    private func lessonTime(_ course: ParsedCourse) -> String {
+        let weeks = CourseSearch.weeksText(course.weeks, totalWeeks: refresh.connection?.totalWeeks ?? 53)
+        let slot = course.startPeriod == course.endPeriod ? "第 \(course.startPeriod) 节" : "第 \(course.startPeriod)–\(course.endPeriod) 节"
+        return "\(CourseSearch.weekdayName(course.weekday)) \(slot) · \(weeks)"
+    }
+
+    private func summary(_ course: ParsedCourse, title: String, label: String, emphasized: Bool = false) -> some View {
+        let room = CourseDisplay.room(course.room) ?? "教室未注明"
+        let details = CourseDisplay.details([course.title == title ? nil : course.title, room, CourseDisplay.teacher(course.teacher)])
+        return VStack(alignment: .leading, spacing: 3) {
+            Text("\(label) · \(lessonTime(course))")
+            Text(details).fontWeight(emphasized ? .semibold : .regular)
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+        .font(.subheadline)
+        .foregroundStyle(emphasized ? DesignSystem.inkTitle : DesignSystem.inkNote)
     }
 }

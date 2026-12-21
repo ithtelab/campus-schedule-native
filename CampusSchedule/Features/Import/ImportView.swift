@@ -98,8 +98,12 @@ struct ImportView: View {
             .sheet(item: $selectedSchool) { school in
                 AcademicLoginView(school: school, reconnecting: reconnecting) { count in
                     query = ""
-                    schoolImportResult = "已导入 \(count) 条安排到「\(store.semesterName)」"
-                    if count > 0 { onSaved?(.imported) }
+                    if count > 0 {
+                        schoolImportResult = "已导入 \(count) 条安排到「\(store.semesterName)」"
+                        onSaved?(.imported)
+                    } else {
+                        schoolImportResult = "已重新连接，本机课表保持不变"
+                    }
                 }
             }
             .sheet(isPresented: $reviewingChanges) {
@@ -128,6 +132,8 @@ struct ImportView: View {
                 if !store.isPreview {
                     refresh.updateLocalTerms(store.terms)
                     refresh.restore()
+                    do { try refresh.recoverInterruptedWrite(in: store) }
+                    catch { importError = error.localizedDescription }
                     if showChangesOnOpen, !openedChangesFromNotification, let connection = refresh.connection,
                        !refresh.requiresReconnect(connection) {
                         openedChangesFromNotification = true
@@ -197,17 +203,30 @@ struct ImportView: View {
                     }
                     let term = store.terms.first { $0.id == connection.termID }
                     LabeledContent("绑定学期", value: term?.name ?? connection.term)
+                    LabeledContent("更新方式", value: connection.mode == .classrooms ? "仅自动更新教室" : "变更由我确认")
                     LabeledContent("最近成功检查") { Text(connection.checkedAt, format: .dateTime.month().day().hour().minute()) }
+                    if !connection.needsLogin {
+                        LabeledContent("登录最晚保留至") {
+                            Text(connection.expires, format: .dateTime.year().month().day().hour().minute())
+                        }
+                    }
+                    if let warning = connection.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    }
                     if refresh.requiresReconnect(connection) {
-                        Text("学期设置已变化或这个连接缺少学期绑定。请确认当前学期，再重新提取课表。").font(.footnote)
+                        Text("绑定的学期已移除或日期、总周数有变化。恢复原学期设置后可继续核对，换学期请重新导入。").font(.footnote)
                     } else if connection.needsLogin {
-                        Text("登录会话已失效。请重新登录，进入课表页后重新开启自动检查。").font(.footnote)
+                        Text("请重新登录，在课表页核对学期。重连不会再次导入课程。").font(.footnote)
                     } else {
-                        Button("立即检查", systemImage: "arrow.clockwise") { Task { await refresh.check(force: true) } }
+                        if let failures = connection.failures, failures > 0, let next = connection.nextCheck(at: Date()) {
+                            LabeledContent("最早重试") { Text(next, format: .dateTime.month().day().hour().minute()) }
+                        }
+                        Button("立即检查", systemImage: "arrow.clockwise") { Task { await refresh.check(force: true, store: store) } }
                             .disabled(refresh.busy)
                     }
                     // 有些学校会直接返回正常状态码的登录页，用户也应能主动重连。
-                    Button("重新登录", systemImage: "person.badge.key") {
+                    Button("重新登录并核对", systemImage: "person.badge.key") {
                         if let term, term.id != store.activeTermID {
                             importError = "请先切换到「\(term.name)」再重新登录。"
                             return
@@ -216,19 +235,27 @@ struct ImportView: View {
                         selectedSchool = SchoolEntry(name: connection.school, url: connection.scope.entrance.absoluteString,
                                                      system: nil, confidence: 0)
                     }
-                    .disabled(refresh.busy)
+                    .disabled(refresh.busy || refresh.requiresReconnect(connection))
                     if !refresh.requiresReconnect(connection), !connection.diff.isEmpty
-                        || store.canUndoAcademicChanges(termID: connection.termID ?? "") {
+                        || refresh.receipt(in: store) != nil || connection.warning != nil {
                         Button("查看课表变更", systemImage: "list.bullet.rectangle") { reviewingChanges = true }
+                    }
+                    Toggle("调课时通知我", isOn: Binding(
+                        get: { connection.notificationsEnabled },
+                        set: { refresh.updateNotificationPreference($0) }
+                    )).disabled(refresh.busy)
+                    if connection.notificationsEnabled { NotificationPermissionPrompt() }
+                    if connection.mode == .classrooms {
+                        Button("改为所有变更由我确认") { refresh.requireManualReview() }.disabled(refresh.busy)
                     }
                     Button("关闭检查并清除会话", systemImage: "trash", role: .destructive) { confirmingDisconnect = true }
                 }
                 if refresh.busy { ProgressView("正在检查教务课表…") }
-                if let message = refresh.message {
+                if let message = refresh.message, message != refresh.connection?.warning {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
             } header: { Text("课表变更检查") }
-            footer: { Text("系统允许时尝试后台检查，间隔至少 6 小时。查到差异会留在这里供核对。") }
+            footer: { Text("正常检查间隔 6 小时，网络失败会提前重试。实际后台时间由系统安排。学校可能提前结束登录，重新登录可修改保留期限和更新方式。") }
         }
     }
 

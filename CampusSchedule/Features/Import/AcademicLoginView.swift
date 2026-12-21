@@ -8,6 +8,7 @@ import WebKit
 struct AcademicLoginView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSize
 
     let school: SchoolEntry
     let reconnecting: Bool
@@ -20,21 +21,35 @@ struct AcademicLoginView: View {
     @State private var importedCount = 0
     @State private var extracting = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
-    @State private var enablesRefresh = false
+    @State private var connecting = false
+    @State private var operation: Task<Void, Never>?
+    @State private var pageRevision = UUID()
+    @State private var pageChanged = false
+    @State private var consentSheet: AcademicConsent?
+    @State private var consent: AcademicConsent?
+    @State private var pendingReconnect: AcademicConsent?
     @State private var refreshCandidate: RefreshCandidate?
+    @State private var configured = false
     /// 由 WebViewHost 在创建时回填，供提取按钮读取页面。
     @State private var webViewRef: WKWebView?
 
     private struct RefreshCandidate {
-        let scope: AcademicRefreshScope
+        let consent: AcademicConsent
         let cookies: [AcademicRefreshCookie]
         let baseline: Set<ParsedCourse>
         let numbering: AcademicSystemProfile.WeekdayNumbering
+        let pageHTML: String
     }
 
+    private var refresh: AcademicRefreshService { .shared }
+    private var busy: Bool { extracting || connecting }
+    private var term: TermSummary? { store.terms.first { $0.id == store.activeTermID } }
+
     private var refreshScope: AcademicRefreshScope? {
-        guard !store.isPreview, let entrance = URL(string: school.url), let page = webViewRef?.url else { return nil }
-        return AcademicRefreshScope(entrance: entrance, page: page)
+        guard !store.isPreview, hasLoadedPage, !isLoading, let entrance = URL(string: school.url),
+              let page = webViewRef?.url, let scope = AcademicRefreshScope(entrance: entrance, page: page),
+              AcademicVerifiedSource.permitsReuse(scope) else { return nil }
+        return scope
     }
 
     var body: some View {
@@ -49,74 +64,108 @@ struct AcademicLoginView: View {
             .navigationTitle(school.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { operation?.cancel(); dismiss() }
+                        .disabled(connecting)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("提取课表") { extract() }
-                        .disabled(isLoading || extracting || !hasLoadedPage)
+                    Button(reconnecting ? "核对课表" : "提取课表") {
+                        if reconnecting || (pageChanged && refreshScope != nil) { chooseMode() }
+                        else { extract(using: consent) }
+                    }
+                    .accessibilityIdentifier("academic.extract")
+                    .disabled(isLoading || busy || !hasLoadedPage || store.storageReadOnly
+                              || (reconnecting && (refreshScope == nil || refresh.busy)))
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("返回上一页", systemImage: "chevron.backward") {
                         webViewRef?.goBack()
                     }
-                    .disabled(extracting || webViewRef?.canGoBack != true)
+                    .disabled(busy || webViewRef?.canGoBack != true)
                     Spacer()
                     Menu {
                         Picker("星期格式", selection: $numbering) {
                             ForEach(AcademicSystemProfile.WeekdayNumbering.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
                     } label: { Label("星期格式", systemImage: "calendar") }
-                    .disabled(extracting)
+                    .disabled(busy)
                 }
             }
-            .sheet(item: $plan, onDismiss: {
-                refreshCandidate = nil
-                if importedCount > 0 {
-                    onImported(importedCount)
-                    dismiss()
+            .interactiveDismissDisabled(connecting)
+            .onAppear {
+                if reconnecting, !configured, let connection = refresh.connection {
+                    numbering = .init(rawValue: connection.numbering) ?? .automatic
+                    configured = true
                 }
-            }) { plan in
+            }
+            .onDisappear { operation?.cancel() }
+            .onChange(of: pageRevision) { _, _ in
+                if consent != nil {
+                    consent = nil
+                    pageChanged = true
+                }
+            }
+            .sheet(item: $consentSheet, onDismiss: {
+                if let accepted = pendingReconnect {
+                    pendingReconnect = nil
+                    extract(using: accepted)
+                }
+            }) { request in
+                AcademicConsentView(request: request) { choice in
+                    if reconnecting { pendingReconnect = choice }
+                    else {
+                        pageChanged = false
+                        consent = choice.mode == .importOnly ? nil : choice
+                    }
+                }
+            }
+            .sheet(item: $plan, onDismiss: finishImport) { plan in
                 ImportPreviewView(plan: plan) { confirmed in
                     let count = store.applyImport(confirmed)
                     guard count > 0 else { return false }
-                    if let candidate = refreshCandidate,
-                       let term = store.terms.first(where: { $0.id == confirmed.targetTermID }) {
-                        Task {
-                            await AcademicRefreshService.shared.connect(school: school.name, term: term, scope: candidate.scope,
-                                numbering: candidate.numbering, cookies: candidate.cookies,
-                                baseline: candidate.baseline)
-                        }
-                    }
                     importedCount = count
                     self.plan = nil
                     return true
                 } onCancel: { self.plan = nil; refreshCandidate = nil }
             }
-            .alert("无法访问", isPresented: .init(
+            .alert(errorTitle, isPresented: .init(
                 get: { lastError != nil },
                 set: { if !$0 { lastError = nil } }
             )) {
-                Button("知道了", role: .cancel) { lastError = nil }
+                Button("知道了", role: .cancel) {
+                    lastError = nil
+                    if importedCount > 0 {
+                        onImported(importedCount)
+                        dismiss()
+                    }
+                }
             } message: {
                 Text(lastError ?? "")
             }
         }
     }
 
+    private var errorTitle: String {
+        if importedCount > 0 { return "课程已导入，自动检查未更新" }
+        return reconnecting ? "未能核对课表" : "未能提取课表"
+    }
+
     private func webContent(_ url: URL) -> some View {
         VStack(spacing: 0) {
-            if isLoading || extracting {
+            if isLoading || busy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(extracting ? "正在提取课表…" : "正在加载…").font(.caption)
+                    Text(connecting ? "正在验证教务连接…" : (extracting ? "正在提取课表…" : "正在加载…"))
+                        .font(.caption)
                 }
                 .padding(.vertical, 5)
             }
             ZStack {
                 WebViewHost(url: url, webViewRef: $webViewRef,
                             isLoading: $isLoading, hasLoadedPage: $hasLoadedPage,
-                            loadError: $loadError)
+                            pageRevision: $pageRevision, loadError: $loadError)
                     .opacity(loadError == nil ? 1 : 0)
-                    .allowsHitTesting(loadError == nil && !extracting)
+                    .allowsHitTesting(loadError == nil && !busy)
                 if let loadError {
                     ContentUnavailableView {
                         Label("教务页面未能打开", systemImage: "network.slash")
@@ -132,43 +181,57 @@ struct AcademicLoginView: View {
                     }
                 }
             }
-            instruction
+            if loadError == nil { instruction }
         }
     }
 
-    /// 告诉用户该做什么，而不是让他猜。
     private var instruction: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("登录后进入「我的课表」页面，再点右上角「提取课表」", systemImage: "info.circle")
-                .font(.footnote)
-            if hasLoadedPage, let scope = refreshScope {
-                Toggle(scope.usesHTTP ? "允许通过 HTTP 自动检查" : "导入后自动检查变更", isOn: $enablesRefresh)
-                    .font(.footnote).tint(DesignSystem.switchTint)
-                    .disabled(extracting)
-                if scope.usesHTTP {
-                    Text("开启后会通过未加密的 HTTP 向学校发送登录会话。请仅在信任的网络环境中使用。")
-                        .font(.caption2).foregroundStyle(.secondary)
+        let address = webViewRef?.url ?? URL(string: school.url)
+        let layout = verticalSize == .compact
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        return layout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(reconnecting ? "进入原账号的本学期课表，点「核对课表」" : "登录后进入「我的课表」，点「提取课表」")
+                    .font(.footnote)
+                if address?.scheme?.lowercased() == "http" {
+                    Label("\(address?.host ?? "当前网站") · HTTP 未加密，请注意登录风险。", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(DesignSystem.inkNote)
+                } else {
+                    Text("\(address?.host ?? "当前网站") · \(reconnecting ? "核对时不导入课程" : "不保存密码")")
+                        .font(.caption).foregroundStyle(DesignSystem.inkNote)
                 }
-                if enablesRefresh {
-                    Text("课表页的登录会话只存本机钥匙串，最多复用 7 天。通过读取验证后启用，并替换本机已保存的教务连接。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else if reconnecting {
-                    Text("如需更新保存的登录会话，请先开启自动检查，再提取课表。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else if hasLoadedPage && !store.isPreview {
-                Text("当前课表页不支持自动检查。")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            Text("密码不会保存。")
-                .font(.caption2).foregroundStyle(.secondary)
-            if (webViewRef?.url ?? URL(string: school.url))?.scheme == "http" {
-                Text("学校页面使用 HTTP 连接，请在可信网络下登录。")
-                    .font(.caption2).foregroundStyle(.secondary)
+            if hasLoadedPage && !store.isPreview {
+                if refreshScope == nil {
+                    Text(reconnecting ? "当前网页无法重连，请打开原学校的课表页。" : "当前网页仅可手动导入。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if !reconnecting {
+                    Button(action: chooseMode) {
+                        HStack(spacing: 6) {
+                            Label("更新方式", systemImage: "arrow.triangle.2.circlepath")
+                                .fontWeight(.medium)
+                            Spacer(minLength: 6)
+                            Text(pageChanged ? "页面已切换，重新选择" : (consent?.summary ?? "仅本次导入"))
+                                .foregroundStyle(DesignSystem.inkNote)
+                                .multilineTextAlignment(.trailing)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(DesignSystem.inkTitle)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .accessibilityIdentifier("academic.consent.show")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
         .background(DesignSystem.paper)
     }
 
@@ -180,70 +243,180 @@ struct AcademicLoginView: View {
         }
     }
 
-    private func extract() {
-        guard let webView = webViewRef else {
-            lastError = "页面尚未加载完成。"
+    private func chooseMode() {
+        guard !busy, let scope = refreshScope, let term else {
+            lastError = "请打开学校的课表页并确认当前学期。"
             return
         }
+        let previous = refresh.connection
+        if reconnecting {
+            guard let previous, previous.school == school.name, previous.scope.entrance == scope.entrance,
+                  previous.termID == term.id else {
+                lastError = "学校或本机学期已变化，请返回原绑定学期重新登录。"
+                return
+            }
+        } else if let consent, current(consent) {
+            consentSheet = consent
+            return
+        }
+        let retainPrevious = reconnecting ? previous : nil
+        let mode: AcademicCheckMode = reconnecting
+            ? (retainPrevious?.mode == .classrooms && !scope.usesHTTP ? .classrooms : .review)
+            : .importOnly
+        let days = AcademicCheckPolicy.retentionDays(requested: retainPrevious?.retentionDays ?? 30, usesHTTP: scope.usesHTTP)
+        consentSheet = AcademicConsent(scope: scope, pageRevision: pageRevision, term: term, previousID: previous?.id,
+            previousSchool: previous?.school, reconnecting: reconnecting,
+            mode: mode, days: days, notify: retainPrevious?.notificationsEnabled ?? false)
+    }
+
+    private func current(_ choice: AcademicConsent) -> Bool {
+        guard !store.storageReadOnly, choice.term == term, choice.scope == refreshScope, choice.pageRevision == pageRevision,
+              choice.previousID == refresh.connection?.id, choice.reconnecting == reconnecting,
+              choice.mode != .importOnly, !choice.scope.usesHTTP || (choice.mode == .review && choice.days == 7)
+        else { return false }
+        if reconnecting {
+            guard let previous = refresh.connection, previous.school == school.name,
+                  previous.scope.entrance == choice.scope.entrance, previous.termID == choice.term.id else { return false }
+        }
+        return true
+    }
+
+    private func extract(using choice: AcademicConsent?) {
+        guard !busy, let webView = webViewRef, hasLoadedPage, !webView.isLoading, let term else {
+            lastError = "页面或学期尚未准备好。"
+            return
+        }
+        if let choice, !current(choice) {
+            lastError = "课表页面、学期或绑定连接已变化，请重新确认更新方式。"
+            consent = nil
+            return
+        }
+        guard !reconnecting || choice != nil else { return }
         extracting = true
         refreshCandidate = nil
-        let wantsRefresh = enablesRefresh
-        let scope = refreshScope
         let selectedNumbering = numbering
-        let termID = store.activeTermID
-        let weeks = store.totalWeeks
         let source = webView.url
-        Task { @MainActor in
-            defer { extracting = false }
+        let revision = pageRevision
+        operation = Task { @MainActor in
+            defer { extracting = false; operation = nil }
             do {
                 let html = try await WebContentCollector.collect(from: webView)
-                let outcome = await Task.detached(priority: .userInitiated) {
-                    AcademicSystemProfile.parsePage(html, totalWeeks: weeks, numbering: selectedNumbering)
+                try Task.checkCancellation()
+                let outcome = try await Task.detached(priority: .userInitiated) {
+                    guard !AcademicCheckPolicy.looksLikeLogin(html) else { throw ImportFailure.loginPage }
+                    return AcademicSystemProfile.parsePage(html, totalWeeks: term.totalWeeks, numbering: selectedNumbering)
                 }.value
-                guard termID == store.activeTermID, weeks == store.totalWeeks else {
+                try Task.checkCancellation()
+                guard term == self.term, !store.storageReadOnly else {
                     lastError = "学期已变化，请核对学期后重新提取。"
                     return
                 }
-                guard source == webView.url, !webView.isLoading, hasLoadedPage else {
+                guard source == webView.url, revision == pageRevision, !webView.isLoading, hasLoadedPage else {
                     lastError = "教务页面已变化，请确认进入课表页后重新提取。"
                     return
                 }
                 guard !outcome.courses.isEmpty else {
-                    throw NSError(domain: "AcademicImport", code: 1, userInfo: [NSLocalizedDescriptionKey: outcome.warnings.first ?? ImportFailure.noCourses.localizedDescription])
+                    lastError = outcome.warnings.first ?? ImportFailure.noCourses.localizedDescription
+                    return
                 }
                 var proposal = store.makeImportPlan(outcome)
-                if wantsRefresh, let scope, scope == refreshScope, proposal.warnings.isEmpty {
+                var candidate: RefreshCandidate?
+                if let choice, current(choice), proposal.warnings.isEmpty,
+                   proposal.courses.count == outcome.courses.count, outcome.courses.count <= 400 {
                     let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-                    if scope == refreshScope {
-                        let now = Date()
-                        let scopedCookies = cookies.map {
-                            AcademicRefreshCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
-                                                  expires: $0.expiresDate, secure: $0.isSecure)
-                        }.filter { $0.isUsable(in: scope, now: now) }
-                        if !scopedCookies.isEmpty {
-                            refreshCandidate = RefreshCandidate(scope: scope, cookies: scopedCookies,
-                                baseline: Set(outcome.courses), numbering: selectedNumbering)
-                        }
+                    try Task.checkCancellation()
+                    guard source == webView.url, !webView.isLoading, current(choice) else {
+                        lastError = "页面或连接已变化，请重新核对。"
+                        return
+                    }
+                    let now = Date()
+                    let usable = cookies.map {
+                        AcademicRefreshCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
+                                              expires: $0.expiresDate, secure: $0.isSecure)
+                    }.filter { $0.isUsable(in: choice.scope, now: now) }
+                    if !usable.isEmpty {
+                        candidate = RefreshCandidate(consent: choice, cookies: usable, baseline: Set(outcome.courses),
+                                                     numbering: selectedNumbering, pageHTML: html)
                     }
                 }
-                if wantsRefresh && refreshCandidate == nil {
-                    proposal.warnings.append("该页无法建立自动检查，仍可手动导入。")
-                } else if reconnecting && !wantsRefresh {
-                    proposal.warnings.append("此次只导入课表，未更新自动检查的登录会话。")
+                if reconnecting {
+                    // Never merge a fresh table during sign-in renewal. The service
+                    // replays the page and compares it with the previous baseline.
+                    guard let candidate else {
+                        lastError = proposal.warnings.first ?? "未能确认当前课表和登录会话。请登录后打开完整的学期课表。"
+                        return
+                    }
+                    connecting = true
+                    defer { connecting = false }
+                    if await connect(candidate) {
+                        onImported(0)
+                        dismiss()
+                    } else if !Task.isCancelled {
+                        lastError = refresh.message ?? "未能重新连接，请核对账号和学期后重试。"
+                    }
+                    return
                 }
+                if choice != nil && candidate == nil {
+                    proposal.warnings.append("此次仅导入课程，未能建立自动检查。请核对作息、完整课表和登录状态。")
+                }
+                refreshCandidate = candidate
                 plan = proposal
+            } catch is CancellationError {
             } catch {
-                lastError = error.localizedDescription
+                if !Task.isCancelled { lastError = error.localizedDescription }
             }
         }
     }
 
+    private func finishImport() {
+        guard !reconnecting else { return }
+        let candidate = refreshCandidate
+        refreshCandidate = nil
+        guard importedCount > 0 else { return }
+        guard let candidate else {
+            onImported(importedCount)
+            dismiss()
+            return
+        }
+        guard current(candidate.consent) else {
+            lastError = "预览期间教务页面、学期或连接已变化。请核对后再开启自动检查。"
+            return
+        }
+        connecting = true
+        operation = Task { @MainActor in
+            defer { connecting = false; operation = nil }
+            let connected = await connect(candidate)
+            guard !Task.isCancelled else { return }
+            guard connected else {
+                lastError = refresh.message ?? "登录会话验证未通过。已导入的课表可以继续使用。"
+                return
+            }
+            onImported(importedCount)
+            dismiss()
+        }
+    }
+
+    private func connect(_ candidate: RefreshCandidate) async -> Bool {
+        let choice = candidate.consent
+        guard current(choice), !Task.isCancelled else { return false }
+        let connected = await refresh.connect(school: school.name, term: choice.term, scope: choice.scope,
+            numbering: candidate.numbering, cookies: candidate.cookies, baseline: candidate.baseline,
+            mode: choice.mode, retentionDays: choice.days, notificationsEnabled: choice.notify,
+            pageHTML: candidate.pageHTML, reconnecting: reconnecting, store: store)
+        guard connected, !Task.isCancelled else { return false }
+        if choice.notify && !store.isPreview {
+            // Declining the system prompt never rolls back a successful import.
+            _ = try? await CourseNotifications.shared.authorize()
+        }
+        return !Task.isCancelled
+    }
+
     enum ImportFailure: LocalizedError {
-        case noTable, noCourses
+        case loginPage, noCourses
 
         var errorDescription: String? {
             switch self {
-            case .noTable: "页面里没有找到表格。请确认已经进入课表页面，而不是登录页。"
+            case .loginPage: "请先登录教务系统，再进入本学期的完整课表页。"
             case .noCourses: "找到表格但没识别出课程。可以尝试在电脑上打开课表后复制内容，用「粘贴」导入。"
             }
         }
@@ -256,6 +429,7 @@ private struct WebViewHost: UIViewRepresentable {
     @Binding var webViewRef: WKWebView?
     @Binding var isLoading: Bool
     @Binding var hasLoadedPage: Bool
+    @Binding var pageRevision: UUID
     @Binding var loadError: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -281,6 +455,7 @@ private struct WebViewHost: UIViewRepresentable {
         init(_ parent: WebViewHost) { self.parent = parent }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.pageRevision = UUID()
             parent.isLoading = true
             parent.hasLoadedPage = false
             parent.loadError = nil

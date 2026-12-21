@@ -19,7 +19,7 @@ struct CampusScheduleApp: App {
             if let task = await store.synchronize() {
                 await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             }
-            await AcademicRefreshService.shared.check()
+            await AcademicRefreshService.shared.check(store: store)
         }
     }
 }
@@ -223,7 +223,7 @@ struct RootView: View {
         .task(id: phase) {
             guard phase == .active, !store.isPreview else { return }
             AcademicRefreshService.shared.updateLocalTerms(store.terms)
-            await AcademicRefreshService.shared.check()
+            await AcademicRefreshService.shared.check(store: store)
         }
         .environment(store)
         .environment(\.campusTheme, store.appearance.theme)

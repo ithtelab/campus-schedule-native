@@ -12,7 +12,7 @@ struct TodayView: View {
     @State private var expanded = false
     @State private var detail: Detail?
     @State private var showingEditor = false
-    @State private var showingImport = false
+    @State private var importDestination: AcademicImportDestination?
     @State private var showingTaskOverview = false
     @State private var focusHidden = false
     @State private var undo: Completion?
@@ -44,6 +44,7 @@ struct TodayView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 21) {
                         calendarStrip(plan).id("day-start")
+                        AcademicStatusNotice(termID: termID, destination: $importDestination)
                         focusArea(plan)
                         if plan.isToday { milestones }
                         if !plan.remaining.isEmpty {
@@ -143,7 +144,9 @@ struct TodayView: View {
             .sheet(isPresented: $showingEditor) {
                 CourseEditorView(targetTermID: termID, suggestedDay: selection)
             }
-            .sheet(isPresented: $showingImport) { ImportView() }
+            .sheet(item: $importDestination) { destination in
+                ImportView(showChangesOnOpen: destination == .changes)
+            }
             .sheet(isPresented: $showingTaskOverview) { CourseTaskOverviewView() }
             .sheet(isPresented: $pickingDate) { dateSheet }
             .alert("待办未更新", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -314,7 +317,7 @@ struct TodayView: View {
             layout {
                 Button("导入课表") {
                     if termID != store.activeTermID { store.selectTerm(termID) }
-                    if !store.beginCalendarIfNeeded(.school) { showingImport = true }
+                    if !store.beginCalendarIfNeeded(.school) { importDestination = .sources }
                 }
                 .buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(DesignSystem.inverse)
                 Button("手动添加") {

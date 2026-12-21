@@ -139,6 +139,7 @@ import Foundation
         checkExceptionRestoration(check)
         checkWeekTimetable(check)
         checkInitialCalendar(check)
+        AcademicReliabilitySmoke.run(check)
         return failures.isEmpty ? "PASS: in-memory store import identities, week sets, target checks, academic commit and read protection" : "FAIL: " + failures.joined(separator: ", ")
     }
 
