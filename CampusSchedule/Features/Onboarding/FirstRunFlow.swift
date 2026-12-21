@@ -1,7 +1,9 @@
 import SwiftUI
 
 enum FirstRunRoute: Hashable {
-    case welcome, review, calendar, manual, manualForDay(Date), school
+    case welcome, review, calendar, newRole(ScheduleRole), manual, manualForDay(Date), school
+
+    var showsWelcome: Bool { self == .welcome || self == .review }
 
     var preferredAction: FirstRunView.Action? {
         switch self {
@@ -17,13 +19,21 @@ enum FirstRunRoute: Hashable {
     }
 }
 
+extension PreviewStore.TermContent {
+    // An exam has a date independent of the teaching week. Entering it first
+    // should not silently confirm the default school calendar.
+    var canCalibrateInIntroduction: Bool {
+        courses.isEmpty && exceptions.isEmpty && courseTasks.isEmpty && teachingRecords.isEmpty
+            && (!calendarConfirmed || exams.isEmpty)
+    }
+}
+
 extension PreviewStore {
     /// Skipping the introduction should not silently assume the first day
     /// of the current week is the start of school.
     var needsFirstCalendar: Bool {
         guard !isPreview, !storageReadOnly, let term = termContents[activeTermID] else { return false }
-        return !term.calendarConfirmed && term.courses.isEmpty && term.exceptions.isEmpty
-            && term.exams.isEmpty && term.courseTasks.isEmpty
+        return !term.calendarConfirmed && term.canCalibrateInIntroduction
     }
 
     func beginCalendarIfNeeded(_ destination: FirstRunRoute, in termID: String? = nil) -> Bool {
@@ -41,12 +51,11 @@ struct FirstRunFlow: View {
     let onFinish: (Bool) -> Void
 
     private enum Destination: Hashable, Identifiable {
-        case manual(termID: String), school, restore
+        case manual(termID: String, day: Date?), school, restore
         var id: Self { self }
     }
 
     @State private var destination: Destination?
-    @State private var roleIssue: String?
     @State private var saved = false
     @State private var restored = false
     @State private var completed = false
@@ -56,17 +65,14 @@ struct FirstRunFlow: View {
             if completed {
                 FirstScheduleReady(restored: restored) { onFinish(true) }
             } else {
-                FirstRunView(supportsTeaching: true,
-                             initialCalibration: route == .calendar || route.preferredAction != nil,
-                             teaching: store.activeRole == .teacher,
-                             preferredAction: route.preferredAction, onAction: handle)
+                FirstRunView(route: route, onAction: handle)
             }
         }
         .sheet(item: $destination, onDismiss: didDismiss) { item in
             switch item {
-            case .manual(let termID):
+            case .manual(let termID, let day):
                 // The sheet must receive the same semester as the tap that presented it.
-                CourseEditorView(targetTermID: termID, suggestedDay: route.suggestedDay, onSaved: { saved = true })
+                CourseEditorView(targetTermID: termID, suggestedDay: day, onSaved: { saved = true })
             case .school:
                 ImportView { result in
                     switch result {
@@ -81,9 +87,6 @@ struct FirstRunFlow: View {
                 }
             }
         }
-        .alert("暂时无法切换课表", isPresented: Binding(get: { roleIssue != nil }, set: { if !$0 { roleIssue = nil } })) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(roleIssue ?? "") }
     }
 
     private func handle(_ action: FirstRunView.Action) {
@@ -95,12 +98,9 @@ struct FirstRunFlow: View {
         case .importSchedule:
             destination = .school
         case .addManually:
-            destination = .manual(termID: store.activeTermID)
-        case .startTeaching, .startLearning:
-            let role: ScheduleRole = action == .startTeaching ? .teacher : .student
-            if !store.createRole(role, replacingFirstPlaceholder: route == .welcome) {
-                roleIssue = store.errorMessage ?? "请稍后再试，现有课表已保留。"
-            }
+            destination = .manual(termID: store.activeTermID, day: nil)
+        case .addOnDay(let date):
+            destination = .manual(termID: store.activeTermID, day: date)
         }
     }
 
@@ -126,7 +126,7 @@ private struct FirstScheduleReady: View {
     }
 
     private var plannedReminder: CourseReminder? {
-        NotificationPlan.make(courses: store.systemAgendaOccurrences(at: store.now), now: store.now, enabled: true,
+        NotificationPlan.make(courses: store.systemReminderOccurrences(at: store.now), now: store.now, enabled: true,
                               lead: store.reminderMinutes, endEnabled: false, endLead: 0, limit: 1).first
     }
 
@@ -240,7 +240,7 @@ private struct FirstScheduleReady: View {
                         .font(.subheadline)
                 }
             } else if let plannedReminder {
-                Text("上课前提醒我").font(.headline)
+                Text(store.hasBothRoles ? "两份课表都提醒我" : (store.activeRole == .teacher ? "授课前提醒我" : "上课前提醒我")).font(.headline)
                 Text("计划提醒  \(stamp(plannedReminder.date))\n\(plannedReminder.title)")
                     .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                     .fixedSize(horizontal: false, vertical: true)

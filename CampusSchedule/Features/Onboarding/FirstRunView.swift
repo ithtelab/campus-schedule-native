@@ -3,38 +3,32 @@ import SwiftUI
 /// 首次使用与帮助页共用。由展示此页的父层在弹层关闭后继续原有的导入、恢复或课程编辑流程。
 struct FirstRunView: View {
     enum Action: Equatable {
-        case skip, restore, importSchedule, addManually, startTeaching, startLearning
+        case skip, restore, importSchedule, addManually, addOnDay(Date)
     }
 
-    let supportsTeaching: Bool
-    let initialCalibration: Bool
-    let teaching: Bool
-    let preferredAction: Action?
+    let route: FirstRunRoute
     let onAction: (Action) -> Void
 
     @Environment(PreviewStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.campusSuppressMotion) private var suppressMotion
-    @State private var showingCalibration = false
+    @State private var selectedRole: ScheduleRole?
+    @State private var proposedID = "term-" + UUID().uuidString
 
-    init(supportsTeaching: Bool = false, initialCalibration: Bool = false, teaching: Bool = false,
-         preferredAction: Action? = nil, onAction: @escaping (Action) -> Void) {
-        self.supportsTeaching = supportsTeaching
-        self.initialCalibration = initialCalibration
-        self.teaching = teaching
-        self.preferredAction = preferredAction
-        self.onAction = onAction
+    private var calibrating: Bool { !route.showsWelcome || selectedRole != nil }
+
+    private var role: ScheduleRole {
+        if case .newRole(let role) = route { return role }
+        return selectedRole ?? store.activeRole
     }
-
-    private var calibrating: Bool { initialCalibration || showingCalibration }
 
     var body: some View {
         NavigationStack {
             Group {
                 if calibrating {
-                    if let term = store.termContents[store.activeTermID] {
-                        FirstRunCalibration(termID: store.activeTermID, term: term, teaching: teaching,
-                                            preferredAction: preferredAction, onAction: onAction)
+                    if let draft = store.calendarDraft(for: role, replacingFirstPlaceholder: route == .welcome,
+                                                       newID: proposedID) {
+                        FirstRunCalibration(draft: draft, route: route, onAction: onAction)
                     } else {
                         ContentUnavailableView("暂时无法读取学期", systemImage: "calendar.badge.exclamationmark",
                             description: Text("请返回课表，先检查「设置」里的学期信息。"))
@@ -45,17 +39,17 @@ struct FirstRunView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DesignSystem.inkCanvas)
-            .navigationTitle(calibrating ? (teaching ? "授课安排" : "上课安排") : "课间册")
+            .navigationTitle(calibrating ? (role == .teacher ? "授课安排" : "上课安排") : "课间册")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if showingCalibration && !initialCalibration {
+                if selectedRole != nil && route.showsWelcome {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("返回", systemImage: "chevron.backward") { setCalibration(false) }
+                        Button("返回", systemImage: "chevron.backward") { setCalibration(nil) }
                             .accessibilityIdentifier("firstRun.back")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(initialCalibration ? "取消" : "先看看") { onAction(.skip) }
+                    Button(route.showsWelcome ? "先看看" : "取消") { onAction(.skip) }
                         .accessibilityIdentifier("firstRun.skip")
                 }
             }
@@ -66,9 +60,9 @@ struct FirstRunView: View {
         .interactiveDismissDisabled()
     }
 
-    private func setCalibration(_ value: Bool) {
+    private func setCalibration(_ role: ScheduleRole?) {
         withAnimation(reduceMotion || suppressMotion ? nil : .easeInOut(duration: 0.2)) {
-            showingCalibration = value
+            selectedRole = role
         }
     }
 
@@ -85,7 +79,7 @@ struct FirstRunView: View {
                             .font(.title2.bold()).foregroundStyle(DesignSystem.inkTitle)
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("firstRun.title")
-                        Text(supportsTeaching ? "上课和授课分开记，随时可以切换。" : "先对好教学周，再把课程装进课表。")
+                        Text("上课和授课分开记，随时可以切换。")
                             .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                     }
                     .multilineTextAlignment(.center)
@@ -97,18 +91,14 @@ struct FirstRunView: View {
                 .clipShape(.rect(cornerRadius: 24, style: .continuous))
 
                 VStack(spacing: 0) {
-                    role(title: supportsTeaching ? "我上课" : "设置课表", symbol: .graduation,
+                    role(title: "我上课", symbol: .graduation,
                          caption: "看课程、记作业、查考试", identifier: "firstRun.student") {
-                        if teaching { onAction(.startLearning) }
-                        if store.activeRole == .student { setCalibration(true) }
+                        setCalibration(.student)
                     }
-                    if supportsTeaching {
-                        Divider().padding(.leading, 50)
-                        role(title: "我授课", symbol: .classroom,
-                             caption: "看教学班、备课和批改", identifier: "firstRun.teacher") {
-                            if !teaching { onAction(.startTeaching) }
-                            if store.activeRole == .teacher { setCalibration(true) }
-                        }
+                    Divider().padding(.leading, 50)
+                    role(title: "我授课", symbol: .classroom,
+                         caption: "看教学班、备课和批改", identifier: "firstRun.teacher") {
+                        setCalibration(.teacher)
                     }
                 }
                 .padding(.horizontal, 17)

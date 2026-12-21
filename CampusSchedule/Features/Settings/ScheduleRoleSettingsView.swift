@@ -35,11 +35,7 @@ struct ScheduleRoleSettingsView: View {
                         Text("单独建一份空课表，沿用当前的开学日和作息。下一步可以调整。")
                             .font(.subheadline)
                         Button {
-                            guard store.createRole(adding) else {
-                                issue = store.errorMessage ?? "暂时无法建立课表，请稍后再试。"
-                                return
-                            }
-                            store.introduction = .calendar
+                            store.introduction = .newRole(adding)
                         } label: {
                             Text(adding == .teacher ? "新建授课表" : "新建上课表")
                                 .font(.headline)

@@ -8,6 +8,8 @@ import Foundation
 
     static func run(_ check: Check) {
         checkRoles(check)
+        checkRemovingRole(check)
+        do { try checkRoleRestoration(check) } catch { check(false, "restore a former student timetable") }
         do { try checkImport(check) } catch { check(false, "teaching template preview or commit") }
         checkJournal(check)
         do { try checkProjections(check) } catch { check(false, "teaching widget projection") }
@@ -49,6 +51,13 @@ import Foundation
         check(fresh.createRole(.teacher, replacingFirstPlaceholder: true) && fresh.activeRole == .teacher
               && fresh.activeTermID == placeholder && fresh.terms(for: .student).isEmpty,
               "first-time teacher reuses the blank calendar without a phantom student")
+        check(fresh.createRole(.student, replacingFirstPlaceholder: true) && fresh.activeRole == .student
+              && fresh.activeTermID == placeholder && fresh.allTerms.count == 1,
+              "backing up and changing the first choice does not leave an unused teacher role")
+        fresh.termContents[placeholder]?.calendarConfirmed = true
+        check(fresh.createRole(.teacher, replacingFirstPlaceholder: true) && fresh.activeTermID != placeholder
+              && fresh.termContents[placeholder]?.role == .student && fresh.hasBothRoles,
+              "a student calendar already confirmed by the user is not a disposable placeholder")
 
         let store = fixture(teaching: false)
         let first = store.activeTermID
@@ -86,6 +95,73 @@ import Foundation
                   && store.systemReminderOccurrences(at: day).first?.termID == first
                   && store.widgetPayloads(at: day)[.teacher]?.courses.first?.termID == first,
                   "an empty second calendar with the same date never masks the migrated timetable")
+        }
+    }
+
+    private static func checkRemovingRole(_ check: Check) {
+        let store = fixture(teaching: false)
+        let first = store.activeTermID
+        let today = store.date(week: 8)
+        let future = store.addTerm(name: "下个学生学期", start: store.date(week: 17), select: true)
+        let students = store.termContents
+        guard future != first, store.createRole(.teacher) else { return check(false, "second role setup") }
+        let empty = store.activeTermID
+        let revision = store.roleNavigationRevision
+        check(store.createRole(.teacher) && store.terms.count == 1 && store.activeTermID == empty,
+              "selecting the new role twice does not create extra calendars")
+        check(store.deleteTerm(empty, now: today) && store.roleNavigationRevision == revision + 1
+              && store.activeTermID == future && store.selectedWeek == 1 && store.termContents == students,
+              "removing the final teacher term returns to the student's last viewed semester")
+        check(!store.hasBothRoles && !store.switchRole(.teacher) && store.widgetPayloads(at: today)[.teacher] == nil
+              && store.systemReminderOccurrences(at: today).map(\.termID) == [first, first],
+              "a removed role cannot be reopened and the current student term still sends reminders")
+        check(store.createRole(.teacher) && store.activeTermID != empty && store.courses.isEmpty,
+              "explicit recreation allocates an independent empty teaching calendar")
+        let replacement = store.activeTermID
+        check(store.switchRole(.student) && store.deleteTerm(future, now: today)
+              && store.deleteTerm(first, now: today) && store.activeTermID == replacement
+              && !store.deleteTerm(replacement, now: today) && store.allTerms.count == 1,
+              "the last student role may be removed but never the only remaining semester")
+    }
+
+    private static func checkRoleRestoration(_ check: Check) throws {
+        // A is moved from student to teacher, then restored from a student-only
+        // backup. B was the last student selection before the restore. Returning
+        // from teaching must show A, even though its semester ID never changed.
+        for restoreAll in [false, true] {
+            let store = fixture(teaching: false)
+            let first = store.activeTermID
+            let day = store.date(week: 8)
+            let second = store.addTerm(name: "下个学生学期", start: store.date(week: 17))
+            let backup = try store.archiveForTesting()
+            guard backup.schema == 2, let archived = backup.semesters.first(where: { $0.id == first }),
+                  let original = store.termContents[first], store.createRole(.teacher) else {
+                return check(false, "legacy student archive setup")
+            }
+            let otherTeacher = store.activeTermID
+            store.selectTerm(first, now: day)
+            guard store.assignCurrentSemester(to: .teacher, expectedID: first, expected: original),
+                  store.switchRole(.student), store.activeTermID == second,
+                  store.switchRole(.teacher), store.activeTermID == first else {
+                return check(false, "cross-role restore setup")
+            }
+            let revision = store.roleNavigationRevision
+            if restoreAll {
+                try store.restore(from: backup, now: day)
+                check(!store.hasBothRoles && store.termContents[otherTeacher] == nil,
+                      "a full student-only restore removes absent teacher terms")
+            } else {
+                try store.restoreSemester(archived)
+                check(store.hasBothRoles && store.termContents[otherTeacher]?.role == .teacher,
+                      "a one-term restore preserves unrelated teacher calendars")
+            }
+            check(store.activeTermID == first && store.activeRole == .student
+                  && store.roleNavigationRevision == revision + 1 && store.courses == original.courses
+                  && store.exams == original.exams && store.courseTasks == original.courseTasks,
+                  "restoring the same ID into a different role refreshes the visible school data")
+            check(store.createRole(.teacher) && store.switchRole(.student) && store.activeTermID == first,
+                  restoreAll ? "full restore remembers the restored role selection"
+                             : "semester restore remembers the restored role selection")
         }
     }
 

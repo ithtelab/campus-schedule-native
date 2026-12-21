@@ -1035,6 +1035,11 @@ final class PreviewStore {
         let oldRoleTerms = lastRoleTerms
         batchDepth += 1
         changes()
+        // Restoring or reclassifying a semester can change its role while
+        // retaining the same ID, so activeTermID.didSet may never run.
+        var remembered = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
+        if let selected = termContents[activeTermID] { remembered[selected.role.rawValue] = activeTermID }
+        if remembered != lastRoleTerms { lastRoleTerms = remembered }
         batchDepth -= 1
         if save() { return true }
         batchDepth += 1
@@ -1530,6 +1535,10 @@ final class PreviewStore {
         try backupBeforeReplacing()
         let oldIssue = storageIssue
         let previousRole = activeRole
+        let startedEmpty = termContents.count == 1 && activeContent.map {
+            !$0.calendarConfirmed && $0.courses.isEmpty && $0.exams.isEmpty
+                && $0.courseTasks.isEmpty && $0.teachingRecords.isEmpty && $0.exceptions.isEmpty
+        } == true
         storageIssue = nil
         guard commitBatch({
             termContents = restored
@@ -1537,7 +1546,15 @@ final class PreviewStore {
             // first-launch placeholder must not cover an imported semester.
             let role = restored.values.contains(where: { $0.role == previousRole }) ? previousRole
                 : (validated.semesters.first?.role ?? .student)
-            activeTermID = systemTermID(at: now, role: role) ?? validated.semesters[0].id
+            let preferred = systemTermID(at: now, role: role) ?? validated.semesters[0].id
+            if startedEmpty, restored[preferred]?.courses.isEmpty == true {
+                // A blank installation's default student role is not a preference.
+                // Open the recovered timetable that actually contains lessons.
+                let populated = allTerms.filter { restored[$0.id]?.courses.isEmpty == false }
+                activeTermID = TermSelection.preferred(in: populated, on: now)?.id ?? preferred
+            } else {
+                activeTermID = preferred
+            }
             if let receipt = academicReceipt, restored[receipt.termID] != receipt.after {
                 academicReceipt = nil
                 academicTransactionID = nil

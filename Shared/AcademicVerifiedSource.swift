@@ -16,20 +16,44 @@ struct AcademicVerifiedSource: Codable, Equatable, Sendable {
     static func extract(html: String, totalWeeks: Int,
                         numbering: AcademicSystemProfile.WeekdayNumbering,
                         expected: Set<ParsedCourse>, tag: (String) -> String) -> Self? {
-        guard (1...53).contains(totalWeeks), (1...400).contains(expected.count),
+        guard (1...400).contains(expected.count),
               let json = solePayload(in: html),
-              let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let source = Source(root), source.rows.count == expected.count,
-              keyCount(in: json) == root.count + source.rows.reduce(0, { $0 + $1.count }),
-              let result = AcademicSystemProfile.courses(fromEmbeddedJSON: json, totalWeeks: totalWeeks, numbering: numbering),
-              result.warnings.isEmpty, result.courses.count == source.rows.count,
-              Set(result.courses) == expected else { return nil }
-
+              let packet = validated(json, totalWeeks: totalWeeks, numbering: numbering),
+              Set(packet.courses) == expected,
+              AcademicSystemProfile.agree(AcademicSystemProfile.grids(in: html, totalWeeks: totalWeeks),
+                                           with: packet.courses, totalWeeks: totalWeeks) else { return nil }
+        let source = packet.source
         let studentTag = tag("student|\(source.account)")
         let termTag = tag("term|\(source.account)|\(source.term)")
         guard !studentTag.isEmpty, !termTag.isEmpty, studentTag != termTag else { return nil }
         var tasks: [ParsedCourse: String] = [:]
-        var owners: [String: (id: String, title: String, teacher: String)] = [:]
+        var owners: [String: String] = [:]
+        for (course, task) in zip(packet.courses, packet.taskIDs) {
+            let taskTag = tag("task|\(source.account)|\(source.term)|\(task)")
+            guard !taskTag.isEmpty, taskTag != studentTag, taskTag != termTag else { return nil }
+            if let other = owners[taskTag], other != task { return nil }
+            owners[taskTag] = task
+            tasks[course] = taskTag
+        }
+        return Self(studentTag: studentTag, termTag: termTag, tasks: tasks)
+    }
+
+    /// JSON 文档只走完整课表校验，不从未知的嵌套对象中猜测账号或拼接课程。
+    static func documentCourses(_ json: String, totalWeeks: Int,
+                                numbering: AcademicSystemProfile.WeekdayNumbering) -> [ParsedCourse]? {
+        validated(json, totalWeeks: totalWeeks, numbering: numbering)?.courses
+    }
+
+    private static func validated(_ json: String, totalWeeks: Int, numbering: AcademicSystemProfile.WeekdayNumbering)
+        -> (source: Source, courses: [ParsedCourse], taskIDs: [String])? {
+        guard (1...53).contains(totalWeeks),
+              let root = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let source = Source(root), (1...400).contains(source.rows.count),
+              keyCount(in: json) == root.count + source.rows.reduce(0, { $0 + $1.count }),
+              let result = AcademicSystemProfile.courses(fromEmbeddedJSON: json, totalWeeks: totalWeeks, numbering: numbering),
+              result.warnings.isEmpty, result.courses.count == source.rows.count else { return nil }
+        var taskIDs: [String] = []
+        var owners: [String: (title: String, teacher: String)] = [:]
         var occupied: [Slot: Set<Int>] = [:]
 
         // 只遍历根数组里的直接子项，不能从其他片段或嵌套对象补齐身份。
@@ -38,17 +62,14 @@ struct AcademicVerifiedSource: Codable, Equatable, Sendable {
             guard row.count == 8,
                   let task = identifier(row[source.taskKey]),
                   matches(row, course: course, totalWeeks: totalWeeks, numbering: numbering) else { return nil }
-            let taskTag = tag("task|\(source.account)|\(source.term)|\(task)")
-            guard !taskTag.isEmpty, taskTag != studentTag, taskTag != termTag else { return nil }
-            if let other = owners[taskTag],
-               other.id != task || other.title != course.title || other.teacher != course.teacher { return nil }
-            owners[taskTag] = (task, course.title, course.teacher)
+            if let other = owners[task], other.title != course.title || other.teacher != course.teacher { return nil }
+            owners[task] = (course.title, course.teacher)
             let slot = Slot(weekday: course.weekday, start: course.startPeriod, end: course.endPeriod)
             guard occupied[slot, default: []].isDisjoint(with: course.weeks) else { return nil }
             occupied[slot, default: []].formUnion(course.weeks)
-            tasks[course] = taskTag
+            taskIDs.append(task)
         }
-        return Self(studentTag: studentTag, termTag: termTag, tasks: tasks)
+        return (source, result.courses, taskIDs)
     }
 
     private struct Slot: Hashable {
@@ -154,23 +175,77 @@ struct AcademicVerifiedSource: Codable, Equatable, Sendable {
         return weeks
     }
 
-    private static func solePayload(in html: String) -> String? {
+    enum Document {
+        case absent, ambiguous, candidate(String)
+    }
+
+    /// WebKit 可能把 JSON 响应显示成一个 pre，而后台 GET 直接得到原始 JSON。
+    /// pre 按 HTML 文本只反转义一次，脚本和原始响应里的 JSON 不反转义。
+    static func document(in html: String) -> Document {
+        guard html.utf8.count <= 4 * 1024 * 1024 else { return .ambiguous }
+        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+        let text = html.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
+        if text.first == "{" || text.first == "[" { return .candidate(text) }
+        if text.range(of: #"<pre\b[^<>]*>\s*[\[{]"#, options: options) != nil {
+            let preStart = #"\A(?:<!doctype\s+html>\s*)?(?:<html\b[^<>]*>\s*)?(?:<head>\s*(?:<meta\b[^<>]*>\s*)*</head>\s*)?(?:<body\b[^<>]*>\s*)?<pre\b[^<>]*>"#
+            let preEnd = #"</pre\s*>\s*(?:</body\s*>\s*)?(?:</html\s*>)?\z"#
+            guard let start = text.range(of: preStart, options: options),
+                  let end = text.range(of: preEnd, options: options), end.lowerBound > start.upperBound else { return .ambiguous }
+            let body = text[start.upperBound..<end.lowerBound]
+            guard !body.contains("<") else { return .ambiguous }
+            let json = body.replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&amp;", with: "&")
+            return .candidate(json)
+        }
+        guard text.range(of: #"<script\b[^<>]*\stype\s*=\s*["']?application/json\b"#, options: options) != nil else { return .absent }
+        // 普通可执行脚本和 JSON 数据不能拼成一张表，外链、重复标签或混合 frame 不复用。
+        let attributes = #"(?:\s+(?:id|class|nonce)\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))*"#
+        let opening = #"<script"# + attributes + #"\s+type\s*=\s*(?:"application/json"|'application/json')"# + attributes + #"\s*>"#
+        guard isSingleDocument(text), let open = text.range(of: opening, options: options),
+              let close = text.range(of: #"</script\s*>"#, options: options, range: open.upperBound..<text.endIndex),
+              text[..<open.lowerBound].range(of: #"<script\b"#, options: options) == nil,
+              text[close.upperBound...].range(of: #"<script\b"#, options: options) == nil,
+              !insideComment(text[..<open.lowerBound]),
+              AcademicSystemProfile.embeddedJSON(from: text).isEmpty else { return .ambiguous }
+        let body = text[open.upperBound..<close.lowerBound]
+        guard !body.contains("<") else { return .ambiguous }
+        return .candidate(String(body))
+    }
+
+    private static func insideComment(_ prefix: Substring) -> Bool {
+        guard let open = prefix.range(of: "<!--", options: .backwards) else { return false }
+        return prefix[open.upperBound...].range(of: "-->") == nil
+    }
+
+    private static func isSingleDocument(_ html: String) -> Bool {
+        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
         guard html.utf8.count <= 4 * 1024 * 1024,
-              html.range(of: #"<(?:i?frame|frameset|template|noscript|textarea|object|embed)\b"#,
-                         options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+              html.range(of: #"<(?:i?frame|frameset|template|noscript|textarea|object|embed)\b"#, options: options) == nil
+        else { return false }
+        if let first = html.range(of: #"<html\b"#, options: options),
+           html[first.upperBound...].range(of: #"<html\b"#, options: options) != nil { return false }
+        return true
+    }
+
+    private static func solePayload(in html: String) -> String? {
+        switch document(in: html) {
+        case .candidate(let json): return json
+        case .ambiguous: return nil
+        case .absent: break
+        }
+        guard isSingleDocument(html) else { return nil }
         // 不接受相同值的两次赋值，普通导入器的候选数组会对它们去重。
         let assignment = #"(?:(?:var|let|const)\s+[a-z0-9_]*(?:course|kb|schedule|timetable|data)[a-z0-9_]*|window\.[a-z0-9_]+)\s*=\s*"#
         let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
-        if let document = html.range(of: #"<html\b"#, options: options),
-           html[document.upperBound...].range(of: #"<html\b"#, options: options) != nil { return nil }
         guard let open = html.range(of: #"<script(?:\s+type\s*=\s*["'](?:text|application)/javascript["'])?\s*>\s*"# + assignment,
                                     options: options),
               let close = html.range(of: #"</script\s*>"#, options: options, range: open.upperBound..<html.endIndex),
               let candidates = try? NSRegularExpression(pattern: assignment + #"[\[{]"#, options: .caseInsensitive),
               candidates.numberOfMatches(in: html, range: NSRange(html.startIndex..., in: html)) == 1 else { return nil }
         let prefix = html[..<open.lowerBound]
-        if let comment = prefix.range(of: "<!--", options: .backwards),
-           prefix[comment.upperBound...].range(of: "-->") == nil { return nil }
+        guard !insideComment(prefix) else { return nil }
         if let outer = prefix.range(of: "<script", options: [.caseInsensitive, .backwards]),
            prefix[outer.upperBound...].range(of: #"</script\s*>"#, options: options) == nil { return nil }
         var json = html[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)

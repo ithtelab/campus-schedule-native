@@ -3,14 +3,16 @@ import SwiftUI
 /// Keep edits local until the user chooses how to add courses. The semester may have
 /// changed while we were looking at the clock editor (for example, via iCloud).
 struct FirstRunCalibration: View {
-    let teaching: Bool
+    private var teaching: Bool { draft.content.role == .teacher }
     let preferredAction: FirstRunView.Action?
     let onAction: (FirstRunView.Action) -> Void
 
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var sourceID: String
-    @State private var original: PreviewStore.TermContent
+    @State private var draft: PreviewStore.CalendarDraft
+    @State private var suggestedDay: Date?
+    private var sourceID: String { draft.id }
+    private var original: PreviewStore.TermContent { draft.content }
     @State private var start: Date
     @State private var weeks: Int
     @State private var periods: [DemoPeriod]
@@ -18,26 +20,18 @@ struct FirstRunCalibration: View {
     @State private var openedImport = false
     @State private var issue: String?
 
-    init(termID: String, term: PreviewStore.TermContent, teaching: Bool,
-         preferredAction: FirstRunView.Action? = nil, onAction: @escaping (FirstRunView.Action) -> Void) {
-        self.teaching = teaching
-        self.preferredAction = preferredAction
+    init(draft: PreviewStore.CalendarDraft, route: FirstRunRoute, onAction: @escaping (FirstRunView.Action) -> Void) {
+        self.preferredAction = route.preferredAction
         self.onAction = onAction
-        _sourceID = State(initialValue: termID)
-        _original = State(initialValue: term)
+        _draft = State(initialValue: draft)
+        _suggestedDay = State(initialValue: route.suggestedDay)
+        let term = draft.content
         _start = State(initialValue: Self.monday(of: term.startDate))
         _weeks = State(initialValue: term.totalWeeks)
         _periods = State(initialValue: term.periods)
     }
 
-    private var hasRecords: Bool {
-        !original.courses.isEmpty || !original.exams.isEmpty ||
-        !original.exceptions.isEmpty || !original.courseTasks.isEmpty
-    }
-
-    private var changed: Bool {
-        store.activeTermID != sourceID || store.termContents[sourceID] != original
-    }
+    private var hasRecords: Bool { !original.canCalibrateInIntroduction }
 
     private static func monday(of date: Date) -> Date {
         let calendar = ScheduleRules.calendar
@@ -93,8 +87,10 @@ struct FirstRunCalibration: View {
     }
 
     private var validation: String? {
-        if let problem = store.storageIssue { return problem }
-        if changed { return "这个学期刚有变动，请返回再打开，以免覆盖新内容。" }
+        if let problem = store.draftIssue(draft) { return problem }
+        if let suggestedDay, !(1...weeks).contains(ScheduleRules.week(on: suggestedDay, semesterStart: start)) {
+            return "选中的上课日不在这个学期内。请重新选一天，或调整开学日和周数。"
+        }
         guard !hasRecords else { return nil }
         if let index = periods.indices.first(where: { PeriodTimeRow.error(at: $0, in: periods) != nil }) {
             return "第 \(index + 1) 节时间有误，请点「每节课的时间」调整。"
@@ -110,6 +106,11 @@ struct FirstRunCalibration: View {
                 } else {
                     academicWeek
                     schoolDay
+                }
+                if let day = Binding($suggestedDay) {
+                    DatePicker("这次上课的日期", selection: day, displayedComponents: .date)
+                        .accessibilityIdentifier("firstRun.courseDay")
+                        .padding(16).background(DesignSystem.inkCard, in: .rect(cornerRadius: 20))
                 }
                 if let problem = validation ?? issue {
                     Label(problem, systemImage: "exclamationmark.circle")
@@ -154,7 +155,7 @@ struct FirstRunCalibration: View {
         extended.periods = term.periods
         extended.totalWeeks = term.totalWeeks
         guard extended == term else { return }
-        original = term
+        draft.content = term
         weeks = term.totalWeeks
         periods = term.periods
         hiddenPeriods = []
@@ -323,17 +324,16 @@ struct FirstRunCalibration: View {
 
     private func proceed(_ action: FirstRunView.Action) {
         guard validation == nil else { return }
-        if !hasRecords {
-            guard store.applyAcademicSettings(termID: sourceID, name: original.name,
-                                              start: start, weeks: weeks, periods: periods) else {
-                issue = store.errorMessage ?? "没有保存成功，请检查学期与作息。"
-                return
-            }
-            // A cancelled import or editor may reveal this same view again.
-            if let saved = store.termContents[sourceID] { original = saved }
-            store.selectedWeek = min(store.totalWeeks, max(1, store.currentWeek))
+        let saved = hasRecords ? store.commitCalendar(draft)
+            : store.commitCalendar(draft, start: start, weeks: weeks, periods: periods)
+        guard saved, let current = store.calendarDraft(for: original.role) else {
+            issue = store.errorMessage ?? "没有保存成功，请检查学期与作息。"
+            return
         }
+        // A cancelled import or editor may reveal this same view again.
+        draft = current
         openedImport = action == .importSchedule
-        onAction(action)
+        if action == .addManually, let suggestedDay { onAction(.addOnDay(suggestedDay)) }
+        else { onAction(action) }
     }
 }

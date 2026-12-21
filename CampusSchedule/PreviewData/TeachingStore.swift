@@ -25,34 +25,86 @@ extension PreviewStore {
         return true
     }
 
-    /// On a blank first launch the placeholder has never belonged to a
-    /// person. Explicitly adding a second role never converts an existing term.
-    @discardableResult
-    func createRole(_ role: ScheduleRole, replacingFirstPlaceholder: Bool = false) -> Bool {
-        guard !storageReadOnly, pendingCloudConflict == nil, let active = termContents[activeTermID] else {
-            errorMessage = storageIssue ?? "请先在「数据与同步」里核对课表，再添加身份。"
-            return false
+    /// Only an explicit save can change a user's active role or create a semester.
+    /// Replaying the welcome screen or going back simply drops this value.
+    struct CalendarDraft: Equatable {
+        let previousID: String
+        let id: String
+        let creating: Bool
+        let mayReusePlaceholder: Bool
+        var content: TermContent
+    }
+
+    func calendarDraft(for role: ScheduleRole, replacingFirstPlaceholder: Bool = false,
+                       newID: String = "term-" + UUID().uuidString) -> CalendarDraft? {
+        guard let active = termContents[activeTermID] else { return nil }
+        let existing = active.role == role ? activeTermID
+            : lastRoleTerms[role.rawValue].flatMap { termContents[$0]?.role == role ? $0 : nil }
+                ?? systemTermID(at: now, role: role)
+        if let existing, let content = termContents[existing] {
+            return CalendarDraft(previousID: activeTermID, id: existing, creating: false,
+                                 mayReusePlaceholder: replacingFirstPlaceholder, content: content)
         }
-        if !terms(for: role).isEmpty { return switchRole(role) }
-        let canReuse = replacingFirstPlaceholder && termContents.count == 1 && !active.calendarConfirmed
+        let reuse = replacingFirstPlaceholder && termContents.count == 1 && !active.calendarConfirmed
             && active.courses.isEmpty && active.exams.isEmpty && active.courseTasks.isEmpty
             && active.exceptions.isEmpty && active.teachingRecords.isEmpty
-        guard canReuse || termContents.count < ScheduleArchive.maximumSemesters else {
-            errorMessage = "学期数量已达到上限，请先整理旧学期。"
-            return false
-        }
-        let id = canReuse ? activeTermID : "term-" + UUID().uuidString
-        var newTerm = TermContent(name: role == .teacher ? "我的授课学期" : "我的学期",
+        let id = reuse ? activeTermID : newID
+        guard reuse || termContents[id] == nil else { return nil }
+        var term = TermContent(name: role == .teacher ? "我的授课学期" : "我的学期",
             startDate: active.startDate, totalWeeks: active.totalWeeks, periods: active.periods, courses: [])
-        newTerm.role = role
+        term.role = role
+        return CalendarDraft(previousID: activeTermID, id: id, creating: true,
+                             mayReusePlaceholder: replacingFirstPlaceholder, content: term)
+    }
+
+    func draftIssue(_ draft: CalendarDraft) -> String? {
+        guard !storageReadOnly, pendingCloudConflict == nil else {
+            return storageIssue ?? "请先在「数据与同步」里核对课表。"
+        }
+        guard calendarDraft(for: draft.content.role, replacingFirstPlaceholder: draft.mayReusePlaceholder,
+                            newID: draft.id) == draft else {
+            return "课表刚有变动，请返回再打开，以免覆盖新内容。"
+        }
+        if draft.creating, draft.id != activeTermID, termContents.count >= ScheduleArchive.maximumSemesters {
+            return "学期数量已达到上限，请先整理旧学期。"
+        }
+        return nil
+    }
+
+    /// Selection, creation and calibration are written in a single transaction.
+    @discardableResult
+    func commitCalendar(_ draft: CalendarDraft, start: Date? = nil, weeks: Int? = nil,
+                        periods: [DemoPeriod]? = nil) -> Bool {
+        if let problem = draftIssue(draft) { errorMessage = problem; return false }
+        var term = draft.content
+        if let start, let weeks, let periods {
+            guard term.canCalibrateInIntroduction,
+                  let validated = Self.academicCandidate(term, name: term.name, start: start,
+                                                         weeks: weeks, periods: periods) else {
+                errorMessage = "没有改动课表。请核对学期和作息时间。"
+                return false
+            }
+            term = validated
+        }
+        if !draft.creating && term != draft.content {
+            do { try backupBeforeReplacing() }
+            catch { errorMessage = "暂时无法保留修改前的副本，已取消保存。"; return false }
+        }
+        let switching = activeRole != term.role
         guard commitBatch({
-            termContents[id] = newTerm
-            activeTermID = id
-            lastRoleTerms[role.rawValue] = id
+            termContents[draft.id] = term
+            activeTermID = draft.id
             selectedWeek = min(totalWeeks, max(1, currentWeek))
         }) else { return false }
+        if switching { roleNavigationRevision += 1 }
         errorMessage = nil
         return true
+    }
+
+    @discardableResult
+    func createRole(_ role: ScheduleRole, replacingFirstPlaceholder: Bool = false) -> Bool {
+        guard let draft = calendarDraft(for: role, replacingFirstPlaceholder: replacingFirstPlaceholder) else { return false }
+        return draft.creating ? commitCalendar(draft) : switchRole(role)
     }
 
     /// Reclassify only after a separate confirmation. Keep the same course

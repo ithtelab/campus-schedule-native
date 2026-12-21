@@ -12,6 +12,8 @@ struct CourseDetailView: View {
     @State private var pendingDeletion: Removal?
     @State private var activityMessage: String?
     @State private var editingTask: CourseTask?
+    @State private var teachingEditor: TeachingPlanSnapshot?
+    @State private var teachingSaveCount = 0
 
     private enum Editor: String, Identifiable {
         case series, exception, makeup
@@ -115,6 +117,12 @@ struct CourseDetailView: View {
             .sheet(item: $editingTask) { task in
                 CourseTaskEditor(task: task, termID: termID, now: store.now)
             }
+            // A Section in a List can have multiple presentation hosts or be
+            // recycled. Keep the editor alive on the stable course screen.
+            .sheet(item: $teachingEditor) { snapshot in
+                TeachingRecordEditor(snapshot: snapshot) { teachingSaveCount += 1 }
+            }
+            .sensoryFeedback(.success, trigger: teachingSaveCount)
             .alert("未能完成操作", isPresented: Binding(get: { activityMessage != nil }, set: { if !$0 { activityMessage = nil } })) {
                 Button("好") { activityMessage = nil }
             } message: { Text(activityMessage ?? "") }
@@ -183,7 +191,8 @@ struct CourseDetailView: View {
 
             if !tasksOnly && isTeaching {
                 TeachingJournalSection(course: original, termID: termID,
-                                       occurrenceID: selected?.id ?? target?.occurrenceID)
+                                       occurrenceID: selected?.id ?? target?.occurrenceID,
+                                       editor: $teachingEditor)
             }
             CourseTaskSection(editing: $editingTask, courseID: original.id, termID: termID)
             if !tasksOnly {

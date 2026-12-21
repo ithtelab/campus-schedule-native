@@ -21,26 +21,76 @@ public enum AcademicSystemProfile {
 
     /// 网页提取与 HTML 文件导入共用，避免把原始 HTML 当作纯文本解析。
     public static func parsePage(_ html: String, totalWeeks: Int, numbering: WeekdayNumbering = .automatic) -> ParseOutcome {
+        let tables = grids(in: html, totalWeeks: totalWeeks)
+        let best = tables.max { $0.courses.count < $1.courses.count }
+        let incomplete = "页面里没有唯一、完整的学期课表。请打开本学期课表，核对后手动导入。"
+        func reconcile(_ parsed: ParseOutcome) -> ParseOutcome {
+            guard var grid = best, !agree(tables, with: parsed.courses, totalWeeks: totalWeeks) else { return parsed }
+            // 动态网页的内嵌脚本可能仍是切换学期前的数据。只让用户核对当前表格，
+            // 警告同时阻止首次连接及后续 GET 把不同来源的课次当作同一张表。
+            grid.warnings.insert("页面表格和内嵌课表不一致。以下按页面表格预览，请核对后手动导入，本次不启用自动检查。", at: 0)
+            return grid
+        }
         var warnings: [String] = []
+        switch AcademicVerifiedSource.document(in: html) {
+        case .candidate(let json):
+            if let courses = AcademicVerifiedSource.documentCourses(json, totalWeeks: totalWeeks, numbering: numbering) {
+                return reconcile(ParseOutcome(courses: courses))
+            }
+            var manual = best ?? .empty
+            manual.warnings.insert(incomplete, at: 0)
+            return manual
+        case .ambiguous: warnings.append(incomplete)
+        case .absent: break
+        }
         for candidate in embeddedJSON(from: html) {
-            if let outcome = courses(fromEmbeddedJSON: candidate, totalWeeks: totalWeeks, numbering: numbering) {
-                if !outcome.courses.isEmpty { return outcome }
+            if var outcome = courses(fromEmbeddedJSON: candidate, totalWeeks: totalWeeks, numbering: numbering) {
+                if !outcome.courses.isEmpty {
+                    if warnings.contains(incomplete) { outcome.warnings.insert(incomplete, at: 0) }
+                    return reconcile(outcome)
+                }
                 warnings.append(contentsOf: outcome.warnings)
             }
         }
-        let outcomes = HTMLTableExtractor.extractTables(from: html).map {
-            TimetableTextParser.parseGrid($0, totalWeeks: totalWeeks)
+        if var grid = best {
+            if warnings.contains(incomplete) { grid.warnings.insert(incomplete, at: 0) }
+            return grid
         }
-        if let best = outcomes.max(by: { $0.courses.count < $1.courses.count }), !best.courses.isEmpty {
-            return best
-        }
+        if warnings.contains(incomplete) { return ParseOutcome(courses: [], warnings: warnings) }
         // 保留块之间的换行，同时去掉脚本和样式，避免误把页面代码识别为课程。
-        let visibleHTML = html.replacingOccurrences(
-            of: #"<(script|style)\b[^>]*>[\s\S]*?</\1\s*>"#, with: "",
-            options: [.regularExpression, .caseInsensitive])
-        var fallback = TimetableTextParser.parseLines(HTMLTableExtractor.cellText(visibleHTML), totalWeeks: totalWeeks)
+        var fallback = TimetableTextParser.parseLines(HTMLTableExtractor.cellText(visibleHTML(html)), totalWeeks: totalWeeks)
         if fallback.courses.isEmpty { fallback.warnings = warnings + fallback.warnings }
         return fallback
+    }
+
+    private static func visibleHTML(_ html: String) -> String {
+        html.replacingOccurrences(of: #"(?is)<!--.*?(?:-->|\z)|<(script|style|template)\b[^>]*>.*?(?:</\1\s*>|\z)"#,
+                                  with: "", options: .regularExpression)
+    }
+
+    static func grids(in html: String, totalWeeks: Int) -> [ParseOutcome] {
+        guard html.range(of: "<table", options: .caseInsensitive) != nil else { return [] }
+        return HTMLTableExtractor.extractTables(from: visibleHTML(html)).compactMap {
+            let grid = TimetableTextParser.parseGrid($0, totalWeeks: totalWeeks)
+            return grid.courses.isEmpty ? nil : grid
+        }
+    }
+
+    /// 行数或顺序可能不同。按课程信息及各自实际覆盖的周次比较，不能漏掉一周换教室。
+    static func agree(_ tables: [ParseOutcome], with courses: [ParsedCourse], totalWeeks: Int) -> Bool {
+        guard !tables.isEmpty else { return true }
+        guard (1...53).contains(totalWeeks) else { return false }
+        func grouped(_ rows: [ParsedCourse]) -> [ParsedCourse: Set<Int>] {
+            var result: [ParsedCourse: Set<Int>] = [:]
+            for var row in rows {
+                let weeks = row.weeks.isEmpty ? Set(1...totalWeeks) : row.weeks
+                row.weeks = []
+                result[row, default: []].formUnion(weeks)
+            }
+            return result
+        }
+        let expected = grouped(courses)
+        return tables.allSatisfy { $0.warnings.isEmpty && grouped($0.courses) == expected }
     }
 
     /// 页面里的内嵌 JSON 候选容器。正方、URP 等把课表数据放在 `var xxx = {...}`。

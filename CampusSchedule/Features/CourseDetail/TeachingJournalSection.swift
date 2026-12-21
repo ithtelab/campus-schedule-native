@@ -66,8 +66,7 @@ struct TeachingJournalSection: View {
 
     @Environment(PreviewStore.self) private var store
     @State private var chosenWeek: Int?
-    @State private var editor: TeachingPlanSnapshot?
-    @State private var saveCount = 0
+    @Binding var editor: TeachingPlanSnapshot?
 
     var body: some View {
         let options = TeachingLesson.options(for: course, in: termID, store: store)
@@ -97,13 +96,6 @@ struct TeachingJournalSection: View {
             .foregroundStyle(DesignSystem.inkTitle)
         }
         .listRowBackground(DesignSystem.inkCard)
-        .sheet(item: $editor) { snapshot in
-            TeachingRecordEditor(snapshot: snapshot) {
-                chosenWeek = snapshot.lesson.week
-                saveCount += 1
-            }
-        }
-        .sensoryFeedback(.success, trigger: saveCount)
     }
 
     @ViewBuilder private var taskCode: some View {
@@ -174,6 +166,7 @@ struct TeachingJournalSection: View {
         let action = store.storageReadOnly ? "查看记录" : (record == nil ? "开始备课" : "查看与编辑")
         return VStack(alignment: .leading, spacing: 10) {
             Button {
+                chosenWeek = lesson.week
                 editor = .init(termID: termID, course: course, lesson: lesson, original: record)
             } label: {
                 HStack(spacing: 10) {
