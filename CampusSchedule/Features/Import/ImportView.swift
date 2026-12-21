@@ -9,6 +9,8 @@ struct ImportView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var showChangesOnOpen = false
+    enum SaveResult { case imported, restored }
+    private let onSaved: ((SaveResult) -> Void)?
 
     @State private var query = ""
     @State private var resultLimit = 60
@@ -31,8 +33,9 @@ struct ImportView: View {
     @State private var reviewingChanges = false
     @State private var openedChangesFromNotification = false
 
-    init(showChangesOnOpen: Bool = false) {
+    init(showChangesOnOpen: Bool = false, onSaved: ((SaveResult) -> Void)? = nil) {
         self.showChangesOnOpen = showChangesOnOpen
+        self.onSaved = onSaved
     }
 
     private struct ArchiveFile: Identifiable {
@@ -95,6 +98,7 @@ struct ImportView: View {
                 AcademicLoginView(school: school, reconnecting: reconnecting) { count in
                     query = ""
                     schoolImportResult = "已导入 \(count) 条安排到「\(store.semesterName)」"
+                    if count > 0 { onSaved?(.imported) }
                 }
             }
             .sheet(isPresented: $reviewingChanges) {
@@ -103,6 +107,7 @@ struct ImportView: View {
             .sheet(item: $selectedArchive) { file in
                 ImportArchiveReview(archive: file.archive) {
                     try store.restore(from: file.archive)
+                    onSaved?(.restored)
                     selectedArchive = nil
                     dismiss()
                 }
@@ -394,6 +399,7 @@ struct ImportView: View {
 
     private func apply(_ plan: ImportPlanner.Plan) -> Bool {
         guard store.applyImport(plan) > 0 else { return false }
+        onSaved?(.imported)
         self.plan = nil
         dismiss()
         return true

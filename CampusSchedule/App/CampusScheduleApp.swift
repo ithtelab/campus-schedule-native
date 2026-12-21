@@ -150,6 +150,12 @@ struct RootView: View {
                     }
                     .navigationTitle(linkedTasks ? "课程待办" : "本次课程").navigationBarTitleDisplayMode(.inline)
                 }
+            } else if let route = store.introduction, !store.storageReadOnly {
+                FirstRunFlow(route: route) { didSetUp in
+                    if didSetUp { selectedScreen = .week }
+                    store.finishIntroduction()
+                }
+                .id(route)
             } else if horizontalSizeClass == .regular {
                 splitLayout
             } else {
@@ -234,6 +240,8 @@ struct RootView: View {
 
     private func openDestination(_ url: URL) {
         guard url.scheme == "campusschedule" else { return }
+        // A notification or widget must open its original item even during the setup flow.
+        store.introduction = nil
         linkedCourse = nil; linkedOccurrenceID = nil; linkedTasks = false; linkUnavailable = false
         examLink = ExamDeepLink.target(url)
         milestoneLink = MilestoneDeepLink.target(url).map { MilestoneLinkPayload(milestoneID: $0.milestoneID) }

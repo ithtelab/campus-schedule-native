@@ -123,8 +123,10 @@ public enum AcademicSystemProfile {
 
         var courses: [ParsedCourse] = []
         var skipped = 0
+        var clippedWeeks = WeekClippingNotice()
         let monday = resolved == .mondayZero ? 0 : 1
         for object in scheduleObjects {
+            var clipped = false
             // 限定范围后再进行偏移计算。仅缺失结束节次时默认两节课，非法字段不作推断。
             guard let titleValue = (first(object, titleKeys) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !titleValue.isEmpty,
@@ -132,9 +134,10 @@ public enum AcademicSystemProfile {
                   let startValue = ShareCodeParser.intValue(first(object, startKeys)), (1...20).contains(startValue),
                   let endValue = ShareCodeParser.intValue(first(object, endKeys) ?? (startValue + 1)),
                   (startValue...20).contains(endValue),
-                  let weeks = ShareCodeParser.parseShareWeeks(first(object, weekKeys), totalWeeks: totalWeeks) else {
+                  let weeks = ShareCodeParser.parseShareWeeks(first(object, weekKeys), totalWeeks: totalWeeks, clipped: &clipped) else {
                 skipped += 1; continue
             }
+            if clipped { clippedWeeks.record(titleValue) }
             courses.append(ParsedCourse(
                 title: titleValue,
                 teacher: (first(object, teacherKeys) as? String) ?? "",
@@ -147,6 +150,7 @@ public enum AcademicSystemProfile {
         }
         var warnings: [String] = []
         if skipped > 0 { warnings.append("有 \(skipped) 条课程信息不完整或超出范围，已跳过。请核对课程名、星期、节次和周次。") }
+        clippedWeeks.appendWarning(to: &warnings, totalWeeks: totalWeeks)
         return ParseOutcome(courses: TimetableTextParser.deduplicate(courses), warnings: warnings)
     }
 

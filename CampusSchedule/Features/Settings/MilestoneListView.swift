@@ -236,6 +236,7 @@ struct MilestoneDetailView: View {
                     if item.reminderDaysBefore > 0 {
                         let alerts = MilestoneReminderPlan.make([item], now: store.now)
                         Label(eventReminderSummary(alerts.map(\.date), now: store.now), systemImage: "bell")
+                        if !alerts.isEmpty { NotificationPermissionPrompt() }
                     } else {
                         Label("未设置提醒", systemImage: "bell.slash")
                     }
@@ -349,10 +350,12 @@ private struct MilestoneEditorView: View {
 
     var body: some View {
         let alerts = MilestoneReminderPlan.make([draft], now: store.now)
+        let requestsNotification = !alerts.isEmpty && (isNew ||
+            alerts.map(\.date) != MilestoneReminderPlan.make([original], now: store.now).map(\.date))
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         EventEditorForm(title: isNew ? "添加纪念事件" : "编辑纪念事件",
                         validationError: title.isEmpty ? "请输入名称。" : nil,
-                        requestsNotification: !alerts.isEmpty,
+                        requestsNotification: requestsNotification,
                         onSave: save, onCancel: close) {
             Section {
                 MilestoneDateCard(item: draft, now: store.now)
@@ -386,6 +389,7 @@ private struct MilestoneEditorView: View {
             } header: { Text("展示与提醒") } footer: {
                 if draft.reminderDaysBefore > 0 {
                     Text(eventReminderSummary(alerts.map(\.date), now: store.now))
+                    if !alerts.isEmpty { NotificationPermissionPrompt(askOnSave: requestsNotification) }
                 }
             }
             if !draft.repeatsAnnually {

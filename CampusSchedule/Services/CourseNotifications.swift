@@ -4,6 +4,7 @@ import UserNotifications
 actor CourseNotifications {
     static let shared = CourseNotifications()
     static let destinationKey = "reminderDestination"
+    private static let taskScheduledAtKey = "taskScheduledAt"
     @MainActor private(set) static var refillDeadline: Date?
     private var scheduledWork: Task<Void, Error>?
     private var scheduleError: String?
@@ -16,6 +17,7 @@ actor CourseNotifications {
         }
         var permission: Permission
         var nextCourseReminder: Date?
+        var nextTaskReminder: Date?
         var scheduleError: String?
     }
 
@@ -46,28 +48,34 @@ actor CourseNotifications {
         observers[id] = nil
     }
 
-    func status() async -> Status {
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        let permission: Status.Permission
+    func permission() async -> Status.Permission {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
-        case .notDetermined: permission = .needsRequest
-        case .denied: permission = .denied
-        case .provisional: permission = .quiet
+        case .notDetermined: return .needsRequest
+        case .denied: return .denied
+        case .provisional: return .quiet
         case .authorized, .ephemeral:
-            permission = settings.alertSetting == .enabled ? .allowed : .quiet
-        @unknown default: permission = .denied
+            return settings.alertSetting == .enabled ? .allowed : .quiet
+        @unknown default: return .denied
         }
-        let requests = await center.pendingNotificationRequests()
+    }
+
+    func status() async -> Status {
+        let access = await permission()
+        let requests = await UNUserNotificationCenter.current().pendingNotificationRequests()
         let now = Date()
-        let nextCourseReminder = requests.lazy.filter { $0.identifier.hasPrefix("course.") }
-            .compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
-            .filter { $0 > now }.min()
-        return Status(permission: permission, nextCourseReminder: nextCourseReminder, scheduleError: scheduleError)
+        func next(_ prefix: String) -> Date? {
+            requests.lazy.filter { $0.identifier.hasPrefix(prefix) }
+                .compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
+                .filter { $0 > now }.min()
+        }
+        return Status(permission: access, nextCourseReminder: next("course."),
+                      nextTaskReminder: next(CourseTaskReminderPlan.prefix), scheduleError: scheduleError)
     }
 
     func synchronize(courses: [CourseOccurrence], enabled: Bool, lead: Int, endEnabled: Bool, endLead: Int,
-                     milestones: [Milestone], examsByTerm: [String: [Exam]]) async throws {
+                     milestones: [Milestone], examsByTerm: [String: [Exam]],
+                     tasksByTerm: [String: [CourseTask]]) async throws {
         try Task.checkCancellation()
         let previous = scheduledWork
         previous?.cancel()
@@ -88,7 +96,8 @@ actor CourseNotifications {
             let examEvents = examsByTerm.flatMap { termID, exams in
                 exams.flatMap { ExamPlan.reminders(for: $0, termID: termID, now: now) }
             }
-            try await reconcile(events: courseEvents + milestoneEvents + examEvents)
+            let tasks = CourseTaskReminderPlan(tasksByTerm: tasksByTerm, now: now)
+            try await reconcile(events: courseEvents + milestoneEvents + examEvents + tasks.upcoming, tasks: tasks)
         }
         scheduledWork = work
         try await withTaskCancellationHandler {
@@ -98,10 +107,11 @@ actor CourseNotifications {
         }
     }
 
-    private func reconcile(events: [CourseReminder]) async throws {
+    private func reconcile(events: [CourseReminder], tasks: CourseTaskReminderPlan) async throws {
         let center = UNUserNotificationCenter.current()
         let pendingRequests = await center.pendingNotificationRequests()
         let settings = await center.notificationSettings()
+        let delivered = await center.deliveredNotifications()
         try Task.checkCancellation()
         let legacyID = "reminder.test"
         if !clearedLegacyTestReminder {
@@ -116,29 +126,53 @@ actor CourseNotifications {
         let authorized = authorization == .authorized || authorization == .provisional || authorization == .ephemeral
         let managed = requests.filter {
             $0.identifier.hasPrefix("course.") || $0.identifier.hasPrefix("milestone.") || $0.identifier.hasPrefix("exam.")
+                || $0.identifier.hasPrefix(CourseTaskReminderPlan.prefix)
         }
         let limit = max(0, 64 - (requests.count - managed.count))
         let desired = authorized ? ReminderChanges.prioritized(events, limit: limit) : []
+        func reminder(_ request: UNNotificationRequest, date: Date) -> CourseReminder {
+            let destination = (request.content.userInfo[Self.destinationKey] as? String).flatMap { URL(string: $0) }
+            return CourseReminder(date: date, id: request.identifier, title: request.content.title,
+                                  body: request.content.body, destination: destination)
+        }
+        let stale = delivered.compactMap { notification -> String? in
+            let request = notification.request
+            guard request.identifier.hasPrefix(CourseTaskReminderPlan.prefix) else { return nil }
+            // 送达可能延迟，比较原定触发时间而不是实际送达时间。
+            let timestamp = request.content.userInfo[Self.taskScheduledAtKey] as? NSNumber
+            let planned = timestamp.map { Date(timeIntervalSinceReferenceDate: $0.doubleValue) } ?? .distantPast
+            return tasks.shouldClearDelivered(reminder(request, date: planned)) ? request.identifier : nil
+        }
+        if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
         let pending = Dictionary(uniqueKeysWithValues: managed.map { request in
             let date = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() ?? .distantPast
-            let destination = (request.content.userInfo[Self.destinationKey] as? String).flatMap { URL(string: $0) }
-            return (request.identifier, CourseReminder(date: date, id: request.identifier,
-                                                       title: request.content.title, body: request.content.body,
-                                                       destination: destination))
+            return (request.identifier, reminder(request, date: date))
         })
         let changes = ReminderChanges(pending: pending, desired: desired)
         center.removePendingNotificationRequests(withIdentifiers: changes.obsolete)
 
+        func clearOutdatedTask(_ id: String) {
+            // 改期后若替换失败，或在排队时已过新提醒时间，不能在原时间又发一条。
+            if pending[id] != nil, id.hasPrefix(CourseTaskReminderPlan.prefix) {
+                center.removePendingNotificationRequests(withIdentifiers: [id])
+            }
+        }
         var firstError: Error?
         for event in changes.additions {
             try Task.checkCancellation()
-            guard event.date > Date() else { continue }
+            guard event.date > Date() else {
+                clearOutdatedTask(event.id)
+                continue
+            }
             let content = UNMutableNotificationContent()
             content.title = event.title
             content.body = event.body
             content.sound = .default
             if let destination = event.destination {
                 content.userInfo = [Self.destinationKey: destination.absoluteString]
+            }
+            if event.id.hasPrefix(CourseTaskReminderPlan.prefix) {
+                content.userInfo[Self.taskScheduledAtKey] = event.date.timeIntervalSinceReferenceDate
             }
             let calendar = event.id.hasPrefix("milestone.") ? MilestoneCounter.calendar : ScheduleRules.calendar
             var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.date)
@@ -147,6 +181,7 @@ actor CourseNotifications {
             do {
                 try await center.add(UNNotificationRequest(identifier: event.id, content: content, trigger: trigger))
             } catch {
+                clearOutdatedTask(event.id)
                 if firstError == nil { firstError = error }
             }
         }

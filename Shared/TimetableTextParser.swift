@@ -96,6 +96,22 @@ public struct ParseOutcome: Equatable, Sendable {
     public static let empty = ParseOutcome(courses: [], warnings: [])
 }
 
+/// 只记录仍有有效周次的课程。整条无法导入时使用解析器原有的跳过提示。
+struct WeekClippingNotice {
+    private var titles: [String] = []
+
+    mutating func record(_ title: String) {
+        if titles.count < 3 && !titles.contains(title) { titles.append(title) }
+    }
+
+    func appendWarning(to warnings: inout [String], totalWeeks: Int) {
+        guard !titles.isEmpty else { return }
+        let names = titles.prefix(2).map { "「\($0.prefix(22))」" }.joined(separator: "、")
+        let subjects = names + (titles.count > 2 ? "等课程" : "")
+        warnings.append("\(subjects)有部分周次超出本学期，仅导入第 1 至 \(totalWeeks) 周内的安排。请在「学期与作息」中核对总周数。")
+    }
+}
+
 public enum ParseFailure: LocalizedError, Equatable {
     case noTimetableFound
     case noCoursesRecognised
@@ -128,6 +144,11 @@ public enum TimetableTextParser {
     ///
     /// 返回 nil 表示文本里没有周次信息（不是错误）；返回空集合表示写了周次但无法理解。
     public static func parseWeeks(_ text: String, totalWeeks: Int = 20) -> Set<Int>? {
+        var clipped = false
+        return parseWeeks(text, totalWeeks: totalWeeks, clipped: &clipped)
+    }
+
+    static func parseWeeks(_ text: String, totalWeeks: Int, clipped: inout Bool) -> Set<Int>? {
         guard !text.isEmpty else { return nil }
         let normalized = text
             .replacingOccurrences(of: "（", with: "(")
@@ -171,7 +192,15 @@ public enum TimetableTextParser {
             let piece = String(segment)
             guard !piece.isEmpty else { continue }
             if let range = parseRange(piece) {
-                // 严格限制在学期范围内，越界周次丢弃而不是保留。
+                // 「1-17周(双)」最高实际周次是 16。先算末次有效上课周，
+                // 再判断是否越界，避免用输入中的极大值展开整个区间。
+                let last = range.upperBound
+                if last > upperBound && !(isOddOnly && isEvenOnly) {
+                    let omitLast = (isOddOnly && last.isMultiple(of: 2)) || (isEvenOnly && !last.isMultiple(of: 2))
+                    let lastIncluded = omitLast ? last - 1 : last
+                    if lastIncluded > upperBound && lastIncluded >= range.lowerBound { clipped = true }
+                }
+                if range.lowerBound == 0 && !isOddOnly { clipped = true }
                 let lower = max(1, range.lowerBound), upper = min(upperBound, range.upperBound)
                 guard lower <= upper else { continue }
                 for week in lower...upper {
@@ -271,6 +300,11 @@ public enum TimetableTextParser {
     /// 含「周」的行是周次，含「楼/室/馆/教室」或数字+字母组合的是教室，
     /// 含「老师/教授/讲师」或 2–4 个汉字且不像课程名的是教师，剩下的第一行是课程名。
     public static func parseCourseCell(_ raw: String, totalWeeks: Int = 20) -> ParsedCourse? {
+        var clipped = false
+        return parseCourseCell(raw, totalWeeks: totalWeeks, clipped: &clipped)
+    }
+
+    private static func parseCourseCell(_ raw: String, totalWeeks: Int, clipped: inout Bool) -> ParsedCourse? {
         // 单元格既可能换行分隔，也可能用空格分隔（例如从整行复制的文本）。
         // 统一按行和多余空白切开，再逐片分类。
         let lines = raw
@@ -321,7 +355,7 @@ public enum TimetableTextParser {
             let token = rawToken.replacingOccurrences(of: #"第?[0-9]{1,2}(?:[-–,][0-9]{1,2})?节"#,
                 with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
             if token.isEmpty { continue }
-            if let parsed = parseWeeks(token, totalWeeks: totalWeeks) {
+            if let parsed = parseWeeks(token, totalWeeks: totalWeeks, clipped: &clipped) {
                 if !parsed.isEmpty {
                     // 同一门课可能有多段周次（单双周分开写），合并而不是覆盖。
                     weeks.formUnion(parsed)
@@ -406,6 +440,7 @@ public enum TimetableTextParser {
     public static func parseGrid(_ rows: [[String]], totalWeeks: Int = 20) -> ParseOutcome {
         var courses: [ParsedCourse] = []
         var warnings: [String] = []
+        var clippedWeeks = WeekClippingNotice()
 
         // 找出表头行：含至少 3 个不同星期名的行。
         var headerRowIndex: Int?
@@ -440,10 +475,12 @@ public enum TimetableTextParser {
                 // 只接受带「节」字的节次说明，否则「1-16周」里的数字会被当成节次。
                 let cellPeriod = cellContainsPeriod(cell) ? parsePeriods(cell) : nil
                 let period = cellPeriod ?? rowPeriod
-                guard let period, let course = parseCourseCell(cell, totalWeeks: totalWeeks) else {
+                var clipped = false
+                guard let period, let course = parseCourseCell(cell, totalWeeks: totalWeeks, clipped: &clipped) else {
                     skipped += 1
                     continue
                 }
+                if clipped { clippedWeeks.record(course.title) }
                 var resolved = course
                 resolved.weekday = cellDay
                 resolved.startPeriod = period.start
@@ -458,6 +495,7 @@ public enum TimetableTextParser {
             ])
         }
         if skipped > 0 { warnings.append("有 \(skipped) 个单元格无法识别，已跳过。") }
+        clippedWeeks.appendWarning(to: &warnings, totalWeeks: totalWeeks)
         return ParseOutcome(courses: deduplicate(courses), warnings: warnings)
     }
 
@@ -481,6 +519,7 @@ public enum TimetableTextParser {
     public static func parseLines(_ text: String, totalWeeks: Int = 20) -> ParseOutcome {
         var courses: [ParsedCourse] = []
         var skipped = 0
+        var clippedWeeks = WeekClippingNotice()
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
@@ -493,9 +532,11 @@ public enum TimetableTextParser {
             for (marker, _) in weekdayMarkers {
                 remainder = remainder.replacingOccurrences(of: marker, with: " ")
             }
-            guard let course = parseCourseCell(remainder, totalWeeks: totalWeeks) else {
+            var clipped = false
+            guard let course = parseCourseCell(remainder, totalWeeks: totalWeeks, clipped: &clipped) else {
                 skipped += 1; continue
             }
+            if clipped { clippedWeeks.record(course.title) }
             var resolved = course
             resolved.weekday = day
             resolved.startPeriod = period.start
@@ -509,6 +550,7 @@ public enum TimetableTextParser {
         }
         var warnings: [String] = []
         if skipped > 0 { warnings.append("有 \(skipped) 行无法识别，已跳过。") }
+        clippedWeeks.appendWarning(to: &warnings, totalWeeks: totalWeeks)
         return ParseOutcome(courses: deduplicate(courses), warnings: warnings)
     }
 }

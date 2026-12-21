@@ -192,9 +192,11 @@ struct CourseCard: View {
 
             VStack(alignment: .leading, spacing: 9) {
                 Text(course.title).font(.headline).foregroundStyle(.primary)
-                Label(course.room, systemImage: "mappin.and.ellipse")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text("第 \(course.startPeriod)–\(course.endPeriod) 节 · \(course.teacher)")
+                if let room = CourseDisplay.room(course.room) {
+                    Label(room, systemImage: "mappin.and.ellipse")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text(CourseDisplay.details(["第 \(course.startPeriod)–\(course.endPeriod) 节", CourseDisplay.teacher(course.teacher)]))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)

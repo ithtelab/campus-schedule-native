@@ -38,16 +38,19 @@ public enum ShareCodeParser {
 
         var courses: [ParsedCourse] = []
         var skipped = 0
+        var clippedWeeks = WeekClippingNotice()
         for row in candidates {
+            var clipped = false
             // 先限制各项输入，再计算从 0 开始的星期和最后一节，避免加减溢出。
             guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
                   let day = intValue(row["dayOfWeek"]), (1...7).contains(day),
                   let begin = intValue(row["beginNumber"]), (1...20).contains(begin),
                   let length = intValue(row["length"]), (1...(21 - begin)).contains(length),
-                  let weeks = parseShareWeeks(row["weeks"], totalWeeks: totalWeeks) else {
+                  let weeks = parseShareWeeks(row["weeks"], totalWeeks: totalWeeks, clipped: &clipped) else {
                 skipped += 1
                 continue
             }
+            if clipped { clippedWeeks.record(name) }
             // 超星里星期是 1…7（周一 = 1），内部用 0 起。
             let weekday = day - 1
 
@@ -61,27 +64,32 @@ public enum ShareCodeParser {
                 weeks: weeks
             ))
         }
-        return outcome(courses, skipped: skipped)
+        return outcome(courses, skipped: skipped, clippedWeeks: clippedWeeks, totalWeeks: totalWeeks)
     }
 
     /// 分享码和内嵌教务 JSON 的周次可以是数字、数组、裸范围或带单双周的文本。
     /// 仅字段缺失时返回代表整学期的空集合。显式周次全部无效时返回 nil，跳过这门课。
-    static func parseShareWeeks(_ value: Any?, totalWeeks: Int) -> Set<Int>? {
+    static func parseShareWeeks(_ value: Any?, totalWeeks: Int, clipped: inout Bool) -> Set<Int>? {
         guard let value else { return [] }
         let weeks: Set<Int>
         if let numbers = value as? [Any] {
             weeks = Set(numbers.compactMap(intValue))
         } else if let text = value as? String {
-            weeks = TimetableTextParser.parseWeeks(text, totalWeeks: totalWeeks) ?? Set(parseBareWeekList(text))
+            if let parsed = TimetableTextParser.parseWeeks(text, totalWeeks: totalWeeks, clipped: &clipped) {
+                weeks = parsed
+            } else {
+                weeks = Set(parseBareWeekList(text, clipped: &clipped))
+            }
         } else if let number = intValue(value) {
             weeks = [number]
         } else { return nil }
         let valid = weeks.filter { $0 >= 1 && $0 <= totalWeeks }
+        if valid.count != weeks.count { clipped = true }
         return valid.isEmpty ? nil : valid
     }
 
     /// 解析「1-16」「1,3,5」「1-8,10-16」这类不含「周」字的周次列表。
-    static func parseBareWeekList(_ text: String) -> [Int] {
+    private static func parseBareWeekList(_ text: String, clipped: inout Bool) -> [Int] {
         let normalized = text
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "～", with: "-")
@@ -94,6 +102,7 @@ public enum ShareCodeParser {
             let parts = piece.split(separator: "-", omittingEmptySubsequences: false)
             if parts.count == 2, let lower = Int(parts[0]), let upper = Int(parts[1]), lower <= upper {
                 let boundedLower = max(1, lower), boundedUpper = min(53, upper)
+                if lower != boundedLower || upper != boundedUpper { clipped = true }
                 if boundedLower <= boundedUpper { result.append(contentsOf: boundedLower...boundedUpper) }
             } else if parts.count == 1, let single = Int(piece), single > 0 {
                 result.append(single)
@@ -111,14 +120,17 @@ public enum ShareCodeParser {
         guard !rows.isEmpty else { return nil }
         var courses: [ParsedCourse] = []
         var skipped = 0
+        var clippedWeeks = WeekClippingNotice()
         for row in rows {
+            var clipped = false
             guard let name = (row["courseName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
                   let day = intValue(row["day"]), (1...7).contains(day),
                   let startNode = intValue(row["startNode"]), (0..<20).contains(startNode),
                   let step = intValue(row["step"] ?? 2), (1...(20 - startNode)).contains(step),
-                  let weeks = parseShareWeeks(row["week"] ?? row["weeks"], totalWeeks: totalWeeks) else {
+                  let weeks = parseShareWeeks(row["week"] ?? row["weeks"], totalWeeks: totalWeeks, clipped: &clipped) else {
                 skipped += 1; continue
             }
+            if clipped { clippedWeeks.record(name) }
             // WakeUp 的 day 是 1…7 且周一为 1，与内部 0 起不同。
             let weekday = day - 1
 
@@ -132,12 +144,14 @@ public enum ShareCodeParser {
                 weeks: weeks
             ))
         }
-        return outcome(courses, skipped: skipped)
+        return outcome(courses, skipped: skipped, clippedWeeks: clippedWeeks, totalWeeks: totalWeeks)
     }
 
-    private static func outcome(_ courses: [ParsedCourse], skipped: Int) -> ParseOutcome {
+    private static func outcome(_ courses: [ParsedCourse], skipped: Int,
+                                clippedWeeks: WeekClippingNotice, totalWeeks: Int) -> ParseOutcome {
         var warnings: [String] = []
         if skipped > 0 { warnings.append("有 \(skipped) 条课程信息不完整或超出范围，已跳过。请核对课程名、星期、节次和周次。") }
+        clippedWeeks.appendWarning(to: &warnings, totalWeeks: totalWeeks)
         return ParseOutcome(courses: TimetableTextParser.deduplicate(courses), warnings: warnings)
     }
 

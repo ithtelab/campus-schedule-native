@@ -2,13 +2,32 @@ import SwiftUI
 
 /// 导入前的预览与确认。用户在这里看到将要写入的全部内容。
 struct ImportPreviewView: View {
-    let plan: ImportPlanner.Plan
+    @State private var plan: ImportPlanner.Plan
     let onConfirm: (ImportPlanner.Plan) -> Bool
     let onCancel: () -> Void
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var writeError: String?
     @State private var previewChanged = false
+    @State private var baseline: PreviewStore.TermContent?
+    @State private var draft: [DemoPeriod] = []
+    @State private var editingPeriods = false
+    @State private var confirmingPartialImport = false
+
+    init(plan: ImportPlanner.Plan, onConfirm: @escaping (ImportPlanner.Plan) -> Bool,
+         onCancel: @escaping () -> Void) {
+        _plan = State(initialValue: plan)
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+    }
+
+    private var currentTerm: PreviewStore.TermContent? { store.termContents[store.activeTermID] }
+    private var hasChanged: Bool {
+        previewChanged || plan.targetTermID != store.activeTermID || currentTerm == nil
+            || (baseline != nil && baseline != currentTerm)
+    }
+
+    private var canWrite: Bool { baseline != nil && !hasChanged && !store.storageReadOnly }
 
     private var grouped: [(weekday: Int, courses: [ParsedCourse])] {
         Dictionary(grouping: plan.courses, by: \.weekday)
@@ -33,7 +52,25 @@ struct ImportPreviewView: View {
                 ForEach(plan.warnings.indices, id: \.self) { index in
                     Section { Label(plan.warnings[index], systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary) }
                 }
-                if previewChanged || plan.targetTermID != store.activeTermID {
+                if let recovery = plan.periodRecovery, !hasChanged {
+                    Section {
+                        Button {
+                            guard canWrite, let baseline else { return }
+                            guard let proposed = DemoPeriod.extending(baseline.periods, to: recovery.requiredCount) else {
+                                writeError = "当天剩余时间不足，请先到「学期与作息」调整节次时间。"
+                                return
+                            }
+                            writeError = nil
+                            draft = proposed
+                            editingPeriods = true
+                        } label: {
+                            Label("补齐到第 \(recovery.requiredCount) 节", systemImage: "clock.badge.plus")
+                        }
+                        .accessibilityIdentifier("import.preview.extend")
+                        .disabled(!canWrite)
+                    } footer: { Text("核对新增节次的时间后，自动重新预览这份课表。") }
+                }
+                if hasChanged {
                     Section { Label("学期或课程已变化，请退出预览后重新解析。", systemImage: "arrow.clockwise").font(.footnote) }
                 }
                 if let writeError { Section { Text(writeError).font(.footnote) } }
@@ -48,8 +85,11 @@ struct ImportPreviewView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    } header: { Text("时间冲突") }
-                    footer: { Text("导入后这些时段会有两门课。可以继续导入，之后在课表里调整。") }
+                    } header: {
+                        Text("时间冲突")
+                    } footer: {
+                        Text("导入后这些时段会有两门课。可以继续导入，之后在课表里调整。")
+                    }
                 }
 
                 ForEach(grouped, id: \.weekday) { group in
@@ -66,23 +106,89 @@ struct ImportPreviewView: View {
                 ToolbarItem(placement: .topBarLeading) { Button("取消") { onCancel() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("导入") {
-                        if !onConfirm(plan) { writeError = store.errorMessage ?? "导入未完成，请核对当前学期后重试。" }
+                        if plan.periodRecovery != nil { confirmingPartialImport = true }
+                        else { confirm() }
                     }
                         .fontWeight(.semibold)
-                        .disabled(!plan.isApplicable || store.storageReadOnly || previewChanged || plan.targetTermID != store.activeTermID)
+                        .disabled(!plan.isApplicable || !canWrite)
                 }
             }
+            .alert("仅导入已列出的安排？", isPresented: $confirmingPartialImport) {
+                Button("返回核对", role: .cancel) {}
+                Button("仅导入 \(plan.courses.count) 条") { confirm() }
+            } message: { Text("超出当前作息的课程会被跳过。你也可以先补齐节次。") }
+            .sheet(isPresented: $editingPeriods) { periodEditor }
+            .onAppear {
+                guard baseline == nil else { return }
+                guard plan.basis == store.makeImportPlan(.empty).basis else { previewChanged = true; return }
+                baseline = currentTerm
+            }
             // 即使冲突数量不变，预览期间同步的教室、教师或作息也不能被旧预览覆盖。
-            .onChange(of: store.courses) { _, _ in previewChanged = true }
-            .onChange(of: store.periods) { _, _ in previewChanged = true }
-            .onChange(of: store.semesterStart) { _, _ in previewChanged = true }
-            .onChange(of: store.totalWeeks) { _, _ in previewChanged = true }
+            .onChange(of: store.activeTermID) { _, _ in previewChanged = true }
+            .onChange(of: currentTerm) { _, term in
+                if baseline != nil && baseline != term { previewChanged = true }
+            }
         }
     }
 
+    private func confirm() {
+        guard canWrite, plan.isApplicable else { return }
+        if !onConfirm(plan) { writeError = store.errorMessage ?? "导入未完成，请核对当前学期后重试。" }
+    }
+
+    private var periodEditor: some View {
+        NavigationStack {
+            Form {
+                if let baseline {
+                    Section {
+                        if let last = baseline.periods.last {
+                            LabeledContent("第 \(last.id) 节下课", value: last.end)
+                        }
+                        ForEach(Array(draft.indices.dropFirst(baseline.periods.count)), id: \.self) { index in
+                            PeriodTimeRow(index: index, periods: $draft)
+                        }
+                    } footer: {
+                        Text("仅追加新节次，已有节次时间不变。保存后回到预览，仍需确认导入。取消导入也会保留新作息。")
+                    }
+                }
+                if hasChanged { Text("学期或课程已变化，请退出预览后重新解析。") }
+                else if let writeError { Text(writeError) }
+            }
+            .navigationTitle("核对新增节次")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { editingPeriods = false } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存作息") { savePeriods() }
+                        .accessibilityIdentifier("import.periods.save")
+                        .disabled(!canSavePeriods)
+                }
+            }
+        }
+    }
+
+    private var canSavePeriods: Bool {
+        guard canWrite, let baseline, draft.count == plan.periodRecovery?.requiredCount,
+              draft.count > baseline.periods.count, draft.starts(with: baseline.periods) else { return false }
+        return draft.indices.allSatisfy { PeriodTimeRow.error(at: $0, in: draft) == nil }
+    }
+
+    private func savePeriods() {
+        guard canSavePeriods, let term = baseline, let source = plan.recoverySource else { return }
+        guard store.applyAcademicSettings(termID: store.activeTermID, name: term.name, start: term.startDate,
+                                          weeks: term.totalWeeks, periods: draft) else {
+            writeError = store.errorMessage ?? "作息未保存，请核对节次时间。"
+            return
+        }
+        baseline = currentTerm
+        plan = store.makeImportPlan(source)
+        writeError = nil
+        editingPeriods = false
+    }
+
     private func row(_ course: ParsedCourse) -> some View {
-        let details = ["第\(course.startPeriod)–\(course.endPeriod)节", course.room, course.teacher]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let details = CourseDisplay.details(["第\(course.startPeriod)–\(course.endPeriod)节",
+                                             CourseDisplay.room(course.room), CourseDisplay.teacher(course.teacher)])
         return HStack(spacing: 12) {
             if !typeSize.isAccessibilitySize, store.appearance.density.showsCharacter {
                 InkBadge(symbol: .course(course.title), size: 28)
@@ -293,11 +399,11 @@ struct AcademicChangesView: View {
     private func courseSummary(_ course: ParsedCourse, label: String) -> some View {
         let weeks = course.weeks.isEmpty ? "整学期"
             : "第 \(course.weeks.sorted().map(String.init).joined(separator: "、")) 周"
-        let room = course.room.isEmpty ? "教室待确认" : course.room
+        let room = CourseDisplay.room(course.room) ?? "教室待确认"
         return VStack(alignment: .leading, spacing: 2) {
             Text("\(label) · 周\(ImportPlanner.weekdayName(course.weekday)) 第 \(course.startPeriod)–\(course.endPeriod) 节")
             Text("\(room) · \(weeks)")
-            if !course.teacher.isEmpty { Text(course.teacher) }
+            if let teacher = CourseDisplay.teacher(course.teacher) { Text(teacher) }
         }
         .font(.footnote)
         .foregroundStyle(.secondary)

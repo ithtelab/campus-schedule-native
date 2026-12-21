@@ -33,13 +33,13 @@ struct WeekInkHeader: View {
     }
 
     private func lesson(_ item: CourseOccurrence) -> some View {
-        let room = CourseLivePlan.knownRoom(item.room).map(NowStatus.shorten) ?? "地点待定"
-        let moved = CourseLivePlan.changedFrom(item) != nil
+        let room = CourseLivePlan.knownRoom(item.room).map(NowStatus.shorten) ?? ""
+        let moved = !room.isEmpty && CourseLivePlan.changedFrom(item) != nil
         let time = ScheduleRules.time(item.start) + "–" + ScheduleRules.time(item.end)
         let when = timing(item)
         let changedTime = !moved && item.wasRescheduled
         let heading = moved ? "改到 \(room)" : item.title
-        let subtitle = time + " · " + (moved ? item.title : room)
+        let subtitle = CourseDisplay.details([time, moved ? item.title : room])
         return Button { open(item) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
@@ -70,7 +70,7 @@ struct WeekInkHeader: View {
         }
         .foregroundStyle(DesignSystem.inkTitle)
         .buttonStyle(CampusPressStyle())
-        .accessibilityLabel([when, item.title, time, moved ? "改到 \(room)" : room].joined(separator: "，"))
+        .accessibilityLabel(CourseDisplay.details([when, item.title, time, moved ? "改到 \(room)" : room], separator: "，"))
         .accessibilityHint("查看这一次的课程详情")
         .accessibilityIdentifier("schedule.focus")
     }

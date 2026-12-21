@@ -23,8 +23,9 @@ struct CourseSearchView: View {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let roomText = Self.compactRoom(text)
         func matches(title: String, teacher: String, room: String) -> Bool {
-            text.isEmpty || title.localizedCaseInsensitiveContains(text)
-                || teacher.localizedCaseInsensitiveContains(text)
+            let room = CourseDisplay.room(room) ?? ""
+            return text.isEmpty || title.localizedCaseInsensitiveContains(text)
+                || CourseDisplay.teacher(teacher)?.localizedCaseInsensitiveContains(text) == true
                 || room.localizedCaseInsensitiveContains(text)
                 || (!roomText.isEmpty && Self.compactRoom(room).localizedCaseInsensitiveContains(roomText))
         }
@@ -77,7 +78,7 @@ struct CourseSearchView: View {
                                         selection = Selection(id: variant.id, termID: store.activeTermID)
                                     } label: { row(variant) }
                                         .buttonStyle(.plain)
-                                        .accessibilityLabel("\(hit.title)，\(variant.slot)，\(variant.weeksText)，\(hit.room)")
+                                        .accessibilityLabel(CourseDisplay.details([hit.title, variant.slot, variant.weeksText, hit.teacher, hit.room], separator: "，"))
                                         .accessibilityIdentifier("schedule.search.course.\(variant.id)")
                                 }
                             } header: {
@@ -134,14 +135,14 @@ struct CourseSearchView: View {
         let calendar = ScheduleRules.calendar
         let month = calendar.component(.month, from: item.start)
         let day = calendar.component(.day, from: item.start)
-        let room = item.room.isEmpty ? "地点待确认" : item.room
+        let room = CourseDisplay.room(item.room) ?? "地点待确认"
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.headline)
                 Text("\(month)月\(day)日 · \(store.time(item.start))–\(store.time(item.end))")
                     .font(.subheadline.monospacedDigit())
                 Text(room).font(.subheadline.weight(.medium))
-                if let original = item.originalRoom, !original.isEmpty {
+                if let original = CourseLivePlan.changedFrom(item) {
                     Text("原教室 \(original)").font(.caption).foregroundStyle(.secondary)
                 }
             }

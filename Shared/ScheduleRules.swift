@@ -158,9 +158,7 @@ enum ScheduleRules {
         func normalized(_ text: String) -> String {
             text.filter { !$0.isWhitespace && $0 != "·" }.lowercased()
         }
-        let from = normalized(room), to = normalized(nextRoom)
-        let unknown = ["", "地点待定", "地点待确认", "待定", "待确认", "未设置"]
-        guard !unknown.contains(from), !unknown.contains(to) else { return nil }
-        return from != to
+        guard let from = CourseDisplay.room(room), let to = CourseDisplay.room(nextRoom) else { return nil }
+        return normalized(from) != normalized(to)
     }
 }

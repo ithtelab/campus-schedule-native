@@ -16,6 +16,25 @@ public enum ImportPlanner {
         /// 解析阶段的提示。
         public var warnings: [String]
         public var targetTermID: String? = nil
+        /// 从生成方案到预览出现之间，网页登录仍可能在等待 Cookie。
+        /// 课程、周数或作息数量已变时，这份方案不能再确认或补节。
+        fileprivate(set) var basis: Basis?
+
+        struct Basis: Equatable, Sendable {
+            let existing: [ParsedCourse]
+            let totalWeeks: Int
+            let periodCount: Int
+        }
+
+        /// 仅在作息不够时保留原始课程。重新预览时需要恢复被筛掉的记录，
+        /// 也要保留解析器和教务授权流程的提示。
+        private(set) var periodRecovery: PeriodRecovery?
+
+        struct PeriodRecovery: Equatable, Sendable {
+            let requiredCount: Int
+            let source: ParseOutcome
+            let warningCount: Int
+        }
 
         public init(courses: [ParsedCourse], conflicts: [Conflict],
                     replacedCount: Int, warnings: [String]) {
@@ -33,6 +52,17 @@ public enum ImportPlanner {
         }
 
         public var isApplicable: Bool { !courses.isEmpty }
+
+        fileprivate mutating func retainSource(_ parsed: ParseOutcome, through period: Int) {
+            periodRecovery = .init(requiredCount: period, source: parsed, warningCount: warnings.count)
+        }
+
+        var recoverySource: ParseOutcome? {
+            guard let periodRecovery else { return nil }
+            var copy = periodRecovery.source
+            copy.warnings.append(contentsOf: warnings.dropFirst(periodRecovery.warningCount))
+            return copy
+        }
     }
 
     /// 两条课程在时间上重叠。
@@ -58,6 +88,8 @@ public enum ImportPlanner {
         var warnings = parsed.warnings
         var dropped = 0
         var outOfRange = 0
+        var requiredPeriodCount = periodCount
+        var clippedWeeks = WeekClippingNotice()
 
         for course in parsed.courses {
             // 周次为空表示整学期；超出学期范围的周次裁剪掉。
@@ -69,7 +101,10 @@ public enum ImportPlanner {
                     dropped += 1
                     continue
                 }
-                if clamped.count != weeks.count { weeks = clamped }
+                if clamped.count != weeks.count {
+                    clippedWeeks.record(course.title)
+                    weeks = clamped
+                }
             }
             guard course.weekday >= 0, course.weekday <= 6,
                   course.startPeriod >= 1, course.endPeriod >= course.startPeriod else {
@@ -79,6 +114,7 @@ public enum ImportPlanner {
             // 节次超出本学期作息表的课程无法排进网格，先在预览阶段剔除。
             guard course.endPeriod <= periodCount else {
                 outOfRange += 1
+                if course.endPeriod <= 20 { requiredPeriodCount = max(requiredPeriodCount, course.endPeriod) }
                 continue
             }
             var fixed = course
@@ -86,8 +122,9 @@ public enum ImportPlanner {
             normalized.append(fixed)
         }
         if dropped > 0 { warnings.append("有 \(dropped) 门课程的时间或周次不在本学期内，已忽略。") }
+        clippedWeeks.appendWarning(to: &warnings, totalWeeks: totalWeeks)
         if outOfRange > 0 {
-            warnings.append("有 \(outOfRange) 门课程超出本学期的 \(periodCount) 节作息，已忽略。可在「学期与作息」里增加节次后重新导入。")
+            warnings.append("有 \(outOfRange) 条安排超出当前每天 \(periodCount) 节的作息，暂未列入。请核对「学期与作息」。")
         }
 
         var seen: Set<ParsedCourse> = []
@@ -119,8 +156,11 @@ public enum ImportPlanner {
 
         // 同名同时间视为同一门课，导入时覆盖而不是新增。
         let replaced = normalized.filter { replacementIndex(for: $0, in: existing, totalWeeks: totalWeeks) != nil }.count
-        return Plan(courses: normalized, conflicts: conflicts,
-                    replacedCount: replaced, warnings: warnings)
+        var plan = Plan(courses: normalized, conflicts: conflicts,
+                        replacedCount: replaced, warnings: warnings)
+        plan.basis = .init(existing: existing, totalWeeks: totalWeeks, periodCount: periodCount)
+        if requiredPeriodCount > periodCount { plan.retainSource(parsed, through: requiredPeriodCount) }
+        return plan
     }
 
     private static func conflict(between incoming: ParsedCourse, and other: ParsedCourse,
@@ -162,5 +202,20 @@ public enum ImportPlanner {
 private extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
+    }
+}
+
+/// 首次设置、学期编辑和导入预览使用相同的建议作息，不自动压缩晚课或跨到次日。
+enum PeriodSuggestion {
+    static func next(after end: String?) -> (start: String, end: String)? {
+        guard let end else { return ("08:00", "08:45") }
+        guard ScheduleArchive.isClockTime(end),
+              let hour = Int(end.prefix(2)), let minute = Int(end.suffix(2)) else { return nil }
+        let next = hour * 60 + minute + 5
+        guard next + 45 < 24 * 60 else { return nil }
+        func formatted(_ minutes: Int) -> String {
+            String(format: "%02d:%02d", minutes / 60, minutes % 60)
+        }
+        return (formatted(next), formatted(next + 45))
     }
 }

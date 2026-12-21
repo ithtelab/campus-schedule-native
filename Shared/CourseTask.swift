@@ -6,8 +6,12 @@ public struct CourseTask: Codable, Equatable, Sendable, Identifiable {
     public var title = ""
     public var due: Date?
     public var isCompleted = false
+    /// 旧待办没有这个字段。截止日期本身不代表用户选择了系统通知。
+    public var reminder: CourseTaskReminder?
 
-    var isValid: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var isValid: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (reminder == nil || due != nil)
+    }
 
     static func isValid(_ tasks: [Self], courseIDs: Set<String>) -> Bool {
         Set(tasks.map(\.id)).count == tasks.count && tasks.allSatisfy { $0.isValid && courseIDs.contains($0.courseID) }

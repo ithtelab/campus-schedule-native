@@ -49,6 +49,14 @@ final class PreviewStore {
     var selectedWeek = 8
     var reminderPreview = true { didSet { save() } }
     var reminderMinutes = 10 { didSet { save() } }
+    /// A welcome screen is an installation decision. Do not infer it from a deleted or temporarily unavailable timetable.
+    var introduction: FirstRunRoute?
+    static let didFinishIntroductionKey = "campus.didFinishIntroduction"
+
+    func finishIntroduction() {
+        if !isPreview { UserDefaults.standard.set(true, forKey: Self.didFinishIntroductionKey) }
+        introduction = nil
+    }
 
     /// 单个学期的全部内容。多学期共用一个容器，靠 `activeTermID` 切换。
     struct TermContent: Codable, Equatable {
@@ -60,8 +68,10 @@ final class PreviewStore {
         var exceptions: [CourseException] = []
         var exams: [Exam] = []
         var courseTasks: [CourseTask] = []
+        /// This distinction matters when the semester is the only change before the first iCloud sync.
+        var calendarConfirmed = false
 
-        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks }
+        enum CodingKeys: String, CodingKey { case name, startDate, totalWeeks, periods, courses, exceptions, exams, courseTasks, calendarConfirmed }
 
         init(name: String, startDate: Date, totalWeeks: Int, periods: [DemoPeriod],
              courses: [DemoCourse], exceptions: [CourseException] = [], exams: [Exam] = [], courseTasks: [CourseTask] = []) {
@@ -86,6 +96,8 @@ final class PreviewStore {
             exceptions = try container.decodeIfPresent([CourseException].self, forKey: .exceptions) ?? []
             exams = try container.decodeIfPresent([Exam].self, forKey: .exams) ?? []
             courseTasks = try container.decodeIfPresent([CourseTask].self, forKey: .courseTasks) ?? []
+            // An older saved term may have only a manually chosen start date. Never discard it as a new blank term.
+            calendarConfirmed = try container.decodeIfPresent(Bool.self, forKey: .calendarConfirmed) ?? true
         }
     }
 
@@ -637,6 +649,7 @@ final class PreviewStore {
             }
         }
         #endif
+        var freshInstall = false
         if !isPreview {
             do {
                 let storage = try LocalPersistence()
@@ -650,6 +663,7 @@ final class PreviewStore {
                 } else {
                     // 全新安装：保留空学期，等待用户添加课程。
                     courses = []; reminderPreview = false
+                    freshInstall = true
                 }
                 if termContents.isEmpty { courses = [] }
                 if activeContent == nil { courses = [] }
@@ -666,6 +680,17 @@ final class PreviewStore {
             termContents = [:]
         }
         selectedWeek = min(totalWeeks, max(1, currentWeek))
+        if freshInstall && !storageReadOnly && !UserDefaults.standard.bool(forKey: Self.didFinishIntroductionKey) {
+            introduction = .welcome
+        }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["CAMPUS_SMOKE_TEST"] != nil {
+            introduction = nil
+        } else if isPreview && ProcessInfo.processInfo.environment["CAMPUS_UI_FIRST_RUN"] == "1" {
+            introduction = .welcome
+            reminderPreview = false
+        }
+        #endif
         ready = true
         // 存储已就绪，此时再开启同步才能读到本地内容；直接在这里赋值会绕过持久化准备。
         if restoreCloudSync, !isPreview, !storageReadOnly {
@@ -697,9 +722,10 @@ final class PreviewStore {
             errorMessage = "本地数据无法读取，未覆盖原有文件。"
             return false
         }
-        let content = TermContent(name: legacy.semesterName, startDate: legacy.semesterStart,
+        var content = TermContent(name: legacy.semesterName, startDate: legacy.semesterStart,
                                   totalWeeks: legacy.totalWeeks, periods: legacy.periods,
                                   courses: legacy.courses, exceptions: legacy.exceptions)
+        content.calendarConfirmed = true
         guard Self.isValid(content) else {
             errorMessage = "本地数据校验未通过，未覆盖原有文件。"; return false
         }
@@ -742,26 +768,35 @@ final class PreviewStore {
             && CourseTask.isValid(content.courseTasks, courseIDs: courseIDs)
     }
 
-    func academicChangesRemovingCourses(periodCount: Int, weeks: Int) -> [String] {
-        courses.filter { $0.startPeriod < 1 || $0.endPeriod > periodCount
-            || $0.weeks.filter { (1...max(1, weeks)).contains($0) }.isEmpty }.map(\.title)
+    static func academicCandidate(_ content: TermContent, name: String, start: Date, weeks: Int,
+                                  periods: [DemoPeriod]) -> TermContent? {
+        try? validatedAcademicCandidate(content, name: name, start: start, weeks: weeks, periods: periods)
     }
 
-    @discardableResult
-    func applyAcademicSettings(termID: String, name: String, start: Date, weeks: Int, periods: [DemoPeriod]) -> Bool {
-        guard !storageReadOnly, termID == activeTermID, var content = termContents[termID] else {
-            errorMessage = storageIssue ?? "当前学期已切换，请重新打开学期设置。"; return false
+    private enum AcademicEditError: LocalizedError {
+        case invalid, movedAcrossBoundary
+        var errorDescription: String? {
+            switch self {
+            case .invalid: "请检查学期名称、开学周一和作息时间。"
+            case .movedAcrossBoundary: "有一次调课跨过了新的学期边界，请先恢复这次调课再缩短学期。"
+            }
         }
+    }
+
+    private static func validatedAcademicCandidate(_ original: TermContent, name: String, start: Date, weeks: Int,
+                                                  periods: [DemoPeriod]) throws -> TermContent {
+        var content = original
         let day = ScheduleRules.calendar.startOfDay(for: start)
-        guard ScheduleRules.calendar.component(.weekday, from: day) == 2 else { return false }
+        guard weeks > 0, ScheduleRules.calendar.component(.weekday, from: day) == 2 else { throw AcademicEditError.invalid }
         let offset = ScheduleRules.calendar.dateComponents([.day], from: content.startDate, to: day).day ?? 0
         let adjusted = ArchiveMapping.adjustCourses(content.courses, totalWeeks: weeks, periodCount: periods.count,
             periodsOf: { ($0.startPeriod, $0.endPeriod) }, weeksOf: { $0.weeks },
             apply: { course, weeks in var result = course; result.weeks = weeks; return result })
         let times = Dictionary(grouping: periods, by: \.id)
-        guard times.values.allSatisfy({ $0.count == 1 }) else { return false }
+        guard times.values.allSatisfy({ $0.count == 1 }) else { throw AcademicEditError.invalid }
         content.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         content.startDate = day; content.totalWeeks = weeks; content.periods = periods
+        content.calendarConfirmed = true
         content.courses = adjusted.kept.map { course in
             course.replacingTimes(start: times[course.startPeriod]?.first?.start ?? course.startTime,
                                   end: times[course.endPeriod]?.first?.end ?? course.endTime)
@@ -774,18 +809,29 @@ final class PreviewStore {
         }
         for change in exceptions where !change.cancelled {
             if let moved = change.start, insideTerm(change.day) != insideTerm(moved) {
-                errorMessage = "有一次调课跨过了新的学期边界，请先恢复这次调课再缩短学期。"
-                return false
+                throw AcademicEditError.movedAcrossBoundary
             }
         }
         content.exceptions = exceptions.filter { insideTerm($0.day) }
         content.courseTasks.removeAll { !kept.contains($0.courseID) }
-        guard !content.name.isEmpty, Self.isValid(content) else { errorMessage = "学期或作息数据不合法，未保存。"; return false }
+        guard !content.name.isEmpty, Self.isValid(content) else { throw AcademicEditError.invalid }
+        return content
+    }
+
+    @discardableResult
+    func applyAcademicSettings(termID: String, name: String, start: Date, weeks: Int, periods: [DemoPeriod]) -> Bool {
+        guard !storageReadOnly, termID == activeTermID, let original = termContents[termID] else {
+            errorMessage = storageIssue ?? "当前学期已切换，请重新打开学期设置。"; return false
+        }
+        let content: TermContent
+        do { content = try Self.validatedAcademicCandidate(original, name: name, start: start, weeks: weeks, periods: periods) }
+        catch { errorMessage = error.localizedDescription; return false }
+        guard original != content else { errorMessage = nil; return true }
         do { try backupBeforeReplacing() }
         catch { errorMessage = "无法保留修改前的副本，未保存：\(error.localizedDescription)"; return false }
         let saved = commitBatch {
             termContents[termID] = content
-            selectedWeek = min(weeks, max(1, selectedWeek))
+            selectedWeek = min(weeks, max(1, original.startDate != content.startDate ? currentWeek : selectedWeek))
         }
         if saved { errorMessage = nil }
         return saved
@@ -795,6 +841,13 @@ final class PreviewStore {
     func occurrences(in termID: String) -> [CourseOccurrence] {
         guard let content = termContents[termID] else { return [] }
         if let cached = occurrenceCache[termID] { return cached }
+        let result = Self.occurrences(in: content, termID: termID)
+        occurrenceCache[termID] = result
+        return result
+    }
+
+    /// Build the exact same dated lessons for an unsaved edit as for the calendar and notification engine.
+    static func occurrences(in content: TermContent, termID: String) -> [CourseOccurrence] {
         var result: [CourseOccurrence] = []
         for course in content.courses {
             let pattern = WeekPattern.infer(from: course.weeks, totalWeeks: content.totalWeeks)
@@ -835,7 +888,6 @@ final class PreviewStore {
             result[index].nextTitle = next.title
             result[index].nextRoom = next.room
         }
-        occurrenceCache[termID] = result
         return result
     }
     @discardableResult
@@ -940,7 +992,7 @@ final class PreviewStore {
     private var hasCloudContent: Bool {
         cloudSync.lastSyncedPayloadForComparison != nil || !milestones.isEmpty || termContents.count > 1
             || termContents.values.contains {
-                $0.name != "我的学期" || !$0.courses.isEmpty || !$0.exams.isEmpty || !$0.exceptions.isEmpty
+                $0.calendarConfirmed || $0.name != "我的学期" || !$0.courses.isEmpty || !$0.exams.isEmpty || !$0.exceptions.isEmpty
                     || $0.periods != Self.defaultPeriods || $0.totalWeeks != 20
             }
     }
@@ -1153,6 +1205,7 @@ final class PreviewStore {
         let snapshotLead = reminderMinutes
         let snapshotMilestones = milestones
         let examsByTerm = termContents.mapValues(\.exams)
+        let taskSnapshots = termContents.mapValues(\.courseTasks)
         let agendaTasks = Self.agendaTasks(from: termContents)
         let snapshotAppearance = appearance
         let courseRemindersEnabled = reminderPreview
@@ -1179,7 +1232,7 @@ final class PreviewStore {
             do {
                 try await CourseNotifications.shared.synchronize(courses: reminderItems, enabled: courseRemindersEnabled,
                     lead: snapshotLead, endEnabled: endRemindersEnabled, endLead: endReminderLead,
-                    milestones: snapshotMilestones, examsByTerm: examsByTerm)
+                    milestones: snapshotMilestones, examsByTerm: examsByTerm, tasksByTerm: taskSnapshots)
             } catch is CancellationError {} catch {
                 if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
@@ -1360,8 +1413,9 @@ final class PreviewStore {
             CourseException(id: UUID(uuidString: change.id) ?? UUID(), courseID: change.courseID,
                 day: change.day, cancelled: change.cancelled, start: change.start, end: change.end, room: change.room)
         }
-        let content = TermContent(name: term.name, startDate: ScheduleRules.calendar.startOfDay(for: term.startDate), totalWeeks: term.totalWeeks,
+        var content = TermContent(name: term.name, startDate: ScheduleRules.calendar.startOfDay(for: term.startDate), totalWeeks: term.totalWeeks,
             periods: periods, courses: courses, exceptions: exceptions, exams: term.exams, courseTasks: term.courseTasks)
+        content.calendarConfirmed = true
         guard isValid(content) else { throw CocoaError(.fileReadCorruptFile) }
         return content
     }
@@ -1424,7 +1478,7 @@ final class PreviewStore {
             errorMessage = "请填写学期名称，并选择第一周的周一。"
             return activeTermID
         }
-        let content = TermContent(
+        var content = TermContent(
             name: suggested,
             startDate: startDate,
             totalWeeks: weeks,
@@ -1432,6 +1486,7 @@ final class PreviewStore {
             courses: [],
             exceptions: []
         )
+        content.calendarConfirmed = true
         return commitBatch({
             termContents[id] = content
             if select {

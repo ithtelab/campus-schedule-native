@@ -129,8 +129,8 @@ private struct CourseLiveLines: View {
                 Text(content.detail)
                     .font(.subheadline.weight(.semibold))
                     .truncationMode(.middle).layoutPriority(1)
-                if content.phase != .ended && content.phase != .needsUpdate && !content.course.teacher.isEmpty {
-                    Text(content.course.teacher).font(.caption).foregroundStyle(.secondary)
+                if let teacher = content.teacher {
+                    Text(teacher).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .lineLimit(1).minimumScaleFactor(0.8)

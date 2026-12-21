@@ -353,7 +353,7 @@ struct ScheduleWidgetContent: View {
     private func story(for course: CourseOccurrence) -> InkWidgetStory {
         let active = course.start <= entry.date
         let room = CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认"
-        let teacher = course.teacher.isEmpty ? nil : course.teacher
+        let teacher = CourseDisplay.teacher(course.teacher)
         let sameDay = ScheduleRules.calendar.isDate(course.start, inSameDayAs: entry.date)
         if let old = change(course), !active {
             return InkWidgetStory(status: "临时换教室", headline: "改到 \(room)",
@@ -416,7 +416,7 @@ struct ScheduleWidgetContent: View {
     }
 
     private func followingRow(_ item: CourseOccurrence, overlap: Bool, large: Bool) -> some View {
-        let room = NowStatus.shorten(item.room)
+        let room = CourseDisplay.room(item.room).map(NowStatus.shorten) ?? ""
         let time = "\(day(item.start)) \(ScheduleRules.time(item.start))"
         let prefix = overlap ? "冲突" : change(item) != nil ? "改到" : ""
         return HStack(spacing: 5) {

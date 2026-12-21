@@ -40,13 +40,14 @@ public enum CourseSearch {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matched = trimmed.isEmpty ? courses : courses.filter { course in
             course.title.localizedCaseInsensitiveContains(trimmed)
-                || course.teacher.localizedCaseInsensitiveContains(trimmed)
-                || course.room.localizedCaseInsensitiveContains(trimmed)
+                || CourseDisplay.teacher(course.teacher)?.localizedCaseInsensitiveContains(trimmed) == true
+                || CourseDisplay.room(course.room)?.localizedCaseInsensitiveContains(trimmed) == true
         }
 
         // 同名同师同地点视为同一门课（可能分布在多个时段），合并成一条。
         let grouped = Dictionary(grouping: matched) { course in
-            GroupKey(title: course.title, teacher: course.teacher, room: course.room)
+            GroupKey(title: course.title, teacher: CourseDisplay.teacher(course.teacher) ?? "",
+                     room: CourseDisplay.room(course.room) ?? "")
         }
 
         let hits: [Hit] = grouped.compactMap { key, group in

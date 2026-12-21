@@ -2,7 +2,7 @@ import Foundation
 
 /// 通过 iCloud 键值存储在多台设备之间同步课表。
 ///
-/// 同步策略是「明确选择才启用」，与产品约定一致：未开启时完全不碰 iCloud。
+/// 同步和单次查看副本都由用户主动发起，查看不会建立同步连接。
 @MainActor
 final class CloudSync {
     static let shared = CloudSync()
@@ -107,6 +107,71 @@ final class CloudSync {
     var lastSyncedPayloadForComparison: Data? { lastSyncedPayload }
 
     // MARK: 远端读取
+
+    /// 只在预览期间保留。身份令牌不写进偏好或备份，基础同步版本也不随预览变化。
+    struct RestoreCopy {
+        let archive: ScheduleArchive
+        fileprivate let stamp: StampedPayload
+        fileprivate let identity: (any NSObjectProtocol)?
+    }
+
+    enum RestoreError: LocalizedError {
+        case missing, changed, needsConsent
+
+        var errorDescription: String? {
+            switch self {
+            case .missing: "暂时没有找到 iCloud 副本。刚换设备时，副本可能还在同步，请稍后再试。"
+            case .changed: "iCloud 副本已经更新，请取消预览，重新查看后再恢复。"
+            case .needsConsent: "iCloud 里的课表曾被删除后重建。请到「数据与同步」确认新副本，或选择备份文件。"
+            }
+        }
+    }
+
+    func readRestoreCopy() throws -> RestoreCopy {
+        let identity = FileManager.default.ubiquityIdentityToken
+        let stamp = try readRestoreStamp(identity: identity)
+        var archive = try ScheduleArchive.decoded(from: stamp.payload)
+        // 云端为比较内容会把导出时间归零，预览应显示实际写入时间。
+        archive.exportedAt = stamp.updatedAt
+        return RestoreCopy(archive: archive, stamp: stamp, identity: identity)
+    }
+
+    func verifyRestoreCopy(_ copy: RestoreCopy) throws {
+        guard try readRestoreStamp(identity: copy.identity) == copy.stamp else {
+            throw RestoreError.changed
+        }
+    }
+
+    private func readRestoreStamp(identity: (any NSObjectProtocol)?) throws -> StampedPayload {
+        // iCloud 云盘关闭时键值存储仍可能可用，此时预览页同时监听系统账户切换通知。
+        @MainActor func sameAccount() -> Bool {
+            guard !accountChanged else { return false }
+            let current = FileManager.default.ubiquityIdentityToken
+            guard let identity else { return current == nil }
+            guard let current else { return false }
+            return identity.isEqual(current)
+        }
+        guard sameAccount() else { throw CloudSyncError.accountChanged }
+        // requestSync() 会记住账户；单次恢复不应授权、写入或重置任何同步状态。
+        guard store.synchronize() else { throw CloudSyncError.unavailable }
+        guard sameAccount() else { throw CloudSyncError.accountChanged }
+        guard let data = store.data(forKey: Key.stamped) else {
+            guard canUseRemote(nil), deletionGeneration == nil else { throw CloudSyncError.cloudCopyRemoved }
+            throw RestoreError.missing
+        }
+        guard data.count <= CloudSyncPlan.maximumPayloadBytes else {
+            throw CloudSyncError.payloadTooLarge(data.count, CloudSyncPlan.maximumPayloadBytes)
+        }
+        guard let stamp = try? JSONDecoder().decode(StampedPayload.self, from: data) else {
+            throw CloudSyncError.decodeFailed
+        }
+        guard isCurrent(stamp), !stamp.isDeletion else {
+            throw CloudSyncError.cloudCopyRemoved
+        }
+        guard canUseRemote(stamp) else { throw RestoreError.needsConsent }
+        guard sameAccount() else { throw CloudSyncError.accountChanged }
+        return stamp
+    }
 
     /// 读取云端内容。数据损坏时返回 nil 并保留错误，避免把坏数据当成「云端为空」。
     private func remoteStamp() -> StampedPayload? {

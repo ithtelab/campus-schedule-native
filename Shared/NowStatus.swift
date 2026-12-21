@@ -60,13 +60,11 @@ public enum NowStatus {
         switch phase {
         case .inClass(_, let room, let minutes):
             let left = minutes <= 0 ? "即将下课" : "还有 \(minutes) 分钟下课"
-            let place = shorten(room)
-            return place.isEmpty ? left : "\(place) · \(left)"
+            return CourseDisplay.details([CourseDisplay.room(room).map(shorten), left])
         case .upcoming(_, let room, let minutes, let startsAt):
             // 半小时内用「N 分钟后」更直观，更远时给出具体时间。
             let until = minutes <= soonWindowMinutes ? "\(minutes) 分钟后" : "\(startsAt) 开始"
-            let place = shorten(room)
-            return place.isEmpty ? until : "\(place) · \(until)"
+            return CourseDisplay.details([CourseDisplay.room(room).map(shorten), until])
         case .finished, .none:
             return nil
         }

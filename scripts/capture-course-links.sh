@@ -39,6 +39,9 @@ elif [[ "${CAMPUS_UI_FOCUS:-full}" == appearance-check ]]; then
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == release-check ]]; then
   tests=(
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testReleaseStartsEmptyAndHasPrivacyPolicy
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunStudentCanCalibrateAndAddCourse
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunDarkRestoreAndBackPreserveEmptyTerm
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFirstRunLargeTextAndReducedMotion
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testInkEmptyTodayOffersBothCourseActions
   )
 elif [[ "${CAMPUS_UI_FOCUS:-full}" == campus-style ]]; then

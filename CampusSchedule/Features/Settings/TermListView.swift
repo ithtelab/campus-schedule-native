@@ -104,7 +104,6 @@ struct TermListView: View {
 private struct NewTermView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @State private var name = ""
     @State private var start = Date()
     @State private var weeks = 20
@@ -112,13 +111,12 @@ private struct NewTermView: View {
     @State private var newTermID: String?
     @State private var importCourses = false
     @State private var addCourse = false
-    @State private var requesting = false
-    @State private var permission: CourseNotifications.Status.Permission?
     @State private var message: String?
 
     private var isMonday: Bool { ScheduleRules.calendar.component(.weekday, from: start) == 2 }
 
     var body: some View {
+        @Bindable var settings = store
         NavigationStack {
             Form {
                 if let newTermID {
@@ -131,18 +129,20 @@ private struct NewTermView: View {
                         Button("手动添加", systemImage: "plus") { addCourse = true }
                             .accessibilityIdentifier("new-term.add-course")
                     }
-                    Section("提醒与组件") {
-                        if permission == .denied {
-                            Button("在系统设置开启通知", systemImage: "bell.slash") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    Section {
+                        Toggle("所有学期的上课提醒", isOn: $settings.reminderPreview)
+                            .tint(DesignSystem.switchTint)
+                            .accessibilityIdentifier("new-term.reminders")
+                            .disabled(store.storageReadOnly)
+                    } header: {
+                        Text("提醒与组件")
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if settings.reminderPreview || settings.endReminder {
+                                NotificationPermissionPrompt()
                             }
-                        } else if store.reminderPreview && (permission == .allowed || permission == .quiet) {
-                            Label("上课提醒已开启", systemImage: "bell")
-                        } else {
-                            Button("开启上课提醒", systemImage: "bell") { enableReminders() }.disabled(requesting)
+                            Text("长按桌面进入编辑，搜索「课间册」即可添加组件。")
                         }
-                        Text("长按桌面进入编辑，搜索「课间册」即可添加组件。")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else {
                     Section("学期信息") {
@@ -176,9 +176,6 @@ private struct NewTermView: View {
             }
             .sheet(isPresented: $importCourses) { ImportView() }
             .sheet(isPresented: $addCourse) { CourseEditorView(targetTermID: newTermID) }
-            .task(id: newTermID) {
-                if newTermID != nil { permission = await CourseNotifications.shared.status().permission }
-            }
         }
         .environment(\.timeZone, ScheduleRules.calendar.timeZone)
     }
@@ -188,17 +185,5 @@ private struct NewTermView: View {
         let id = store.addTerm(name: name, start: start, totalWeeks: weeks, reusePeriods: reusePeriods, select: true)
         if id == previous { message = store.errorMessage ?? "未能新建学期，请稍后重试。" }
         else { message = nil; newTermID = id }
-    }
-
-    private func enableReminders() {
-        requesting = true
-        Task { @MainActor in
-            defer { requesting = false }
-            do {
-                if try await CourseNotifications.shared.authorize() { store.reminderPreview = true; message = nil }
-                else { message = "通知权限未开启，可在 iOS 设置中允许课间册发送通知。" }
-            } catch { message = error.localizedDescription }
-            permission = await CourseNotifications.shared.status().permission
-        }
     }
 }

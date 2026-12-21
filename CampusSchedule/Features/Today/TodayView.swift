@@ -132,7 +132,9 @@ struct TodayView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("待办总览", systemImage: "checklist") { showingTaskOverview = true }
-                    Button("添加课程", systemImage: "plus") { showingEditor = true }.disabled(store.storageReadOnly)
+                    Button("添加课程", systemImage: "plus") {
+                        if !store.beginCalendarIfNeeded(.manual, in: termID) { showingEditor = true }
+                    }.disabled(store.storageReadOnly)
                 }
             }
             .sheet(item: $detail) { selected in
@@ -312,10 +314,12 @@ struct TodayView: View {
             layout {
                 Button("导入课表") {
                     if termID != store.activeTermID { store.selectTerm(termID) }
-                    showingImport = true
+                    if !store.beginCalendarIfNeeded(.school) { showingImport = true }
                 }
                 .buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(DesignSystem.inverse)
-                Button("手动添加") { showingEditor = true }.buttonStyle(.bordered)
+                Button("手动添加") {
+                    if !store.beginCalendarIfNeeded(.manual, in: termID) { showingEditor = true }
+                }.buttonStyle(.bordered)
             }
             .controlSize(.regular).buttonBorderShape(.capsule).disabled(store.storageReadOnly)
             .padding(.horizontal, 16).padding(.bottom, 22)

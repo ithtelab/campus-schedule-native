@@ -208,8 +208,8 @@ struct CourseDetailView: View {
         let slot = "\(CourseSearch.weekdayName(original.weekday)) · \(original.startTime)–\(original.endTime)"
         LabeledContent("时间", value: slot)
         LabeledContent("地点", value: CourseLivePlan.knownRoom(original.room) ?? "地点待确认")
-        if !original.teacher.isEmpty && original.teacher != "教师待定" {
-            LabeledContent("教师", value: original.teacher)
+        if let teacher = CourseDisplay.teacher(original.teacher) {
+            LabeledContent("教师", value: teacher)
         }
         LabeledContent("周次", value: weeks)
     }
@@ -315,6 +315,14 @@ struct CourseExceptionView: View {
     @State private var end = Date()
     @State private var room = ""
     @State private var saveError: String?
+    @State private var pendingReview: AdjustmentReview?
+
+    private struct AdjustmentReview {
+        let original: PreviewStore.TermContent
+        let adjustment: CourseException
+        let deleting: Bool
+        let conflicts: [ScheduleConflict]
+    }
 
     private enum Adjustment: String, CaseIterable, Identifiable {
         case reschedule = "调课"
@@ -359,6 +367,12 @@ struct CourseExceptionView: View {
         })
     }
 
+    private func examConflicts(start: Date, end: Date, previous: CourseOccurrence?) -> [ScheduleConflict] {
+        let overlaps = ScheduleConflicts.overlaps(start: start, end: end, courses: [], exams: store.exams(in: termID))
+        return ScheduleConflicts.newOverlaps(overlaps, start: start, end: end,
+                                              previousStart: previous?.start, previousEnd: previous?.end)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -393,6 +407,7 @@ struct CourseExceptionView: View {
                             Text(validationMessage)
                         } else {
                             Text("只调整选中的这一次课，其他周照常。")
+                            ScheduleConflictWarning(conflicts: examConflicts(start: start, end: end, previous: chosen))
                         }
                     }
                 }
@@ -441,6 +456,20 @@ struct CourseExceptionView: View {
                 if chosen == nil { selectedID = "" }
             }
             .onChange(of: selectedID) { _, _ in load() }
+            .alert("与考试时间重叠", isPresented: Binding(
+                get: { pendingReview != nil }, set: { if !$0 { pendingReview = nil } }
+            ), presenting: pendingReview) { review in
+                Button(review.deleting ? "仍然恢复" : "仍然保存") {
+                    guard review.original == store.termContents[termID] else {
+                        saveError = "本学期的安排已更新，请重新确认。"
+                        return
+                    }
+                    persist(review.adjustment, deleting: review.deleting)
+                }
+                Button("返回修改", role: .cancel) {}
+            } message: { review in
+                ScheduleConflictWarning.message(for: review.conflicts)
+            }
             .alert("未能更新课程", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
                 Button("好", role: .cancel) {}
             } message: { Text(saveError ?? "") }
@@ -457,7 +486,7 @@ struct CourseExceptionView: View {
         guard let chosen else { return }
         start = chosen.start
         end = chosen.end
-        room = chosen.room
+        room = CourseDisplay.room(chosen.room) ?? ""
     }
 
     private func saveSelection() {
@@ -477,6 +506,32 @@ struct CourseExceptionView: View {
     }
 
     private func save(_ adjustment: CourseException, deleting: Bool = false) {
+        // 恢复停课时没有当前课次；直接取原定日期与原课程时间检查。
+        if deleting || !adjustment.cancelled {
+            guard let content = store.termContents[termID],
+                  let current = content.courses.first(where: { $0.id == adjustment.courseID }),
+                  let from = deleting ? ScheduleRules.date(day: adjustment.day, time: current.startTime) : adjustment.start,
+                  let to = deleting ? ScheduleRules.date(day: adjustment.day, time: current.endTime) : adjustment.end else {
+                saveError = "未找到这次课的时间，请重新打开课程。"
+                return
+            }
+            let day = ScheduleRules.calendar.startOfDay(for: adjustment.day)
+            let id = "\(current.id):\(Int(day.timeIntervalSince1970))"
+            let schedule = store.occurrences(in: termID)
+            if let other = ScheduleRules.newConflict(in: schedule, replacing: id, start: from, end: to) {
+                saveError = "时间与「\(other.title)」\(store.time(other.start))–\(store.time(other.end)) 重叠。"
+                return
+            }
+            let conflicts = examConflicts(start: from, end: to, previous: schedule.first { $0.id == id })
+            if !conflicts.isEmpty {
+                pendingReview = .init(original: content, adjustment: adjustment, deleting: deleting, conflicts: conflicts)
+                return
+            }
+        }
+        persist(adjustment, deleting: deleting)
+    }
+
+    private func persist(_ adjustment: CourseException, deleting: Bool) {
         guard store.updateCourseException(adjustment, termID: termID, deleting: deleting) else {
             saveError = store.errorMessage ?? "请检查这门课程是否仍在该学期。"
             return

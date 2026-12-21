@@ -44,9 +44,7 @@ enum CourseLivePlan {
     }
 
     static func knownRoom(_ value: String?) -> String? {
-        guard let room = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !["", "地点待定", "地点待确认", "待定", "待确认", "未设置"].contains(room) else { return nil }
-        return room
+        CourseDisplay.room(value)
     }
 
     /// 课前可直接找教室；不截取长地点的末尾，以免丢掉教学楼。
@@ -127,6 +125,10 @@ struct CourseLivePresentation: Equatable, Sendable {
 
     var originalRoom: String? { CourseLivePlan.changedFrom(course) }
     var room: String { CourseLivePlan.knownRoom(course.room).map(NowStatus.shorten) ?? "地点待确认" }
+    var teacher: String? {
+        guard phase == .upcoming || phase == .inClass else { return nil }
+        return CourseDisplay.teacher(course.teacher)
+    }
     var title: String {
         let value = course.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? "本次课程" : value
@@ -166,7 +168,7 @@ struct CourseLivePresentation: Equatable, Sendable {
         var fragments = [headline, detail]
         switch phase {
         case .upcoming, .inClass:
-            fragments.append(contentsOf: [course.teacher, timeRange, note ?? ""])
+            fragments.append(contentsOf: [teacher ?? "", timeRange, note ?? ""])
         case .ended: fragments.append("已下课")
         case .needsUpdate: fragments.append("信息待更新")
         }

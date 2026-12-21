@@ -219,7 +219,9 @@ struct SettingsView: View {
                 Button("全部学期", systemImage: "square.stack") { terms = true }
             }
             Section {
-                Button("导入课表", systemImage: "square.and.arrow.down") { importing = true }
+                Button("导入课表", systemImage: "square.and.arrow.down") {
+                    if !store.beginCalendarIfNeeded(.school) { importing = true }
+                }
                     .disabled(store.storageReadOnly)
                 NavigationLink(value: SettingsRoute.calendarExport) {
                     Label("导出到日历", systemImage: "calendar.badge.plus")

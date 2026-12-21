@@ -1,0 +1,336 @@
+import SwiftUI
+
+/// Keep edits local until the user chooses how to add courses. The semester may have
+/// changed while we were looking at the clock editor (for example, via iCloud).
+struct FirstRunCalibration: View {
+    let teaching: Bool
+    let preferredAction: FirstRunView.Action?
+    let onAction: (FirstRunView.Action) -> Void
+
+    @Environment(PreviewStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var sourceID: String
+    @State private var original: PreviewStore.TermContent
+    @State private var start: Date
+    @State private var weeks: Int
+    @State private var periods: [DemoPeriod]
+    @State private var hiddenPeriods: [DemoPeriod] = []
+    @State private var openedImport = false
+    @State private var issue: String?
+
+    init(termID: String, term: PreviewStore.TermContent, teaching: Bool,
+         preferredAction: FirstRunView.Action? = nil, onAction: @escaping (FirstRunView.Action) -> Void) {
+        self.teaching = teaching
+        self.preferredAction = preferredAction
+        self.onAction = onAction
+        _sourceID = State(initialValue: termID)
+        _original = State(initialValue: term)
+        _start = State(initialValue: Self.monday(of: term.startDate))
+        _weeks = State(initialValue: term.totalWeeks)
+        _periods = State(initialValue: term.periods)
+    }
+
+    private var hasRecords: Bool {
+        !original.courses.isEmpty || !original.exams.isEmpty ||
+        !original.exceptions.isEmpty || !original.courseTasks.isEmpty
+    }
+
+    private var changed: Bool {
+        store.activeTermID != sourceID || store.termContents[sourceID] != original
+    }
+
+    private static func monday(of date: Date) -> Date {
+        let calendar = ScheduleRules.calendar
+        let day = calendar.startOfDay(for: date)
+        let offset = (calendar.component(.weekday, from: day) + 5) % 7
+        return calendar.date(byAdding: .day, value: -offset, to: day) ?? day
+    }
+
+    private var week: Int { ScheduleRules.week(on: store.now, semesterStart: start) }
+
+    private var weekLabel: String {
+        if week < 1 { return "还没开学" }
+        if week > weeks { return "学期已结束" }
+        return "第 \(week) 周"
+    }
+
+    private var todayLabel: String {
+        let calendar = ScheduleRules.calendar
+        let date = store.now
+        let day = "\(calendar.component(.month, from: date)) 月 \(calendar.component(.day, from: date)) 日"
+        if week < 1 {
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: start).day ?? 0
+            return "今天 \(day) · 距开学还有 \(days) 天"
+        }
+        if week > weeks { return "今天 \(day) · 可重新选择第一周" }
+        return "今天 \(day) · 本周是" + (week.isMultiple(of: 2) ? "双周" : "单周")
+    }
+
+    private var selectedWeek: Binding<Int> {
+        Binding {
+            min(weeks, max(1, week))
+        } set: { value in
+            let monday = Self.monday(of: store.now)
+            start = ScheduleRules.calendar.date(byAdding: .day, value: (1 - value) * 7, to: monday) ?? monday
+            issue = nil
+        }
+    }
+
+    private var periodCount: Binding<Int> {
+        Binding {
+            periods.count
+        } set: { count in
+            // Stepping down then back up should restore e.g. the original evening break.
+            let available = periods + hiddenPeriods
+            guard let next = DemoPeriod.extending(available, to: count) else {
+                issue = "今天放不下更多节次了，请先把最后一节的时间往前调。"
+                return
+            }
+            hiddenPeriods = Array(available.dropFirst(count))
+            periods = next
+            issue = nil
+        }
+    }
+
+    private var validation: String? {
+        if let problem = store.storageIssue { return problem }
+        if changed { return "这个学期刚有变动，请返回再打开，以免覆盖新内容。" }
+        guard !hasRecords else { return nil }
+        if let index = periods.indices.first(where: { PeriodTimeRow.error(at: $0, in: periods) != nil }) {
+            return "第 \(index + 1) 节时间有误，请点「每节课的时间」调整。"
+        }
+        return nil
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if hasRecords {
+                    existingTerm
+                } else {
+                    academicWeek
+                    schoolDay
+                }
+                if let problem = validation ?? issue {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(DesignSystem.inkTitle)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("firstRun.issue")
+                }
+                VStack(spacing: 10) {
+                    if preferredAction != .addManually {
+                        let title = preferredAction == .importSchedule ? "确认并导入" : (teaching ? "导入授课模板" : "导入课表")
+                        action(title, primary: true) { proceed(.importSchedule) }
+                            .accessibilityIdentifier("firstRun.import")
+                    }
+                    if preferredAction != .importSchedule {
+                        let title = preferredAction == .addManually ? "确认并手动添加" : (teaching ? "手动添加授课" : "手动添加")
+                        action(title, primary: preferredAction == .addManually) { proceed(.addManually) }
+                            .accessibilityIdentifier("firstRun.manual")
+                    }
+                }
+                .disabled(validation != nil)
+                .opacity(validation == nil ? 1 : 0.55)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(maxWidth: 530)
+            .frame(maxWidth: .infinity)
+        }
+        .foregroundStyle(DesignSystem.inkTitle)
+        .onChange(of: store.termContents[sourceID]) { _, term in
+            acceptAppendedPeriods(from: term)
+        }
+    }
+
+    /// The import preview saves additional time slots independently. Cancelling
+    /// that import must retain them, while unrelated edits still stop this draft.
+    private func acceptAppendedPeriods(from term: PreviewStore.TermContent?) {
+        guard openedImport, !hasRecords, sourceID == store.activeTermID, let term,
+              start == original.startDate, weeks == original.totalWeeks, periods == original.periods,
+              term.periods.count > periods.count, term.periods.starts(with: periods) else { return }
+        var extended = original
+        extended.periods = term.periods
+        guard extended == term else { return }
+        original = term
+        periods = term.periods
+        hiddenPeriods = []
+        issue = nil
+    }
+
+    private var existingTerm: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(original.name).font(.title2.bold())
+            Text("\(weekLabel) · 共 \(weeks) 周")
+            Text("每天 \(periods.count) 节 · \(timeRange)")
+                .monospacedDigit()
+            Divider()
+            Text("这里沿用已有的学期安排。如需调整，请到「设置 → 课表管理 → 学期与作息」。")
+                .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23, style: .continuous))
+    }
+
+    private var academicWeek: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("今天是第几周？")
+                .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(todayLabel).font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("firstRun.today")
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+            layout {
+                Menu {
+                    ForEach(1...weeks, id: \.self) { value in
+                        Button("第 \(value) 周") { selectedWeek.wrappedValue = value }
+                            .accessibilityIdentifier("firstRun.week.\(value)")
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Text(weekLabel).font(.title.bold()).monospacedDigit()
+                        Image(systemName: "chevron.down").font(.subheadline.bold())
+                    }
+                    .foregroundStyle(DesignSystem.inkTitle)
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("选择当前教学周")
+                .accessibilityValue(weekLabel)
+                .accessibilityIdentifier("firstRun.chooseWeek")
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 5) }
+                if (1...weeks).contains(week) {
+                    Stepper("调整当前教学周", value: selectedWeek, in: 1...weeks)
+                        .labelsHidden().accessibilityValue(weekLabel)
+                        .accessibilityIdentifier("firstRun.week")
+                } else {
+                    Button("本周开学") { selectedWeek.wrappedValue = 1 }
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("firstRun.thisWeek")
+                }
+            }
+            Divider()
+            Stepper("学期共 \(weeks) 周", value: $weeks, in: 1...53)
+                .accessibilityIdentifier("firstRun.weeks")
+            Divider()
+            let picker = DatePicker("第一周周一", selection: Binding(get: { start }, set: { start = Self.monday(of: $0) }),
+                                    displayedComponents: .date)
+                .datePickerStyle(.compact)
+                .accessibilityIdentifier("firstRun.start")
+            if typeSize.isAccessibilitySize {
+                Text("第一周周一")
+                picker.labelsHidden()
+            } else {
+                picker
+            }
+            Text("也可以直接选开学日期，自动对齐到当周周一。")
+                .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23, style: .continuous))
+    }
+
+    private var timeRange: String {
+        guard let first = periods.first, let last = periods.last else { return "暂无作息" }
+        return "\(first.start) – \(last.end)"
+    }
+
+    private var timePreview: String? {
+        guard validation == nil else { return nil }
+        if !(1...weeks).contains(week), let first = periods.first {
+            return "按这份作息，第一节 \(first.start) 上课，\(first.end) 下课。"
+        }
+        let now = ScheduleRules.time(store.now)
+        if let current = periods.first(where: { $0.start <= now && now < $0.end }) {
+            return "按这份作息，\(now) 在第 \(current.id) 节内，\(current.end) 下课。"
+        }
+        if let next = periods.first(where: { $0.start > now }) {
+            return "现在 \(now)，第 \(next.id) 节 \(next.start) 开始。"
+        }
+        return "现在 \(now)，已过今天的最后一节。"
+    }
+
+    private var schoolDay: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Stepper("每天 \(periods.count) 节", value: periodCount, in: PreviewStore.supportedPeriodRange)
+                .font(.headline)
+                .accessibilityIdentifier("firstRun.periodCount")
+            Divider()
+            NavigationLink {
+                Form {
+                    Section {
+                        ForEach(periods.indices, id: \.self) { index in
+                            PeriodTimeRow(index: index, periods: $periods)
+                        }
+                    } footer: {
+                        Text("按学校的作息填写，课间和午休可以留空。")
+                    }
+                }
+                .navigationTitle("每节课的时间")
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                HStack {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text("每节课的时间").fixedSize()
+                            Spacer(minLength: 6)
+                            Text(timeRange).monospacedDigit().fixedSize().foregroundStyle(DesignSystem.inkNote)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("每节课的时间")
+                            Text(timeRange).monospacedDigit().foregroundStyle(DesignSystem.inkNote)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Image(systemName: "chevron.right").font(.footnote.bold())
+                        .foregroundStyle(DesignSystem.inkNote)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(DesignSystem.inkTitle)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .accessibilityIdentifier("firstRun.periods")
+            if let timePreview {
+                Label(timePreview, systemImage: "clock")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(DesignSystem.inkNote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("firstRun.timePreview")
+            }
+        }
+        .padding(18)
+        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23, style: .continuous))
+        .onChange(of: periods) { _, _ in issue = nil }
+    }
+
+    private func action(_ title: String, primary: Bool, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(primary ? DesignSystem.inverse : DesignSystem.inkTitle)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(primary ? DesignSystem.inkTitle : DesignSystem.inkCard, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(CampusPressStyle())
+    }
+
+    private func proceed(_ action: FirstRunView.Action) {
+        guard validation == nil else { return }
+        if !hasRecords {
+            guard store.applyAcademicSettings(termID: sourceID, name: original.name,
+                                              start: start, weeks: weeks, periods: periods) else {
+                issue = store.errorMessage ?? "没有保存成功，请检查学期与作息。"
+                return
+            }
+            // A cancelled import or editor may reveal this same view again.
+            if let saved = store.termContents[sourceID] { original = saved }
+            store.selectedWeek = min(store.totalWeeks, max(1, store.currentWeek))
+        }
+        openedImport = action == .importSchedule
+        onAction(action)
+    }
+}

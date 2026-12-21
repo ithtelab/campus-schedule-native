@@ -63,7 +63,7 @@ struct ExamListView: View {
             }
         }
         .sheet(item: $editing) { selection in
-            ExamEditorView(exam: selection.exam, isNew: selection.isNew) { exam in
+            ExamEditorView(exam: selection.exam, termID: selection.termID, isNew: selection.isNew) { exam in
                 guard isCurrent(selection) else { return "考试或学期已更新，请重新打开。" }
                 guard store.updateExam(exam, termID: selection.termID) else {
                     return store.errorMessage ?? "无法保存这场考试。"
@@ -207,24 +207,38 @@ private struct ExamEditorView: View {
     @Environment(PreviewStore.self) private var store
     @State private var draft: Exam
     @State private var reminders: ExamReminders
+    let original: Exam
+    let termID: String
     let isNew: Bool
     let onSave: (Exam) -> String?
     let onCancel: () -> Void
 
-    init(exam: Exam, isNew: Bool, onSave: @escaping (Exam) -> String?, onCancel: @escaping () -> Void) {
+    init(exam: Exam, termID: String, isNew: Bool, onSave: @escaping (Exam) -> String?, onCancel: @escaping () -> Void) {
         _draft = State(initialValue: exam)
         _reminders = State(initialValue: exam.reminders ?? ExamReminders())
+        self.original = exam
+        self.termID = termID
         self.isNew = isNew
         self.onSave = onSave
         self.onCancel = onCancel
     }
 
     var body: some View {
-        let alerts = ExamPlan.reminders(for: cleanedExam, termID: store.activeTermID, now: store.now)
+        let alerts = ExamPlan.reminders(for: cleanedExam, termID: termID, now: store.now)
+        let previous = isNew ? [] : ExamPlan.reminders(for: original, termID: termID, now: store.now)
+        let askOnSave = alerts.contains { alert in !previous.contains { $0.id == alert.id } }
+        let overlaps = timeConflicts
+        let needsReview = newConflicts(in: overlaps)
         EventEditorForm(title: isNew ? "添加考试" : "编辑考试",
                         validationError: ExamPlan.validate(draft).errorDescription,
-                        requestsNotification: !alerts.isEmpty,
-                        onSave: { onSave(cleanedExam) }, onCancel: onCancel) {
+                        requestsNotification: askOnSave,
+                        timeConflicts: needsReview,
+                        onSave: {
+                            guard needsReview == newConflicts(in: timeConflicts) else {
+                                return "课表或考试安排已更新，请重新确认重叠时间。"
+                            }
+                            return onSave(cleanedExam)
+                        }, onCancel: onCancel) {
             Section {
                 TextField("考试科目", text: $draft.courseTitle).accessibilityIdentifier("exam.title")
                 DatePicker("日期", selection: $draft.date, displayedComponents: .date)
@@ -233,8 +247,8 @@ private struct ExamEditorView: View {
             } header: { Text("基本信息") } footer: {
                 if let a = ExamPlan.startDate(draft), let b = ExamPlan.endDate(draft), a >= b {
                     Text("结束时间必须晚于开始时间。").foregroundStyle(.red)
-                } else if let overlappingTitle {
-                    Label("与「\(overlappingTitle)」时间重叠，确认后仍可保存。", systemImage: "exclamationmark.triangle")
+                } else {
+                    ScheduleConflictWarning(conflicts: overlaps)
                 }
             }
             Section("考场") {
@@ -250,6 +264,9 @@ private struct ExamEditorView: View {
             } header: { Text("考试提醒") } footer: {
                 if reminders.isEnabled {
                     Text(eventReminderSummary(alerts.map(\.date), now: store.now))
+                    if !alerts.isEmpty && !store.isPreview {
+                        NotificationPermissionPrompt(askOnSave: askOnSave)
+                    }
                 }
             }
         }
@@ -271,13 +288,16 @@ private struct ExamEditorView: View {
                        set: { time.wrappedValue = ScheduleRules.time($0) })
     }
 
-    private var overlappingTitle: String? {
-        guard let start = ExamPlan.startDate(draft), let end = ExamPlan.endDate(draft) else { return nil }
-        return store.exams.first { other in
-            guard other.id != draft.id,
-                  let otherStart = ExamPlan.startDate(other), let otherEnd = ExamPlan.endDate(other) else { return false }
-            return start < otherEnd && otherStart < end
-        }?.courseTitle
+    private var timeConflicts: [ScheduleConflict] {
+        guard let start = ExamPlan.startDate(draft), let end = ExamPlan.endDate(draft) else { return [] }
+        return ScheduleConflicts.overlaps(start: start, end: end, courses: store.occurrences(in: termID),
+                                          exams: store.exams(in: termID), excludingExamID: draft.id)
+    }
+
+    private func newConflicts(in overlaps: [ScheduleConflict]) -> [ScheduleConflict] {
+        guard !isNew, let start = ExamPlan.startDate(draft), let end = ExamPlan.endDate(draft) else { return overlaps }
+        return ScheduleConflicts.newOverlaps(overlaps, start: start, end: end,
+            previousStart: ExamPlan.startDate(original), previousEnd: ExamPlan.endDate(original))
     }
 }
 
@@ -373,10 +393,14 @@ struct EventEditorForm<Content: View>: View {
     @State private var checking = false
     @State private var permissionDenied = false
     @State private var errorText: String?
+    @State private var pendingConflicts: [ScheduleConflict]?
+    @State private var approvedConflicts: [ScheduleConflict] = []
 
     let title: String
     let validationError: String?
     let requestsNotification: Bool
+    var timeConflicts: [ScheduleConflict] = []
+    var saveDisabled = false
     let onSave: () -> String?
     let onCancel: () -> Void
     @ViewBuilder let content: () -> Content
@@ -396,9 +420,10 @@ struct EventEditorForm<Content: View>: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("保存", action: save).fontWeight(.semibold)
-                            .disabled(checking || store.storageReadOnly)
+                            .disabled(checking || store.storageReadOnly || saveDisabled)
                     }
                 }
+                .confirmingScheduleConflicts($pendingConflicts) { approved in save(approved: approved) }
                 .alert("通知权限未开启", isPresented: $permissionDenied) {
                     Button("仍然保存", action: persist)
                     Button("打开设置") {
@@ -416,8 +441,14 @@ struct EventEditorForm<Content: View>: View {
     }
 
     private func save() {
-        guard !checking else { return }
+        save(approved: [])
+    }
+
+    private func save(approved: [ScheduleConflict]) {
+        guard !checking, !saveDisabled, !store.storageReadOnly else { return }
         if let validationError { errorText = validationError; return }
+        if !timeConflicts.isEmpty && approved != timeConflicts { pendingConflicts = timeConflicts; return }
+        approvedConflicts = timeConflicts
         guard requestsNotification && !store.isPreview else { persist(); return }
         checking = true
         Task { @MainActor in
@@ -431,5 +462,12 @@ struct EventEditorForm<Content: View>: View {
         }
     }
 
-    private func persist() { errorText = onSave() }
+    private func persist() {
+        guard !saveDisabled, !store.storageReadOnly else { return }
+        guard approvedConflicts == timeConflicts else {
+            errorText = "安排已更新，请重新确认后保存。"
+            return
+        }
+        errorText = onSave()
+    }
 }

@@ -27,6 +27,10 @@ struct ReminderSettingsView: View {
     @State private var permissionError: String?
     @State private var allowsActivities = true
 
+    private var nextNotification: Date? {
+        [status?.nextCourseReminder, status?.nextTaskReminder].compactMap { $0 }.min()
+    }
+
     var body: some View {
         @Bindable var settings = store
         Form {
@@ -85,8 +89,8 @@ struct ReminderSettingsView: View {
         .navigationTitle("提醒与实时活动")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: phase) { await monitorStatus() }
-        .task(id: status?.nextCourseReminder) {
-            guard let next = status?.nextCourseReminder else { return }
+        .task(id: nextNotification) {
+            guard let next = nextNotification else { return }
             try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow) + 1))
             guard !Task.isCancelled else { return }
             await refreshStatus()
@@ -109,11 +113,9 @@ struct ReminderSettingsView: View {
             case .needsRequest:
                 LabeledContent("系统通知", value: "尚未授权")
                     .accessibilityIdentifier("settings.notification.status")
-                if store.reminderPreview || store.endReminder {
-                    Button("允许发送通知", systemImage: "bell", action: requestPermission)
-                        .disabled(requesting || store.storageReadOnly)
-                        .accessibilityIdentifier("settings.reminder.permission")
-                }
+                Button("允许发送通知", systemImage: "bell", action: requestPermission)
+                    .disabled(requesting || store.storageReadOnly)
+                    .accessibilityIdentifier("settings.reminder.permission")
             case .denied:
                 LabeledContent("系统通知", value: "未允许")
                     .accessibilityIdentifier("settings.notification.status")
@@ -138,10 +140,18 @@ struct ReminderSettingsView: View {
                     }
                     .accessibilityIdentifier("settings.reminder.next")
                 }
+                if let next = status.nextTaskReminder {
+                    LabeledContent("下次待办提醒") {
+                        Text(next, format: .dateTime.month().day().hour().minute()).monospacedDigit()
+                    }
+                    .accessibilityIdentifier("settings.reminder.next-task")
+                }
             }
         } footer: {
             if let error = permissionError ?? status.scheduleError {
                 Label(error, systemImage: "exclamationmark.circle")
+            } else if status.permission == .needsRequest || status.permission == .denied {
+                Text("允许发送通知后，才能收到系统提醒。关闭上课提醒不影响单独设置的待办、考试和纪念事件。")
             }
         }
     }
@@ -171,7 +181,7 @@ struct ReminderSettingsView: View {
 
     private func requestPermission() {
         guard !requesting, !store.isPreview, !store.storageReadOnly,
-              status?.permission == .needsRequest, store.reminderPreview || store.endReminder else { return }
+              status?.permission == .needsRequest else { return }
         requesting = true
         permissionError = nil
         Task { @MainActor in
@@ -182,6 +192,83 @@ struct ReminderSettingsView: View {
                 }
             } catch { permissionError = error.localizedDescription }
             await refreshStatus()
+        }
+    }
+}
+
+/// 仅在用户选择了需要通知的功能后出现。查看页面不自动申请权限。
+/// 使用 EventEditorForm 的页面可由保存动作申请，避免在同一页出现两个授权入口。
+struct NotificationPermissionPrompt: View {
+    @Environment(PreviewStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    @State private var permission: CourseNotifications.Status.Permission?
+    @State private var requesting = false
+    @State private var errorText: String?
+    var askOnSave = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let permission {
+                switch permission {
+                case .needsRequest:
+                    if askOnSave {
+                        Text("保存时可允许发送通知。暂不开启也能保存。")
+                    } else {
+                        Text("系统通知尚未开启，提醒暂时无法送达。")
+                        action("允许发送通知", icon: "bell", perform: request)
+                            .accessibilityIdentifier("notifications.request")
+                            .disabled(requesting || store.storageReadOnly)
+                    }
+                case .denied, .quiet:
+                    Text(permission == .denied ? "系统通知已关闭，提醒设置会保留。" : "系统会静默送达通知。")
+                    action("打开通知设置", icon: "gear") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                    .accessibilityIdentifier("notifications.open-settings")
+                case .allowed:
+                    EmptyView()
+                }
+            }
+            if let errorText { Text(errorText).foregroundStyle(.red) }
+        }
+        .font(.footnote)
+        .multilineTextAlignment(.leading)
+        .task(id: phase) {
+            guard phase == .active, !store.isPreview else { return }
+            await refreshPermission()
+        }
+    }
+
+    private func action(_ title: String, icon: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func refreshPermission() async {
+        let latest = await CourseNotifications.shared.permission()
+        guard !Task.isCancelled else { return }
+        permission = latest
+        if latest != .needsRequest { errorText = nil }
+    }
+
+    private func request() {
+        guard !requesting, !store.isPreview, !store.storageReadOnly, permission == .needsRequest else { return }
+        requesting = true
+        errorText = nil
+        Task { @MainActor in
+            defer { requesting = false }
+            do {
+                if try await CourseNotifications.shared.authorize() {
+                    await store.synchronize()?.value
+                }
+            } catch { errorText = error.localizedDescription }
+            await refreshPermission()
         }
     }
 }

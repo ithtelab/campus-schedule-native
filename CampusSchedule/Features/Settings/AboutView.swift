@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AboutView: View {
+    @Environment(PreviewStore.self) private var store
     static let privacyURL = URL(string: "https://github.com/ithtelab/campus-schedule-native/blob/master/PRIVACY.md")!
     private let supportURL = URL(string: "https://github.com/ithtelab/campus-schedule-native/issues")!
     private let licenseURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
@@ -37,6 +38,13 @@ struct AboutView: View {
                 Link(destination: licenseURL) { Label("Apple 标准使用条款", systemImage: "doc.text") }
             }
             Section("帮助") {
+                Button {
+                    store.introduction = .review
+                } label: {
+                    Label("重新查看使用引导", systemImage: "book")
+                }
+                .disabled(store.storageReadOnly)
+                .accessibilityIdentifier("about.firstRun")
                 Link(destination: supportURL) { Label("支持与反馈", systemImage: "questionmark.circle") }
             }
         }

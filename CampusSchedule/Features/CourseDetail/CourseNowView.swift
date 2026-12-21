@@ -62,7 +62,7 @@ struct CourseSessionHeader: View {
            let last = periods.first(where: { $0.end == ScheduleRules.time(item.end) }) {
             pieces.append(first.id == last.id ? "第 \(first.id) 节" : "第 \(first.id)–\(last.id) 节")
         }
-        if !item.teacher.isEmpty && item.teacher != "教师待定" { pieces.append(item.teacher) }
+        if let teacher = CourseDisplay.teacher(item.teacher) { pieces.append(teacher) }
         return pieces.joined(separator: " · ")
     }
 

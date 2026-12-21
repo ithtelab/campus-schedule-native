@@ -113,7 +113,9 @@ struct WeekScheduleView: View {
                     } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel("课表显示选项")
                     .tint(DesignSystem.toolbarTint)
-                    Button("添加课程", systemImage: "plus") { showingEditor = true }
+                    Button("添加课程", systemImage: "plus") {
+                        if !store.beginCalendarIfNeeded(.manual) { showingEditor = true }
+                    }
                         .tint(DesignSystem.toolbarTint)
                         .disabled(store.storageReadOnly)
                         .keyboardShortcut("n", modifiers: .command)
@@ -303,15 +305,24 @@ struct WeekScheduleView: View {
                     ? AnyLayout(VStackLayout(spacing: 12))
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
-                    Button("导入课表") { showingImport = true }
+                    Button("导入课表") {
+                        if !store.beginCalendarIfNeeded(.school) { showingImport = true }
+                    }
                         .buttonStyle(WeekEntryStyle(primary: true))
                         .accessibilityIdentifier("schedule.empty.import")
-                    Button("手动添加") { showingEditor = true }
+                    Button("手动添加") {
+                        if !store.beginCalendarIfNeeded(.manual) { showingEditor = true }
+                    }
                         .buttonStyle(WeekEntryStyle(primary: false))
                 }
                 .frame(maxWidth: 320)
                 .padding(.top, 11)
                 .disabled(store.storageReadOnly)
+                if store.needsFirstCalendar {
+                    Button("确认开学日期与作息") { store.introduction = .calendar }
+                        .font(.subheadline).frame(minHeight: 44)
+                        .accessibilityIdentifier("schedule.empty.calibrate")
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 24)
             .frame(maxWidth: .infinity)
@@ -454,7 +465,7 @@ struct WeekScheduleView: View {
         }
         .buttonStyle(CampusPressStyle())
         .accessibilityLabel([days[course.weekday], course.title, "\(course.startTime)至\(course.endTime)",
-                             roomText(course), course.teacher, course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
+                             roomText(course), CourseDisplay.teacher(course.teacher) ?? "", course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
                              conflict ? "时间冲突" : "", status]
             .filter { !$0.isEmpty }.joined(separator: "，"))
         .accessibilityHint("查看课程详情")
@@ -463,8 +474,9 @@ struct WeekScheduleView: View {
     }
 
     private func roomText(_ course: DemoCourse) -> String {
-        let location = course.shortRoom.isEmpty ? "地点待确认" : course.shortRoom
-        guard course.wasRescheduled, let original = course.originalRoom, !original.isEmpty else {
+        let location = CourseDisplay.room(course.shortRoom) ?? "地点待确认"
+        guard course.wasRescheduled, let original = CourseDisplay.room(course.originalRoom),
+              ScheduleRules.needsMove(from: original, to: course.room) == true else {
             return location
         }
         return "\(location)（原 \(DemoCourse.shorten(original))）"
@@ -596,7 +608,7 @@ struct WeekScheduleView: View {
                              : AnyLayout(HStackLayout(spacing: 12))
         let note = [active ? "上课中" : "", conflict ? "时间冲突" : "",
                     course.wasRescheduled ? "调课" : course.weekPattern.badge ?? "",
-                    course.teacher == "教师待定" ? "" : course.teacher]
+                    CourseDisplay.teacher(course.teacher) ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 8) {
             layout {

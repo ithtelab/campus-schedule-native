@@ -14,7 +14,9 @@ struct CourseEditorView: View {
     @State private var draftColorMode: Bool?
     @State private var frequency = "每周"
     @State private var customWeeks: Set<Int> = []
-    @State private var scheduledByDay: [Date: [CourseOccurrence]] = [:]
+    @State private var draftID = UUID().uuidString
+    @State private var pendingConflicts: [ScheduleConflict]?
+    @State private var originalCourse: DemoCourse?
     @State private var makeupDate = Date()
     @State private var formTermID: String?
     @State private var saveError: String?
@@ -22,6 +24,7 @@ struct CourseEditorView: View {
     var template: DemoCourse? = nil
     var targetTermID: String? = nil
     var suggestedDay: Date? = nil
+    var onSaved: (() -> Void)? = nil
     private let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
     private var selectedTermID: String { formTermID ?? targetTermID ?? store.activeTermID }
@@ -44,27 +47,21 @@ struct CourseEditorView: View {
         }
     }
 
-    /// Check actual days. A cancelled class frees a slot, a moved one occupies its new slot.
-    /// Existing imported conflicts may be edited without enlarging the overlap.
-    private var conflict: String? {
-        guard let term, let selectedPeriods else { return nil }
-        let calendar = ScheduleRules.calendar
-        let exceptions = store.termContents[selectedTermID]?.exceptions ?? []
-        for week in weeks.sorted() {
-            let offset = (week - 1) * 7 + (template == nil ? weekday : makeupWeekday)
-            guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: term.startDate)),
-                  let others = scheduledByDay[day] else { continue }
-            if let editing, let change = exceptions.last(where: {
-                $0.courseID == editing.id && calendar.isDate($0.day, inSameDayAs: day)
-            }), change.cancelled || (change.start != nil && change.end != nil) { continue }
-            guard let start = ScheduleRules.date(day: day, time: selectedPeriods.start.start),
-                  let end = ScheduleRules.date(day: day, time: selectedPeriods.end.end) else { continue }
-            let editingID = editing.map { "\($0.id):\(Int(day.timeIntervalSince1970))" }
-            if let other = ScheduleRules.newConflict(in: others, replacing: editingID, start: start, end: end) {
-                return "第 \(week) 周与「\(other.title)」\(ScheduleRules.time(other.start))–\(ScheduleRules.time(other.end)) 重叠，请调整时间或周次。"
-            }
-        }
-        return nil
+    /// 只重新展开正在编辑的课程，保留调停课，用与日历相同的实际课次比较。
+    /// 延续已有的课程冲突限制。与考试撞期则允许确认后保留。
+    private var timeConflicts: [ScheduleConflict] {
+        guard var content = store.termContents[selectedTermID], let draftCourse else { return [] }
+        let before = store.occurrences(in: selectedTermID)
+        content.courses = [draftCourse]
+        let updated = PreviewStore.occurrences(in: content, termID: selectedTermID)
+        let after = before.filter { $0.courseID != draftCourse.id } + updated
+        return ScheduleConflicts.newOverlaps(before: before, after: after, exams: content.exams)
+    }
+
+    private func conflictMessage(_ other: ScheduleConflict) -> String {
+        let week = term.map { ScheduleRules.week(on: other.start, semesterStart: $0.startDate) }
+        let prefix = week.map { "第 \($0) 周" } ?? ""
+        return "\(prefix)与「\(other.title)」\(ScheduleRules.time(other.start))–\(ScheduleRules.time(other.end)) 重叠，请调整时间或周次。"
     }
 
     private var selectedPeriods: (start: DemoPeriod, end: DemoPeriod)? {
@@ -74,7 +71,8 @@ struct CourseEditorView: View {
     }
 
     var body: some View {
-        let overlap = conflict
+        let conflicts = timeConflicts
+        let overlap = conflicts.first { $0.kind == .course }
         NavigationStack {
             Form {
                 Section {
@@ -112,7 +110,11 @@ struct CourseEditorView: View {
                     }
                 } header: { Text("上课时间") }
                 footer: {
-                    if let overlap { Label(overlap, systemImage: "exclamationmark.circle").foregroundStyle(.primary) }
+                    if let overlap {
+                        Label(conflictMessage(overlap), systemImage: "exclamationmark.circle").foregroundStyle(.primary)
+                    } else {
+                        ScheduleConflictWarning(conflicts: conflicts)
+                    }
                 }
 
                 Section {
@@ -163,21 +165,23 @@ struct CourseEditorView: View {
                                   || term == nil || store.storageReadOnly || weeks.isEmpty || overlap != nil || selectedPeriods == nil)
                 }
             }
-            .onChange(of: store.termContents[selectedTermID], initial: true) { _, _ in
-                scheduledByDay = Dictionary(grouping: store.occurrences(in: selectedTermID)) {
-                    ScheduleRules.calendar.startOfDay(for: $0.start)
-                }
-            }
+            .confirmingScheduleConflicts($pendingConflicts) { approved in addCourse(approved: approved) }
             .task {
                 guard formTermID == nil else { return }
                 formTermID = selectedTermID
+                originalCourse = editing
                 if let template {
-                    title = template.title; room = template.room; teacher = template.teacher
+                    title = template.title
+                    room = CourseDisplay.room(template.room) ?? ""
+                    teacher = CourseDisplay.teacher(template.teacher) ?? ""
                     startPeriod = template.startPeriod; endPeriod = template.endPeriod; color = template.color
                     if let term { makeupDate = min(term.endDate, max(term.startDate, store.now)) }
                 }
                 if let editing {
-                    title = editing.title; room = editing.room; teacher = editing.teacher; weekday = editing.weekday
+                    title = editing.title
+                    room = CourseDisplay.room(editing.room) ?? ""
+                    teacher = CourseDisplay.teacher(editing.teacher) ?? ""
+                    weekday = editing.weekday
                     startPeriod = editing.startPeriod; endPeriod = editing.endPeriod; color = editing.color
                     customWeeks = editing.weeks
                     switch WeekPattern.infer(from: editing.weeks, totalWeeks: totalWeeks) {
@@ -244,19 +248,35 @@ struct CourseEditorView: View {
         }
     }
 
-    private func addCourse() {
-        guard conflict == nil, !weeks.isEmpty, let selectedPeriods else { return }
+    private var draftCourse: DemoCourse? {
+        guard !weeks.isEmpty, let selectedPeriods else { return nil }
         let room = room.trimmingCharacters(in: .whitespacesAndNewlines)
         let teacher = teacher.trimmingCharacters(in: .whitespacesAndNewlines)
-        let value = DemoCourse(
-            id: editing?.id ?? UUID().uuidString, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+        return DemoCourse(
+            id: editing?.id ?? draftID, sourceID: editing?.sourceID,
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             room: room.isEmpty ? "地点待定" : room,
             teacher: teacher.isEmpty ? "教师待定" : teacher, weekday: template == nil ? weekday : makeupWeekday,
             startPeriod: startPeriod, endPeriod: endPeriod,
             startTime: selectedPeriods.start.start, endTime: selectedPeriods.end.end,
             color: color, weeks: weeks)
+    }
+
+    private func addCourse(approved: [ScheduleConflict] = []) {
+        guard !store.storageReadOnly, let value = draftCourse, !value.title.isEmpty else { return }
+        if let originalCourse, store.courses(in: selectedTermID).first(where: { $0.id == originalCourse.id }) != originalCourse {
+            saveError = "课程已更新，请重新打开后编辑。"
+            return
+        }
+        let conflicts = timeConflicts
+        if let overlap = conflicts.first(where: { $0.kind == .course }) {
+            saveError = conflictMessage(overlap)
+            return
+        }
+        if !conflicts.isEmpty && approved != conflicts { pendingConflicts = conflicts; return }
         if store.saveCourse(value, replacingExisting: editing != nil, termID: selectedTermID) {
             if let draftColorMode { usesCourseColors = draftColorMode }
+            onSaved?()
             dismiss()
         }
         else { saveError = store.errorMessage ?? "请检查学期和课程设置后重试。" }

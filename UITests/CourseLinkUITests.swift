@@ -539,10 +539,36 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertEqual(title.label, "程序设计")
     }
 
+    // A release launch can start on either screen when these tests share a simulator.
+    // Wait for an actual destination before deciding whether onboarding needs dismissal.
+    @MainActor @discardableResult private func skipWelcomeIfPresented(in app: XCUIApplication) -> Bool {
+        let destination = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR identifier == %@", "firstRun.skip", "schedule.week.picker"
+        )).firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 15))
+        let skip = app.buttons["firstRun.skip"]
+        guard skip.exists else { return false }
+        assertWelcome(in: app)
+        capture(app, name: "release-first-run")
+        skip.tap()
+        XCTAssertTrue(app.buttons["schedule.empty.import"].waitForExistence(timeout: 8))
+        return true
+    }
+
+    @MainActor private func assertWelcome(in app: XCUIApplication, expectScene: Bool = true) {
+        XCTAssertTrue(app.buttons["firstRun.skip"].wait(for: \.isHittable, toEqual: true, timeout: 12))
+        if expectScene { XCTAssertTrue(app.buttons["firstRun.scene"].isHittable) }
+        XCTAssertTrue(app.buttons["firstRun.student"].exists)
+        XCTAssertTrue(app.buttons["firstRun.restore"].exists)
+    }
+
     @MainActor func testAppearanceSwitchesAndDarkImport() {
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { app.terminate() }
+        // Isolate the appearance assertions from first-use semester confirmation.
+        // The app-wide appearance preference still goes through AppStorage.
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "empty"]
         app.launch()
         let importButton = app.buttons["schedule.empty.import"]
         let manualButton = app.buttons["手动添加"]
@@ -627,6 +653,7 @@ final class CourseLinkUITests: XCTestCase {
         app.launchEnvironment = [:]
         app.launchArguments = ["-appAppearance", "light"]
         app.launch()
+        skipWelcomeIfPresented(in: app)
         let settings = app.tabBars.buttons["设置"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
         settings.tap()
@@ -681,8 +708,30 @@ final class CourseLinkUITests: XCTestCase {
         app.launchEnvironment = [:]
         app.launchArguments = ["-appAppearance", "light"]
         app.launch()
+        let firstInstall = skipWelcomeIfPresented(in: app)
+        XCTAssertTrue(app.buttons["schedule.empty.import"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.terminate()
+        app.launch()
         XCTAssertTrue(app.staticTexts["还没有课程"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["firstRun.skip"].exists)
         capture(app, name: "release-empty-timetable")
+        let calibrate = app.buttons["schedule.empty.calibrate"]
+        if firstInstall { XCTAssertTrue(calibrate.waitForExistence(timeout: 8)) }
+        if calibrate.exists {
+            // Cancel each route without saving the calendar, so the next action still
+            // tests an unconfirmed semester and the ordinary simulator store stays empty.
+            for entry in ["schedule.empty.calibrate", "schedule.empty.import", "手动添加"] {
+                let action = app.buttons[entry]
+                reveal(action, in: app)
+                action.tap()
+                XCTAssertTrue(app.buttons["firstRun.chooseWeek"].waitForExistence(timeout: 8))
+                XCTAssertEqual(app.buttons["firstRun.import"].exists, entry != "手动添加")
+                XCTAssertEqual(app.buttons["firstRun.manual"].exists, entry != "schedule.empty.import")
+                app.buttons["firstRun.skip"].tap()
+                XCTAssertTrue(calibrate.waitForExistence(timeout: 8))
+            }
+        }
+        XCTAssertTrue(app.buttons["schedule.empty.import"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         app.tabBars.buttons["设置"].tap()
         openSettingsPage("settings.data", title: "数据与同步", in: app)
         let sync = app.switches["settings.icloud"]
@@ -698,7 +747,199 @@ final class CourseLinkUITests: XCTestCase {
         app.buttons["about.privacy"].tap()
         XCTAssertTrue(app.staticTexts["设备上的数据"].waitForExistence(timeout: 8))
         capture(app, name: "release-privacy")
+        app.navigationBars["隐私政策"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["关于课间册"].waitForExistence(timeout: 8))
+        let replay = app.buttons["about.firstRun"]
+        reveal(replay, in: app)
+        replay.tap()
+        // A returning user may have explicitly hidden characters or chosen static art.
+        assertWelcome(in: app, expectScene: false)
+        app.buttons["firstRun.skip"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["firstRun.skip"].exists)
     }
+
+    #if targetEnvironment(simulator)
+    // Keep course creation and the restore chooser entirely inside an empty in-memory term.
+    @MainActor private func launchWelcome(_ app: XCUIApplication, dark: Bool, accessible: Bool = false) {
+        app.launchArguments = ["-appAppearance", dark ? "dark" : "light"]
+        app.launchEnvironment = [
+            "CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "empty", "CAMPUS_UI_FIRST_RUN": "1",
+            "CAMPUS_PREVIEW_PERSONA": dark ? "boy" : "girl", "CAMPUS_PREVIEW_DENSITY": "rich"
+        ]
+        if accessible {
+            app.launchEnvironment["CAMPUS_PREVIEW_ACCESSIBILITY"] = "1"
+            app.launchEnvironment["CAMPUS_PREVIEW_REDUCE_MOTION"] = "1"
+        }
+        app.launch()
+        assertWelcome(in: app, expectScene: !accessible)
+        assertBackground(dark: dark, in: app)
+        let suffix = accessible ? "large-text" : (dark ? "dark" : "light")
+        capture(app, name: "first-run-welcome-\(suffix)")
+    }
+
+    @MainActor private func chooseFirstWeek(_ week: Int, in app: XCUIApplication) {
+        let menu = app.buttons["firstRun.chooseWeek"]
+        reveal(menu, in: app, towardTop: true)
+        menu.tap()
+        let title = "第 \(week) 周"
+        let item = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "firstRun.week.\(week)", title
+        )).firstMatch
+        XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        item.tap()
+        let selected = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "firstRun.chooseWeek", title
+        )).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5), "Week selection did not update to \(title)")
+        let parity = week.isMultiple(of: 2) ? "双周" : "单周"
+        XCTAssertTrue(app.staticTexts["firstRun.today"].label.contains(parity))
+    }
+
+    @MainActor func testFirstRunStudentCanCalibrateAndAddCourse() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        launchWelcome(app, dark: false)
+        app.buttons["firstRun.scene"].tap()
+        let greeting = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "firstRun.scene", "已回应"
+        )).firstMatch
+        XCTAssertTrue(greeting.waitForExistence(timeout: 4))
+        let student = app.buttons["firstRun.student"]
+        reveal(student, in: app)
+        student.tap()
+        let controls = app.descendants(matching: .any)
+        XCTAssertTrue(controls["firstRun.week"].firstMatch.waitForExistence(timeout: 8))
+        chooseFirstWeek(7, in: app)
+        chooseFirstWeek(8, in: app)
+        capture(app, name: "first-run-calendar-light")
+        for id in ["firstRun.start", "firstRun.weeks", "firstRun.periodCount"] {
+            XCTAssertTrue(controls[id].firstMatch.exists, id)
+        }
+        let nextPeriod = controls.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "firstRun.timePreview", "10:00"
+        )).firstMatch
+        XCTAssertTrue(nextPeriod.exists)
+        let periods = app.buttons["firstRun.periods"]
+        reveal(periods, in: app)
+        periods.tap()
+        let times = app.navigationBars["每节课的时间"]
+        XCTAssertTrue(times.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["第 1 节"].exists)
+        capture(app, name: "first-run-period-times")
+        times.buttons.firstMatch.tap()
+        XCTAssertTrue(periods.waitForExistence(timeout: 8))
+
+        let manual = app.buttons["firstRun.manual"]
+        for (id, title) in [("firstRun.import", "导入课表"), ("firstRun.manual", "添加课程")] {
+            let action = app.buttons[id]
+            reveal(action, in: app)
+            action.tap()
+            let sheet = app.navigationBars[title]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+            sheet.buttons["取消"].tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(manual.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+            XCTAssertFalse(controls["firstRun.issue"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["firstRun.complete"].exists)
+        }
+
+        reveal(manual, in: app)
+        manual.tap()
+        let editor = app.navigationBars["添加课程"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        let name = app.textFields["课程名称"]
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(editor.buttons["添加"].isEnabled)
+        name.tap()
+        name.typeText("Physics")
+        let add = editor.buttons["添加"]
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        add.tap()
+        let complete = app.buttons["firstRun.complete"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 8))
+        reveal(complete, in: app)
+        capture(app, name: "first-run-course-saved")
+        // The preview never asks iOS for permission or writes a notification.
+        let reminder = app.buttons["firstRun.enableReminder"]
+        reveal(reminder, in: app)
+        reminder.tap()
+        let selected = controls.matching(NSPredicate(format: "label CONTAINS %@", "已选择上课提醒")).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 8))
+        XCTAssertTrue(complete.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        capture(app, name: "first-run-reminder-selected")
+        for (id, title) in [("firstRun.widgets", "桌面与锁屏"), ("firstRun.reminders", "提醒与实时活动")] {
+            let link = app.buttons[id]
+            reveal(link, in: app)
+            link.tap()
+            let destination = app.navigationBars[title]
+            XCTAssertTrue(destination.waitForExistence(timeout: 8))
+            destination.buttons.firstMatch.tap()
+            XCTAssertTrue(complete.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        }
+        complete.tap()
+        let focus = app.buttons["schedule.focus"]
+        XCTAssertTrue(focus.waitForExistence(timeout: 8))
+        XCTAssertTrue(focus.label.contains("Physics"), focus.label)
+        XCTAssertFalse(app.buttons["schedule.empty.import"].exists)
+        capture(app, name: "first-run-first-course")
+    }
+
+    @MainActor func testFirstRunDarkRestoreAndBackPreserveEmptyTerm() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        launchWelcome(app, dark: true)
+        let restore = app.buttons["firstRun.restore"]
+        reveal(restore, in: app)
+        restore.tap()
+        let cancel = app.buttons["firstRestore.cancel"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        for id in ["firstRestore.cloud", "firstRestore.file"] {
+            let action = app.buttons[id]
+            XCTAssertTrue(action.exists)
+            XCTAssertFalse(action.isEnabled, "Preview must not access real user data")
+        }
+        capture(app, name: "first-run-restore-dark")
+        cancel.tap()
+        let student = app.buttons["firstRun.student"]
+        XCTAssertTrue(student.waitForExistence(timeout: 8))
+        reveal(student, in: app, towardTop: true)
+        student.tap()
+        let back = app.buttons["firstRun.back"]
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        capture(app, name: "first-run-calendar-dark")
+        back.tap()
+        XCTAssertTrue(student.waitForExistence(timeout: 8))
+        app.buttons["firstRun.skip"].tap()
+        XCTAssertTrue(app.buttons["schedule.empty.import"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["schedule.focus"].exists)
+    }
+
+    @MainActor func testFirstRunLargeTextAndReducedMotion() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        launchWelcome(app, dark: false, accessible: true)
+        XCTAssertFalse(app.buttons["firstRun.scene"].exists)
+        let student = app.buttons["firstRun.student"]
+        reveal(student, in: app)
+        student.tap()
+        XCTAssertTrue(app.buttons["firstRun.back"].waitForExistence(timeout: 8))
+        capture(app, name: "first-run-calendar-large-text")
+        let manual = app.buttons["firstRun.manual"]
+        reveal(manual, in: app)
+        XCTAssertTrue(manual.isEnabled)
+        XCTAssertTrue(app.buttons["firstRun.import"].isHittable)
+        capture(app, name: "first-run-actions-large-text")
+        manual.tap()
+        let editor = app.navigationBars["添加课程"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["firstRun.skip"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+    }
+    #endif
 
     @MainActor func testInkEmptyTodayOffersBothCourseActions() {
         continueAfterFailure = false

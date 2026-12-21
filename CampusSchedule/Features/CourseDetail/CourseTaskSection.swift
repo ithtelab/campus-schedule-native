@@ -10,6 +10,10 @@ struct CourseTaskSection: View {
 
     var body: some View {
         let tasks = CourseTask.ordered(store.courseTasks(in: termID).filter { $0.courseID == courseID })
+        let hasFutureAlerts = tasks.contains { task in
+            guard !task.isCompleted, let due = task.due, let reminder = task.reminder else { return false }
+            return reminder.date(for: due) > store.now
+        }
         Section {
             if tasks.isEmpty {
                 addButton
@@ -25,6 +29,8 @@ struct CourseTaskSection: View {
                 }
                 .textCase(nil)
             }
+        } footer: {
+            if hasFutureAlerts { NotificationPermissionPrompt() }
         }
         .listRowBackground(DesignSystem.inkCard)
         .sensoryFeedback(.selection, trigger: feedback)
@@ -70,8 +76,15 @@ struct CourseTaskSection: View {
                         Text(task.title).foregroundStyle(task.isCompleted ? .secondary : .primary)
                             .strikethrough(task.isCompleted)
                         if let due = task.due {
-                            Text(CourseTaskDueLabel.text(due, now: store.now, completed: task.isCompleted))
-                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(CourseTaskDueLabel.text(due, now: store.now, completed: task.isCompleted))
+                                if !task.isCompleted, let reminder = task.reminder,
+                                   reminder.date(for: due) > store.now {
+                                    Image(systemName: "bell")
+                                        .accessibilityLabel("计划\(reminder.label)提醒")
+                                }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 4)
@@ -103,7 +116,7 @@ struct CourseTaskEditor: View {
     @State private var title: String
     @State private var hasDue: Bool
     @State private var due: Date
-    @State private var errorMessage: String?
+    @State private var reminder: CourseTaskReminder?
     @State private var owner: CourseTaskOwner?
     private let initial: CourseTask?
 
@@ -114,6 +127,7 @@ struct CourseTaskEditor: View {
         _owner = State(initialValue: owner)
         _title = State(initialValue: task?.title ?? "")
         _hasDue = State(initialValue: task?.due != nil)
+        _reminder = State(initialValue: task?.reminder)
         let tomorrow = ScheduleRules.calendar.date(byAdding: .day, value: 1, to: now) ?? now
         _due = State(initialValue: task?.due ?? ScheduleRules.calendar.dateInterval(of: .minute, for: tomorrow)?.start ?? tomorrow)
     }
@@ -126,9 +140,21 @@ struct CourseTaskEditor: View {
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var reminderTime: Date? {
+        guard hasDue, initial?.isCompleted != true else { return nil }
+        return reminder?.date(for: due)
+    }
+
+    private var requestsNotification: Bool {
+        guard let reminderTime, reminderTime > store.now else { return false }
+        return initial?.reminder != reminder || initial?.due != due
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
+        EventEditorForm(title: "课程待办", validationError: nil, requestsNotification: requestsNotification,
+                        saveDisabled: trimmedTitle.isEmpty || owner == nil,
+                        onSave: save, onCancel: { dismiss() }) {
+            Section {
                 if initial == nil {
                     NavigationLink {
                         CourseTaskOwnerList(selection: $owner)
@@ -139,39 +165,53 @@ struct CourseTaskEditor: View {
                 }
                 TextField("例如交作业、带实验服", text: $title)
                     .accessibilityIdentifier("course-task.title")
+            }
+            Section {
                 Toggle("设置截止时间", isOn: $hasDue)
                     .tint(DesignSystem.switchTint)
                     .accessibilityIdentifier("course-task.has-due")
-                if hasDue { DatePicker("截止时间", selection: $due) }
-                if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
-            }
-            .navigationTitle("课程待办")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }.disabled(trimmedTitle.isEmpty || owner == nil || store.storageReadOnly)
+                if hasDue {
+                    DatePicker("截止时间", selection: $due)
+                    Picker("待办提醒", selection: $reminder) {
+                        Text("不提醒").tag(nil as CourseTaskReminder?)
+                        ForEach(CourseTaskReminder.allCases, id: \.self) { choice in
+                            Text(choice.label).tag(Optional(choice))
+                        }
+                    }
+                    .accessibilityIdentifier("course-task.reminder")
+                }
+            } footer: {
+                if hasDue, reminder != nil {
+                    if let reminderTime {
+                        if reminderTime > store.now {
+                            Text(eventReminderSummary([reminderTime], now: store.now))
+                            NotificationPermissionPrompt(askOnSave: requestsNotification)
+                        } else {
+                            Text("提醒时间已过。请调整提醒或截止时间。")
+                        }
+                    } else {
+                        Text("已完成的待办暂停提醒。")
+                    }
                 }
             }
         }
-        .environment(\.timeZone, ScheduleRules.calendar.timeZone)
     }
 
-    private func save() {
-        guard let owner else { return }
+    private func save() -> String? {
+        guard let owner else { return "请先选择课程。" }
         var draft = initial ?? CourseTask(courseID: owner.courseID)
         if let initial, initial.isValid,
            store.courseTasks(in: owner.termID).first(where: { $0.id == initial.id }) != initial {
-            errorMessage = "待办已更新或移除，请返回列表重新打开。"
-            return
+            return "待办已更新或移除，请返回列表重新打开。"
         }
         draft.title = trimmedTitle
         draft.due = hasDue ? due : nil
-        if store.updateCourseTask(draft, termID: owner.termID) {
-            dismiss()
-        } else {
-            errorMessage = store.errorMessage ?? "未能保存待办。请确认课程仍在原学期。"
+        draft.reminder = hasDue ? reminder : nil
+        guard store.updateCourseTask(draft, termID: owner.termID) else {
+            return store.errorMessage ?? "未能保存待办。请确认课程仍在原学期。"
         }
+        dismiss()
+        return nil
     }
 }
 
@@ -200,7 +240,8 @@ private struct CourseTaskOwnerList: View {
         return ordered.compactMap { term in
             let courses = store.courses(in: term.id).filter {
                 filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter)
-                    || $0.room.localizedCaseInsensitiveContains(filter) || $0.teacher.localizedCaseInsensitiveContains(filter)
+                    || CourseDisplay.room($0.room)?.localizedCaseInsensitiveContains(filter) == true
+                    || CourseDisplay.teacher($0.teacher)?.localizedCaseInsensitiveContains(filter) == true
             }
             return courses.isEmpty ? nil : GroupedCourses(term: term, courses: courses)
         }
@@ -246,7 +287,7 @@ private struct CourseTaskOwnerList: View {
     private func schedule(_ course: DemoCourse) -> String {
         let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
         let day = weekdays.indices.contains(course.weekday) ? weekdays[course.weekday] : ""
-        return [day, course.startTime, course.room, course.teacher].filter { !$0.isEmpty }.joined(separator: " · ")
+        return CourseDisplay.details([day, course.startTime, CourseDisplay.room(course.room), CourseDisplay.teacher(course.teacher)])
     }
 }
 
