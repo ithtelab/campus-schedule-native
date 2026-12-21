@@ -21,8 +21,13 @@ struct AcademicReviewState: Codable, Equatable {
     /// the already validated task IDs so a later same-name row cannot inherit
     /// the original notes and assignments from another class.
     var reviewedTaskTags: [ParsedCourse: String]?
+    /// A verified pre-write snapshot recovered from this device can support
+    /// a manual comparison after sign-in. It never authorizes automatic edits.
+    fileprivate(set) var restoredRoomSource: AcademicVerifiedSource?
 
-    func tag(for row: ParsedCourse) -> String? { reviewedTaskTags?[row] ?? source?.tasks[row] }
+    var comparisonSource: AcademicVerifiedSource? { source ?? restoredRoomSource }
+
+    func tag(for row: ParsedCourse) -> String? { reviewedTaskTags?[row] ?? comparisonSource?.tasks[row] }
 
     func changedTask(in incoming: AcademicVerifiedSource?) -> Bool {
         guard let incoming else { return false }
@@ -46,10 +51,11 @@ struct AcademicReviewState: Codable, Equatable {
 
     /// If a backup predates a room change, use the restored local room as
     /// the comparison baseline. Never match an unrelated class by its name.
-    @MainActor func afterRestoring(_ term: PreviewStore.TermContent) -> Self {
+    @MainActor func afterRestoring(_ term: PreviewStore.TermContent, beforeLastWrite: Self?) -> Self {
         var safe = self
         safe.source = nil
-        safe.reviewedTaskTags = reviewedTaskTags ?? source?.tasks
+        safe.restoredRoomSource = nil
+        safe.reviewedTaskTags = reviewedTaskTags ?? comparisonSource?.tasks
         safe.overrides = []
         safe.links = [:]
         safe.periods = term.periods.map { ArchivedPeriod(index: $0.id, start: $0.start, end: $0.end) }
@@ -73,6 +79,18 @@ struct AcademicReviewState: Codable, Equatable {
             safe.baseline.insert(row)
             safe.links[row] = AcademicBinding(courseID: id, local: row)
             safe.reviewedTaskTags?[row] = knownTags.first
+        }
+        // A single room change can split one local series into several school
+        // rows. Reuse only the actual complete snapshot from before that write.
+        // Neither the backup nor the next login can supply missing task IDs.
+        if let prior = beforeLastWrite, let original = prior.comparisonSource,
+           let source, source.sameAccountAndTerm(as: original), Set(source.tasks.keys) == baseline,
+           reviewedTaskTags == nil, ignoredAdditions?.isEmpty != false,
+           prior.reviewedTaskTags == nil, prior.ignoredAdditions?.isEmpty != false,
+           prior.baseline == safe.baseline, prior.links == safe.links, Set(safe.links.keys) == safe.baseline,
+           prior.periods == safe.periods, prior.overrides.isEmpty, safe.reviewedTaskTags == original.tasks {
+            safe.restoredRoomSource = original
+            safe.reviewedTaskTags = nil
         }
         return safe
     }
@@ -104,7 +122,8 @@ struct AcademicReviewState: Codable, Equatable {
     mutating func advance(_ changes: [AcademicRefreshChange], latest: Set<ParsedCourse>,
                           source latestSource: AcademicVerifiedSource?, ignoring: Bool) {
         var ignored = ignoredAdditions ?? []
-        let previousTags = reviewedTaskTags ?? source?.tasks ?? [:]
+        let previousTags = reviewedTaskTags ?? comparisonSource?.tasks ?? [:]
+        restoredRoomSource = nil
         var tags = previousTags
         let existing = links
         let outgoing = changes.compactMap(\.before)
@@ -333,7 +352,7 @@ extension PreviewStore {
               connection.expires > now, !connection.needsLogin, connection.warning == nil,
               let termID = connection.termID, let before = termContents[termID], before.role == .student,
               before.startDate == connection.termStart, before.totalWeeks == connection.totalWeeks,
-              let old = previous.source, let latest = connection.latestSource,
+              let old = automatic ? previous.source : previous.comparisonSource, let latest = connection.latestSource,
               Set(old.tasks.keys) == previous.baseline, Set(latest.tasks.keys) == connection.latest,
               previous.ignoredAdditions?.isEmpty != false,
               !previous.links.isEmpty, previous.links.values.allSatisfy({ !$0.keptLocal }) else { return nil }
@@ -395,6 +414,7 @@ extension PreviewStore {
         next.links = links
         next.baseline = connection.latest
         next.source = latest
+        next.restoredRoomSource = nil
         guard Self.isValid(after) else { return nil }
         let changes = connection.diff.changes(totalWeeks: before.totalWeeks)
         let receipt = AcademicReceipt(id: UUID(), connectionID: connection.id, termID: termID,

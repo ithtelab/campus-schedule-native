@@ -57,7 +57,7 @@ struct TodayView: View {
     private var combined: Bool { store.hasBothRoles && combineSelection.wrappedValue }
     private var teachingOnly: Bool { !combined && store.activeRole == .teacher }
     private var freeToday: String { teachingOnly ? "今天没有授课安排" : "今天没课" }
-    private var termID: String { store.isPreview ? store.activeTermID : store.systemTermID(at: date) }
+    private var termID: String { store.agendaTermID(on: date) }
     private var term: TermSummary? { store.terms.first { $0.id == termID } }
     private var visibleTerms: [TermSummary] {
         guard combined else { return term.map { [$0] } ?? [] }
@@ -368,8 +368,10 @@ struct TodayView: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
                 Button(store.activeRole == .teacher ? "导入授课表" : "导入课表") {
-                    if termID != store.activeTermID { store.selectTerm(termID) }
-                    if !store.beginCalendarIfNeeded(.school) { importDestination = .sources }
+                    let target = termID
+                    guard !store.beginCalendarIfNeeded(.school, in: target) else { return }
+                    if target != store.activeTermID { store.selectTerm(target, now: store.now) }
+                    if store.activeTermID == target { importDestination = .sources }
                 }
                 .buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(DesignSystem.inverse)
                 Button("手动添加") {

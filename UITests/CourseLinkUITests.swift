@@ -117,6 +117,15 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(week.waitForExistence(timeout: 8))
         XCTAssertEqual(week.label, "第 9 周")
         capture(app, name: "linked-course-return-week")
+        // A widget can name a future occurrence, not just this week's class.
+        // Nov 2, 2026 is week 10 in the destination semester, one week after the fixed date.
+        let pinned = "campusschedule://course?id=english-mon&term=preview-other-term&occurrence=english-mon:1793548800"
+        app.open(try XCTUnwrap(URL(string: pinned)))
+        confirmSystemOpenIfNeeded(app)
+        assertSession(app, title: "大学英语", screenshot: "linked-course-explicit-day")
+        app.navigationBars["本次课程"].buttons["返回课表"].tap()
+        XCTAssertTrue(week.wait(for: \.label, toEqual: "第 10 周", timeout: 8))
+        capture(app, name: "linked-course-future-week")
         app.tabBars.buttons["设置"].tap()
         openSettingsPage("settings.schedule", title: "课表管理", in: app)
         app.buttons["全部学期"].tap()
@@ -160,6 +169,56 @@ final class CourseLinkUITests: XCTestCase {
         openSettingsPage("settings.reminders", title: "提醒与实时活动", in: app)
         reveal(both, in: app)
         XCTAssertEqual(both.value as? String, "1")
+    }
+
+    @MainActor func testTodayCalibratesItsOwnSemesterWhenBrowsingTheNextOne() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-appAppearance", "light"]
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_LAYOUT": "pending-calendar"]
+        app.launch()
+        let target = app.staticTexts["firstRun.targetTerm"]
+        let skip = app.buttons["firstRun.skip"]
+        let manual = app.buttons["firstRun.manual"]
+        let entry = app.buttons["手动添加"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 15))
+        for label in ["导入课表", "手动添加", "待办总览"] {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            button.tap()
+            if label == "待办总览" {
+                let add = app.buttons["添加课程"].firstMatch
+                XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 8))
+                add.tap()
+            }
+            XCTAssertTrue(target.waitForExistence(timeout: 8))
+            XCTAssertTrue(target.label.contains("2026 秋季学期"))
+            XCTAssertEqual(manual.exists, label != "导入课表")
+            XCTAssertEqual(app.buttons["firstRun.import"].exists, label == "导入课表")
+            skip.tap()
+            XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        }
+        app.tabBars.buttons["课表"].tap()
+        let week = app.buttons["schedule.week.picker"]
+        XCTAssertTrue(week.wait(for: \.label, toEqual: "第 1 周", timeout: 8))
+        app.tabBars.buttons["今日"].tap()
+        let add = app.buttons["添加课程"].firstMatch
+        XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        add.tap()
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        capture(app, name: "first-run-pinned-calendar")
+        reveal(manual, in: app)
+        manual.tap()
+        let editor = app.navigationBars["添加课程"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["取消"].tap()
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        skip.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        app.tabBars.buttons["课表"].tap()
+        XCTAssertTrue(week.wait(for: \.label, toEqual: "第 8 周", timeout: 8))
+        XCTAssertFalse(app.buttons["schedule.empty.calibrate"].exists)
     }
 
     @MainActor func testExamReminderOptionsAndReadOnlyDetails() throws {

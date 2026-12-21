@@ -59,6 +59,7 @@ else
   tests=(
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSystemCourseLinksShowReadOnlySession
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testCourseLinkReturnsToTheLessonsSemester
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTodayCalibratesItsOwnSemesterWhenBrowsingTheNextOne
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testRolePrivacyAndLockScreenChoice
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testSmartAgendaTaskLinkOpensCorrectTerm
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testWeekConflictOpensBothCourses

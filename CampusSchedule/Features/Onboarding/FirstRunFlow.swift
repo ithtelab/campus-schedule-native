@@ -1,20 +1,29 @@
 import SwiftUI
 
 enum FirstRunRoute: Hashable {
-    case welcome, review, calendar, newRole(ScheduleRole), manual, manualForDay(Date), school
+    enum Entry: Hashable {
+        case manual, manualForDay(Date), school
+    }
+    case welcome, review, calendar, newRole(ScheduleRole)
+    case firstCourse(termID: String, role: ScheduleRole, entry: Entry)
 
     var showsWelcome: Bool { self == .welcome || self == .review }
 
+    var targetTermID: String? {
+        if case let .firstCourse(id, _, _) = self { return id }
+        return nil
+    }
+
     var preferredAction: FirstRunView.Action? {
-        switch self {
-        case .manual, .manualForDay: .addManually
-        case .school: .importSchedule
-        default: nil
+        guard case let .firstCourse(_, _, entry) = self else { return nil }
+        switch entry {
+        case .manual, .manualForDay: return .addManually
+        case .school: return .importSchedule
         }
     }
 
     var suggestedDay: Date? {
-        if case let .manualForDay(date) = self { return date }
+        if case let .firstCourse(_, _, .manualForDay(date)) = self { return date }
         return nil
     }
 }
@@ -32,13 +41,20 @@ extension PreviewStore {
     /// Skipping the introduction should not silently assume the first day
     /// of the current week is the start of school.
     var needsFirstCalendar: Bool {
-        guard !isPreview, !storageReadOnly, let term = termContents[activeTermID] else { return false }
-        return !term.calendarConfirmed && term.canCalibrateInIntroduction
+        firstCalendarRoute(.manual, in: activeTermID) != nil
     }
 
-    func beginCalendarIfNeeded(_ destination: FirstRunRoute, in termID: String? = nil) -> Bool {
-        guard termID == nil || termID == activeTermID, needsFirstCalendar else { return false }
-        introduction = destination
+    /// Today may refer to a different semester from the one being browsed in Week.
+    /// Pin the intended semester without switching the user's selection on cancel.
+    func firstCalendarRoute(_ entry: FirstRunRoute.Entry, in id: String) -> FirstRunRoute? {
+        guard !storageReadOnly, let term = termContents[id], term.role == activeRole,
+              !term.calendarConfirmed, term.canCalibrateInIntroduction else { return nil }
+        return .firstCourse(termID: id, role: term.role, entry: entry)
+    }
+
+    func beginCalendarIfNeeded(_ entry: FirstRunRoute.Entry, in termID: String? = nil) -> Bool {
+        guard let route = firstCalendarRoute(entry, in: termID ?? activeTermID) else { return false }
+        introduction = route
         return true
     }
 }

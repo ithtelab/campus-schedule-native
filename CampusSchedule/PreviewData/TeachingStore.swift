@@ -33,11 +33,17 @@ extension PreviewStore {
         let creating: Bool
         let mayReusePlaceholder: Bool
         var content: TermContent
+        var targetTermID: String? = nil
     }
 
     func calendarDraft(for role: ScheduleRole, replacingFirstPlaceholder: Bool = false,
-                       newID: String = "term-" + UUID().uuidString) -> CalendarDraft? {
+                       newID: String = "term-" + UUID().uuidString, targetTermID: String? = nil) -> CalendarDraft? {
         guard let active = termContents[activeTermID] else { return nil }
+        if let id = targetTermID {
+            guard let content = termContents[id], active.role == role, content.role == role else { return nil }
+            return CalendarDraft(previousID: activeTermID, id: id, creating: false,
+                                 mayReusePlaceholder: false, content: content, targetTermID: id)
+        }
         let existing = active.role == role ? activeTermID
             : lastRoleTerms[role.rawValue].flatMap { termContents[$0]?.role == role ? $0 : nil }
                 ?? systemTermID(at: now, role: role)
@@ -62,7 +68,7 @@ extension PreviewStore {
             return storageIssue ?? "请先在「数据与同步」里核对课表。"
         }
         guard calendarDraft(for: draft.content.role, replacingFirstPlaceholder: draft.mayReusePlaceholder,
-                            newID: draft.id) == draft else {
+                            newID: draft.id, targetTermID: draft.targetTermID) == draft else {
             return "课表刚有变动，请返回再打开，以免覆盖新内容。"
         }
         if draft.creating, draft.id != activeTermID, termContents.count >= ScheduleArchive.maximumSemesters {

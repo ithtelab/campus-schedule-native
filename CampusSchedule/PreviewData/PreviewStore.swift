@@ -440,6 +440,10 @@ final class PreviewStore {
         #endif
     }
     var clockDate = Date()
+    #if targetEnvironment(simulator)
+    // In a multi-semester scenario switching timetables must not also change the clock.
+    private var previewCalendarAnchor: Date?
+    #endif
     var timeText: String { time(now) }
     private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -455,18 +459,31 @@ final class PreviewStore {
             let env = ProcessInfo.processInfo.environment
             let scene = env["CAMPUS_PREVIEW_SCENE"] ?? ""
             let clock = env["CAMPUS_PREVIEW_TIME"] ?? ["tasks":"14:36", "active":"10:42", "done":"19:46"][scene] ?? "09:41"
-            let day = date(week: 8, day: ["tasks", "done"].contains(scene) ? 1 : 0)
+            let day = Self.date(week: 8, day: ["tasks", "done"].contains(scene) ? 1 : 0,
+                                semesterStart: previewCalendarAnchor ?? semesterStart)
             return ScheduleRules.date(day: day, time: clock) ?? day
         }
         #endif
         return clockDate
     }
     var currentWeek: Int { ScheduleRules.week(on: now, semesterStart: semesterStart) }
-    var todayTermID: String { isPreview ? activeTermID : systemTermID(at: now) }
+    private var previewFollowsSelection: Bool {
+        #if targetEnvironment(simulator)
+        return isPreview && previewCalendarAnchor == nil
+        #else
+        return false
+        #endif
+    }
+
+    func agendaTermID(on date: Date) -> String {
+        previewFollowsSelection ? activeTermID : systemTermID(at: date)
+    }
+
+    var todayTermID: String { agendaTermID(on: now) }
     func inkDay(on day: Date) -> InkDay {
         let current = now
         let lessons: [CourseOccurrence]
-        if isPreview {
+        if previewFollowsSelection {
             lessons = occurrences(in: activeTermID)
         } else if ScheduleRules.calendar.isDate(day, inSameDayAs: current) {
             lessons = systemAgendaOccurrences(at: current)
@@ -640,6 +657,9 @@ final class PreviewStore {
             initialTerm.name = "2026 秋季学期"
             initialTerm.startDate = calendar.date(from: DateComponents(year: 2026, month: 9, day: 7))!
             initialTerm.courses = Self.sampleCourses
+            let env = ProcessInfo.processInfo.environment
+            initialTerm.calendarConfirmed = !testingInMemory && env["CAMPUS_UI_FIRST_RUN"] != "1"
+                && env["CAMPUS_PREVIEW_LAYOUT"] != "pending-calendar"
             appearance = .simulatorPreview
         }
         #endif
@@ -712,7 +732,18 @@ final class PreviewStore {
                     updated.weeks.remove(8)
                     return updated
                 }
+            case "pending-calendar":
+                previewCalendarAnchor = initialTerm.startDate
+                courses = []
+                var future = initialTerm
+                future.name = "下学期"
+                future.startDate = date(week: 25)
+                future.calendarConfirmed = true
+                future.courses = []
+                termContents["preview-future-term"] = future
+                activeTermID = "preview-future-term"
             case "task-link", "dual-role":
+                previewCalendarAnchor = initialTerm.startDate
                 if var otherTerm = activeContent {
                     otherTerm.name = "另一个学期"
                     if ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_LAYOUT"] == "dual-role" {
@@ -1445,12 +1476,7 @@ final class PreviewStore {
         let byIndex = Dictionary(uniqueKeysWithValues: periods.map { ($0.id, $0) })
         courses = courses.map { course in
             guard let start = byIndex[course.startPeriod], let end = byIndex[course.endPeriod] else { return course }
-            var updated = DemoCourse(id: course.id, title: course.title, room: course.room, teacher: course.teacher,
-                       weekday: course.weekday, startPeriod: course.startPeriod, endPeriod: course.endPeriod,
-                       startTime: start.start, endTime: end.end,
-                       color: course.color, weeks: course.weeks)
-            updated.remindersEnabled = course.remindersEnabled
-            return updated
+            return course.replacingTimes(start: start.start, end: end.end)
         }
     }
 

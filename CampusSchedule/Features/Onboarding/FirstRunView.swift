@@ -19,6 +19,7 @@ struct FirstRunView: View {
 
     private var role: ScheduleRole {
         if case .newRole(let role) = route { return role }
+        if case let .firstCourse(_, role, _) = route { return role }
         return selectedRole ?? store.activeRole
     }
 
@@ -27,7 +28,7 @@ struct FirstRunView: View {
             Group {
                 if calibrating {
                     if let draft = store.calendarDraft(for: role, replacingFirstPlaceholder: route == .welcome,
-                                                       newID: proposedID) {
+                                                       newID: proposedID, targetTermID: route.targetTermID) {
                         FirstRunCalibration(draft: draft, route: route, onAction: onAction)
                     } else {
                         ContentUnavailableView("暂时无法读取学期", systemImage: "calendar.badge.exclamationmark",

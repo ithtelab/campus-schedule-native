@@ -72,12 +72,15 @@ import WebKit
         do { try checkProtections(check) } catch { check(false, "academic local protections setup") }
         do { try checkRecovery(check) } catch { check(false, "academic transaction recovery setup") }
         do { try checkSourceAndRestoration(check) } catch { check(false, "academic source and restore setup") }
+        do { try await checkRestoredRoomReview(check) } catch { check(false, "restored room reconnect, prepare and apply") }
     }
 
     private static func row(_ room: String, weeks: Set<Int> = [7, 8, 9]) -> ParsedCourse {
         ParsedCourse(title: "数学", teacher: "陈老师", room: room, weekday: 0,
                      startPeriod: 1, endPeriod: 2, weeks: weeks)
     }
+
+    private static let originalPage = #"{"studentId":"S42","termId":"2026-1","courses":[{"teachingTaskId":"Task-A","kcmc":"数学","xqj":1,"jcs":1,"jce":2,"zcd":"7-9","xm":"陈老师","cdmc":"A302"}]}"#
 
     /// Read a real WebKit DOM, then exercise the user-facing consent, replay,
     /// update, undo and renewal paths. Only the independent server reply is stubbed.
@@ -87,7 +90,7 @@ import WebKit
         let saved = try fixture.connection()
         service.disconnect()
         guard let term = store.terms.first else { throw Missing.fixture }
-        let json = #"{"studentId":"S42","termId":"2026-1","courses":[{"teachingTaskId":"Task-A","kcmc":"数学","xqj":1,"jcs":1,"jce":2,"zcd":"7-9","xm":"陈老师","cdmc":"A302"}]}"#
+        let json = originalPage
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let browser = WKWebView(frame: .zero, configuration: configuration)
@@ -597,6 +600,104 @@ import WebKit
               && !restart.apply(change, in: f.store) && !restart.canUndo(in: f.store)
               && f.rooms() == ["A302", "A302", "A302"],
               "restoring the pre-change semester invalidates stale writes and preserves its original baseline")
+    }
+
+    private static func checkRestoredRoomReview(_ check: Check) async throws {
+        let f = try Fixture()
+        let store = f.store, service = f.refresh
+        let saved = try f.connection()
+        guard let term = store.terms.first, let backup = try store.archiveForTesting().semesters.first else {
+            throw Missing.fixture
+        }
+        let split = #"""
+        {"studentId":"S42","termId":"2026-1","courses":[
+          {"teachingTaskId":"Task-A","kcmc":"数学","xqj":1,"jcs":1,"jce":2,"zcd":"7,9","xm":"陈老师","cdmc":"A302"},
+          {"teachingTaskId":"Task-A","kcmc":"数学","xqj":1,"jcs":1,"jce":2,"zcd":"8","xm":"陈老师","cdmc":"B205"}]}
+        """#
+        func connect(_ page: String, renew: Bool = true) async -> Bool {
+            let parsed = AcademicSystemProfile.parsePage(page, totalWeeks: term.totalWeeks)
+            guard parsed.warnings.isEmpty, !parsed.courses.isEmpty else { return false }
+            service.responseForTesting = page
+            return await service.connect(school: saved.school, term: term, scope: saved.scope, numbering: .automatic,
+                cookies: saved.cookies, baseline: Set(parsed.courses), mode: .classrooms, retentionDays: 30,
+                notificationsEnabled: false, pageHTML: page, reconnecting: renew, store: store)
+        }
+
+        service.disconnect()
+        guard await connect(originalPage, renew: false) else { throw Missing.connection }
+        service.responseForTesting = split
+        await service.check(force: true, store: store)
+        guard service.receipt(in: store)?.automatic == true, f.rooms() == ["A302", "B205", "A302"] else {
+            throw Missing.candidate
+        }
+        let updated = try f.connection()
+        try store.restoreSemester(backup)
+        service.localDataReplaced(in: store)
+        let restored = try f.connection()
+        let local = store.termContents
+        check(restored.needsLogin && restored.cookies.isEmpty && restored.mode == .review
+              && restored.lastCommit == nil && !service.canUndo(in: store) && f.rooms() == ["A302", "A302", "A302"],
+              "restoring the original backup revokes the session and the old undo")
+
+        var incomplete = updated
+        incomplete.lastCommit = nil
+        service.installForTesting(incomplete, store: store)
+        let missingProof = await connect(split)
+        check(missingProof && (try? f.prepare()) == nil && store.termContents == local,
+              "reconnect cannot recreate missing pre-write evidence from a matching school page")
+
+        let encoded = try JSONEncoder().encode(restored)
+        service.installForTesting(try JSONDecoder().decode(Connection.self, from: encoded), store: store)
+        for (old, new) in [("S42", "S43"), ("2026-1", "2026-2")] {
+            let accepted = await connect(split.replacingOccurrences(of: old, with: new))
+            check(!accepted && service.connection?.needsLogin == true && store.termContents == local,
+                  "reject a restored room reconnect for another \(old == "S42" ? "account" : "term")")
+        }
+        guard let changedTask = split.range(of: "Task-A", options: .backwards) else { throw Missing.fixture }
+        var otherPage = split
+        otherPage.replaceSubrange(changedTask, with: "Task-B")
+        let otherTask = await connect(otherPage)
+        check(otherTask && (try? f.prepare()) == nil && store.termContents == local,
+              "a different teaching task for the split week cannot reuse the restored course")
+
+        let connected = await connect(split)
+        await service.check(force: true, store: store)
+        let current = try f.connection()
+        guard connected, let previous = current.review else { throw Missing.connection }
+        var forced = current
+        forced.chosenMode = .classrooms
+        check(current.mode == .review && !current.needsLogin && !current.diff.isEmpty && store.termContents == local
+              && store.automaticRoomEdit(connection: forced, previous: previous) == nil,
+              "reconnect leaves the restored difference for manual review even when classrooms was requested")
+        guard let slot = store.occurrences.first(where: {
+            ScheduleRules.calendar.isDate($0.start, inSameDayAs: f.day)
+        }) else { throw Missing.fixture }
+        let changes = current.diff.changes(totalWeeks: current.totalWeeks)
+        check(store.confirmedRoomEdit(connection: current, previous: previous, changes: changes, now: slot.start) == nil,
+              "restored evidence cannot move a lesson that already started")
+        let adjustment = CourseException(courseID: slot.courseID, day: f.day, start: slot.start, end: slot.end, room: "D507")
+        guard store.updateCourseException(adjustment, termID: f.termID) else { throw Missing.fixture }
+        check((try? f.prepare()) == nil && f.rooms() == ["A302", "D507", "A302"],
+              "a local adjustment after reconnect blocks an overlapping restored change")
+        guard store.updateCourseException(adjustment, termID: f.termID, deleting: true) else { throw Missing.fixture }
+        let edit = try f.prepare()
+        check(!edit.receipt.automatic && edit.receipt.roomChanges.map(\.week) == [8]
+              && service.apply(edit, in: store) && f.rooms() == ["A302", "B205", "A302"]
+              && store.courses == edit.before.courses && store.courseTasks == edit.before.courseTasks
+              && service.connection?.mode == .review && service.connection?.diff.isEmpty == true,
+              "restore then reconnect, prepare and apply only the verified future week without changing tasks")
+        check(service.undo(in: store) && store.termContents == local && service.connection?.review == previous
+              && (try? f.prepare())?.receipt.roomChanges.map(\.week) == [8],
+              "undo restores the manual comparison so the same lesson can be reviewed again")
+
+        var different = backup
+        guard different.courses.count == 1 else { throw Missing.fixture }
+        different.courses[0].room = "D507"
+        try store.restoreSemester(different)
+        service.installForTesting(updated, store: store)
+        let mismatched = await connect(split)
+        check(mismatched && (try? f.prepare()) == nil && f.rooms() == ["D507", "D507", "D507"],
+              "the same course ID in a different backup is insufficient for a room comparison")
     }
 
     private static func checkRecovery(_ check: Check) throws {

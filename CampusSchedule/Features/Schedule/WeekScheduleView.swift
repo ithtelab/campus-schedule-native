@@ -44,6 +44,12 @@ struct WeekScheduleView: View {
         var id: Date { date }
     }
 
+    private struct CalendarDay: Equatable {
+        let termID: String
+        let semesterStart: Date
+        let day: Date
+    }
+
     private var dayCount: Int { showsWeekend ? 7 : 5 }
     private var usesList: Bool { typeSize.isAccessibilitySize || showsDayList }
     private var scrollsHeader: Bool { typeSize.isAccessibilitySize || (usesList && verticalSize == .compact) }
@@ -60,12 +66,19 @@ struct WeekScheduleView: View {
     }
 
     var body: some View {
-        @Bindable var timetable = store
+        let calendarDay = CalendarDay(termID: store.activeTermID, semesterStart: store.semesterStart,
+                                      day: calendar.startOfDay(for: store.now))
+        // An outgoing page may finish a swipe after a widget has selected another semester.
+        let selection = Binding(get: { store.selectedWeek }, set: { week in
+            guard store.activeTermID == calendarDay.termID, store.semesterStart == calendarDay.semesterStart,
+                  (1...store.totalWeeks).contains(week) else { return }
+            store.selectedWeek = week
+        })
         let current = plan(for: store.selectedWeek)
         NavigationStack {
             VStack(spacing: 0) {
                 if !scrollsHeader { pageHeader(current, week: store.selectedWeek) }
-                TabView(selection: $timetable.selectedWeek) {
+                TabView(selection: selection) {
                     ForEach(1...store.totalWeeks, id: \.self) { week in
                         weekPage(week, plan: week == store.selectedWeek ? current : plan(for: week))
                             .accessibilityHidden(week != store.selectedWeek)
@@ -78,11 +91,12 @@ struct WeekScheduleView: View {
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
             .background(DesignSystem.inkCanvas)
-            .onChange(of: calendar.startOfDay(for: store.now)) { yesterday, today in
-                guard store.activeTermID == store.todayTermID, selectedDay == nil,
+            .onChange(of: calendarDay) { old, new in
+                guard old.termID == new.termID, old.semesterStart == new.semesterStart,
+                      store.activeTermID == new.termID, store.activeTermID == store.todayTermID, selectedDay == nil,
                       selectedCourse == nil, selectedConflict == nil, !showingWeeks else { return }
-                let next = InkWeek.followingWeek(selected: store.selectedWeek, previousDay: yesterday,
-                    newDay: today, semesterStart: store.semesterStart, totalWeeks: store.totalWeeks)
+                let next = InkWeek.followingWeek(selected: store.selectedWeek, previousDay: old.day,
+                    newDay: new.day, semesterStart: new.semesterStart, totalWeeks: store.totalWeeks)
                 if next != store.selectedWeek { store.selectedWeek = next }
             }
             .navigationBarTitleDisplayMode(.inline)

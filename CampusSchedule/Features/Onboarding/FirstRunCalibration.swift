@@ -179,6 +179,11 @@ struct FirstRunCalibration: View {
 
     private var academicWeek: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if draft.targetTermID != nil && sourceID != draft.previousID {
+                Text("正在确认「\(original.name)」")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
+                    .accessibilityIdentifier("firstRun.targetTerm")
+            }
             Text("今天是第几周？")
                 .font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Text(todayLabel).font(.subheadline).foregroundStyle(DesignSystem.inkNote)

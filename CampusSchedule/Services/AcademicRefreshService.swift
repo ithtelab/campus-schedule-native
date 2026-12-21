@@ -208,11 +208,12 @@ final class AcademicRefreshService {
             var previous = old?.review ?? AcademicReviewState.bind(candidate.baseline, to: local,
                                                                   source: reconnecting ? nil : initial)
             if let old {
-                if let identity = old.latestSource ?? previous.source {
+                let identity = old.latestSource ?? previous.comparisonSource
+                if let identity {
                     guard let initial, identity.sameAccountAndTerm(as: initial) else { throw RefreshError.identity }
                 }
                 guard AcademicRefreshDiff.hasContinuity(baseline: old.latest, latest: baseline,
-                    previous: old.latestSource ?? previous.source, incoming: initial) else {
+                    previous: identity, incoming: initial) else {
                     throw RefreshError.identity
                 }
                 if AcademicCheckPolicy.suspiciousDrop(previous: old.latest, next: baseline, totalWeeks: term.totalWeeks) {
@@ -297,13 +298,14 @@ final class AcademicRefreshService {
             try Task.checkCancellation()
             guard revision == currentRevision, !requiresReconnect(active),
                   active.expires > Date(), connection?.id == active.id else { return }
-            if let oldSource = active.latestSource ?? active.review?.source {
+            let oldSource = active.latestSource ?? active.review?.comparisonSource
+            if let oldSource {
                 guard let newSource = fetched.source, oldSource.sameAccountAndTerm(as: newSource) else {
                     throw RefreshError.identity
                 }
             }
             guard AcademicRefreshDiff.hasContinuity(baseline: active.latest, latest: fetched.rows,
-                previous: active.latestSource ?? active.review?.source, incoming: fetched.source) else {
+                previous: oldSource, incoming: fetched.source) else {
                 throw RefreshError.identity
             }
             let changed = fetched.rows != active.latest && fetched.rows != active.baseline
@@ -510,6 +512,7 @@ final class AcademicRefreshService {
                 return
             }
             if active.schoolRevision != term.schoolRevision {
+                let beforeLastWrite = active.pending == nil ? active.lastCommit?.previous : nil
                 active.pending = nil
                 active.lastCommit = nil
                 active.chosenMode = .review
@@ -517,7 +520,7 @@ final class AcademicRefreshService {
                 active.needsLogin = true
                 active.schoolRevision = term.schoolRevision
                 if let old = active.review {
-                    let safe = old.afterRestoring(term)
+                    let safe = old.afterRestoring(term, beforeLastWrite: beforeLastWrite)
                     active.review = safe
                     active.baseline = safe.baseline
                 }

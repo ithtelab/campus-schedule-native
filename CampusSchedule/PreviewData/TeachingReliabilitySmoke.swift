@@ -8,6 +8,7 @@ import Foundation
 
     static func run(_ check: Check) {
         do { try checkCalendarDraft(check) } catch { check(false, "calendar draft and first restore") }
+        checkPendingCalendar(check)
         checkRoles(check)
         checkRemovingRole(check)
         do { try checkRoleRestoration(check) } catch { check(false, "restore a former student timetable") }
@@ -73,6 +74,41 @@ import Foundation
               && afterCalibration.totalWeeks == 21 && afterCalibration.exams == [exam]
               && afterCalibration.termContents[id]?.calendarConfirmed == true,
               "a calibrated exam-only term survives reopening with the confirmed week")
+    }
+
+    private static func checkPendingCalendar(_ check: Check) {
+        let store = PreviewStore(testingInMemory: true)
+        let present = store.activeTermID
+        let today = store.date(week: 8, day: 2)
+        let current = PreviewStore.TermContent(name: "当前学期", startDate: store.semesterStart,
+            totalWeeks: 20, periods: PreviewStore.defaultPeriods, courses: [])
+        var future = current
+        future.name = "下学期"
+        future.startDate = store.date(week: 25)
+        future.calendarConfirmed = true
+        store.termContents = [present: current, "later": future]
+        store.selectTerm("later", now: today)
+        let target = store.systemTermID(at: today)
+        check(target == present && !store.needsFirstCalendar, "today and the selected future term are distinct")
+        for entry in [FirstRunRoute.Entry.manualForDay(today), .manual, .school] {
+            check(store.beginCalendarIfNeeded(entry, in: target)
+                  && store.introduction == .firstCourse(termID: present, role: .student, entry: entry),
+                  "direct, task and school entry must calibrate today's actual semester")
+            store.finishIntroduction()
+            check(store.activeTermID == "later" && store.termContents[present] == current,
+                  "cancelling first-course calibration keeps the browsed semester")
+        }
+        guard let draft = store.calendarDraft(for: .student, targetTermID: target) else {
+            return check(false, "missing pinned first-course calendar")
+        }
+        store.termContents[present]?.name = "修改后的学期"
+        check(!store.commitCalendar(draft) && store.activeTermID == "later"
+              && store.calendarDraft(for: .teacher, targetTermID: target) == nil,
+              "do not silently switch roles or write back a stale pinned semester")
+        store.termContents[present] = current
+        check(store.commitCalendar(draft, start: current.startDate, weeks: 21, periods: current.periods)
+              && store.activeTermID == present && store.totalWeeks == 21 && !store.needsFirstCalendar
+              && store.termContents["later"] == future, "confirmed calibration targets the original day only")
     }
 
     // Both calendars deliberately have the same dates, course ID, title and times.
@@ -327,6 +363,8 @@ import Foundation
         let id = store.activeTermID
         guard let course = store.courses.first, let student = store.terms(for: .student).first?.id,
               let first = store.occurrences.first else { return check(false, "teaching journal fixture") }
+        store.refreshCourseTimes()
+        check(store.courses.first == course, "refreshing lesson times preserves the class and teaching assignment")
         let original = TeachingRecord(courseID: course.id, week: 8, topic: "函数", materials: "讲义")
         var updated = original
         updated.progress = "第三页"
