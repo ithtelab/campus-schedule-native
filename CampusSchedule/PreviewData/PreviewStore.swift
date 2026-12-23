@@ -125,7 +125,8 @@ final class PreviewStore {
             totalWeeks = try container.decode(Int.self, forKey: .totalWeeks)
             periods = try container.decode([DemoPeriod].self, forKey: .periods)
             courses = try container.decode([DemoCourse].self, forKey: .courses)
-            exceptions = try container.decodeIfPresent([CourseException].self, forKey: .exceptions) ?? []
+            let savedChanges = try container.decodeIfPresent([CourseException].self, forKey: .exceptions) ?? []
+            exceptions = CourseAdjustment.effectiveExceptions(savedChanges)
             exams = try container.decodeIfPresent([Exam].self, forKey: .exams) ?? []
             courseTasks = try container.decodeIfPresent([CourseTask].self, forKey: .courseTasks) ?? []
             // An older saved term may have only a manually chosen start date. Never discard it as a new blank term.
@@ -294,7 +295,7 @@ final class PreviewStore {
         }
         if deleting {
             // 恢复时必须核对整条记录。同一个 ID 的教室或时间也可能已在别处改过。
-            guard currentChanges == [exception] else {
+            guard currentChanges.last == exception else {
                 errorMessage = "这次调整已变更或移除，请重新打开课程核对。"
                 return false
             }
@@ -525,6 +526,8 @@ final class PreviewStore {
     @ObservationIgnored private var batchDepth = 0
     private(set) var academicReceipt: AcademicReceipt?
     private(set) var academicTransactionID: UUID?
+    // 只保留本次启动内最近一次实际写入的学生导入，不进入归档或云端。
+    var studentImportUndo: StudentImportUndo?
     var liveEnabled = false { didSet { save() } }
     // Showing both in Today does not grant permission to show both on the lock screen.
     var liveBothRoles = false { didSet { save() } }
@@ -873,9 +876,9 @@ final class PreviewStore {
     ///
     /// 节次数允许 1…20：各校作息差异很大（有 8 节、有 14 节），早期版本固定 10 节
     /// 会让非 10 节的学校无法录入。编号必须从 1 连续，网格按下标定位。
-    static let supportedPeriodRange = 1...20
+    nonisolated static let supportedPeriodRange = 1...20
 
-    static func isValid(_ content: TermContent) -> Bool {
+    nonisolated static func isValid(_ content: TermContent) -> Bool {
         guard (1...53).contains(content.totalWeeks),
               supportedPeriodRange.contains(content.periods.count) else { return false }
         guard content.periods.map(\.id) == Array(1...content.periods.count) else { return false }
@@ -989,13 +992,18 @@ final class PreviewStore {
     }
 
     /// Build the exact same dated lessons for an unsaved edit as for the calendar and notification engine.
-    static func occurrences(in content: TermContent, termID: String) -> [CourseOccurrence] {
+    nonisolated static func occurrences(in content: TermContent, termID: String) -> [CourseOccurrence] {
         var result: [CourseOccurrence] = []
+        let calendar = ScheduleRules.calendar
+        var adjustments: [String: [Date: CourseException]] = [:]
+        for entry in content.exceptions {
+            adjustments[entry.courseID, default: [:]][calendar.startOfDay(for: entry.day)] = entry
+        }
         for course in content.courses {
             let pattern = WeekPattern.infer(from: course.weeks, totalWeeks: content.totalWeeks)
             for week in course.weeks where (1...content.totalWeeks).contains(week) {
                 let day = Self.date(week: week, day: course.weekday, semesterStart: content.startDate)
-                let change = content.exceptions.last { $0.courseID == course.id && ScheduleRules.calendar.isDate($0.day, inSameDayAs: day) }
+                let change = adjustments[course.id]?[day]
                 // 停课不在课表里占位：学生看到的应当是没有这节课，而不是一条划掉的记录。
                 // 需要回顾停课的话，课程详情里仍可查到。
                 if change?.cancelled == true { continue }
@@ -1065,11 +1073,7 @@ final class PreviewStore {
             try persistence.save(encoded)
             academicReceipt = data.academicReceipt
             synchronize()
-            // 云端统一使用归档格式：它有版本号与校验，恢复路径也复用它。
-            if cloudSyncEnabled, hasCloudContent {
-                do { scheduleCloudPush(try makeArchive().encoded()) }
-                catch { cloudSyncStatus = "课表无法同步：\(error.localizedDescription)" }
-            }
+            if cloudSyncEnabled { scheduleCloudPush() }
             return true
         } catch { errorMessage = "保存失败：\(error.localizedDescription)"; return false }
     }
@@ -1125,9 +1129,24 @@ final class PreviewStore {
 
     // MARK: - iCloud 同步
 
+    private(set) var needsCloudRestoreUploadConfirmation = false
+
+    private var restoreUploadStatus: String {
+        "本机课表已提交给 iCloud。若随后收到不同的副本，会保留两份等你核对。"
+    }
+
     func refreshCloudSync() {
         guard cloudSyncEnabled else { return }
         _ = beginCloudSync()
+    }
+
+    func confirmCloudRestoreUpload() {
+        guard needsCloudRestoreUploadConfirmation, cloudSyncEnabled, !storageReadOnly, !isPreview,
+              pendingCloudConflict == nil, cloudSync.requiresRestoreComparison else { return }
+        cloudPushTask?.cancel()
+        // 确认只对当前这次检查有效。若副本刚刚到达，仍按两端内容进行核对。
+        do { try reconcileCloud(localData: makeArchive().encoded(), confirmingRestoreUpload: true) }
+        catch { handleCloudError(error) }
     }
 
     func resumeCloudSyncIfNeeded() {
@@ -1154,9 +1173,10 @@ final class PreviewStore {
         }
     }
 
-    /// 初次启用时，空的默认学期不应覆盖 iCloud 中的课表。
+    /// 初次启用时忽略空白占位学期，用户专门恢复的空学期仍需要核对。
     private var hasCloudContent: Bool {
-        cloudSync.lastSyncedPayloadForComparison != nil || !milestones.isEmpty || termContents.count > 1
+        cloudSync.requiresRestoreComparison || cloudSync.lastSyncedPayloadForComparison != nil
+            || !milestones.isEmpty || termContents.count > 1
             || termContents.values.contains {
                 $0.role == .teacher || $0.calendarConfirmed || $0.name != "我的学期" || !$0.courses.isEmpty || !$0.exams.isEmpty || !$0.exceptions.isEmpty
                     || $0.periods != Self.defaultPeriods || $0.totalWeeks != 20
@@ -1181,27 +1201,42 @@ final class PreviewStore {
             try reconcileCloud(localData: hasCloudContent ? makeArchive().encoded() : nil)
         } catch {
             handleCloudError(error, enabling: explicit)
-            return false
+            // 同步期间读到了新版本，连接仍有效，保留两份等待用户核对。
+            return error is CloudSync.ChangedCopy
         }
         return true
     }
 
-    private func reconcileCloud(localData: Data?) throws {
+    private func reconcileCloud(localData: Data?, confirmingRestoreUpload: Bool = false) throws {
         guard pendingCloudConflict == nil else { return }
         try cloudSync.requestSync()
         guard !cloudSync.remoteIsCorrupt else { throw CloudSyncError.decodeFailed }
-        switch cloudSync.decision(local: localData) {
+        let remote = cloudSync.remote()
+        let decision = cloudSync.decision(local: localData, remote: remote)
+        needsCloudRestoreUploadConfirmation = decision == .confirmRestoreUpload
+        switch decision {
         case .idle:
             if let localData { cloudSync.markSynced(localData) }
             cloudSyncStatus = localData == nil ? "正在检查 iCloud 中是否有课表。" : "已是最新。"
         case .pushLocal:
-            if let localData { try cloudSync.push(localData) }
-            cloudSyncStatus = "已交给 iCloud 同步，其他设备更新可能稍有延迟。"
+            if let localData { try cloudSync.push(localData, replacing: remote) }
+            cloudSyncStatus = cloudSync.requiresRestoreComparison ? restoreUploadStatus
+                : "已交给 iCloud 同步，其他设备更新可能稍有延迟。"
+        case .confirmRestoreUpload:
+            if confirmingRestoreUpload, let localData {
+                try cloudSync.push(localData, replacing: nil)
+                needsCloudRestoreUploadConfirmation = false
+                cloudSyncStatus = restoreUploadStatus
+            } else {
+                cloudSyncStatus = "暂未找到 iCloud 副本，可能还在下载。恢复的课表已保留在本机，可稍后重新检查或确认上传。"
+            }
+        case .restoreUploadPending:
+            cloudSyncStatus = restoreUploadStatus
         case .applyRemote:
-            guard let remote = cloudSync.remote() else { throw CloudSyncError.decodeFailed }
+            guard let remote else { throw CloudSyncError.decodeFailed }
             try applyRemote(remote)
         case .conflict:
-            if let remote = cloudSync.remote() { holdCloudConflict(remote) }
+            if let remote { holdCloudConflict(remote) }
         }
         cloudRetryPending = false
     }
@@ -1209,6 +1244,7 @@ final class PreviewStore {
     private func stopCloudSync() {
         cloudPushTask?.cancel()
         cloudRetryPending = false
+        needsCloudRestoreUploadConfirmation = false
         cloudSync.stopObserving()
         cloudSync.resetSyncState()
         pendingCloudConflict = nil
@@ -1228,6 +1264,11 @@ final class PreviewStore {
 
     private func handleCloudError(_ error: any Error, enabling: Bool = false) {
         cloudPushTask?.cancel()
+        if let change = error as? CloudSync.ChangedCopy {
+            holdCloudConflict(change.latest)
+            cloudSyncStatus = change.localizedDescription
+            return
+        }
         switch CloudSyncPlan.recovery(after: error, enabling: enabling) {
         case .requireConsent:
             stopCloudSync()
@@ -1253,7 +1294,9 @@ final class PreviewStore {
 
     /// 远端变化：本地没改过就直接采用，改过则挂起等用户决定。
     private func handleRemoteChange(_ payload: StampedPayload) {
-        guard cloudSyncEnabled, !storageReadOnly, payload.deviceID != cloudSync.deviceID else { return }
+        guard cloudSyncEnabled, !storageReadOnly,
+              payload.deviceID != cloudSync.deviceID || cloudSync.requiresRestoreComparison else { return }
+        needsCloudRestoreUploadConfirmation = false
         guard !payload.payload.isEmpty else { cloudSyncStatus = "iCloud 同步空间不足，课表已保留在本机。"; return }
         if pendingCloudConflict != nil {
             holdCloudConflict(payload)
@@ -1262,11 +1305,7 @@ final class PreviewStore {
         guard let localData = try? makeArchive().encoded() else {
             cloudSyncStatus = "本机课表尚未通过校验，未应用云端内容。"; return
         }
-        switch CloudSyncPlan.decide(
-            local: hasCloudContent ? StampedPayload(updatedAt: Date(), deviceID: cloudSync.deviceID, payload: localData) : nil,
-            remote: payload,
-            lastSyncedPayload: cloudSync.lastSyncedPayloadForComparison
-        ) {
+        switch cloudSync.decision(local: hasCloudContent ? localData : nil, remote: payload) {
         case .applyRemote:
             do { try applyRemote(payload) }
             catch { handleCloudError(error) }
@@ -1275,39 +1314,43 @@ final class PreviewStore {
             cloudSync.markSynced(payload.payload)
             cloudRetryPending = false
             cloudSyncStatus = "已是最新。"
+        case .restoreUploadPending:
+            cloudSyncStatus = restoreUploadStatus
         default: break
         }
     }
 
     private func holdCloudConflict(_ payload: StampedPayload) {
         cloudPushTask?.cancel()
+        cloudRetryPending = false
+        needsCloudRestoreUploadConfirmation = false
         pendingCloudConflict = payload
-        cloudSyncStatus = "iCloud 与本机都有改动，解决冲突后会继续同步。"
+        cloudSyncStatus = "本机与 iCloud 课表不同。已保留两份，请核对后再继续同步。"
     }
 
     private func applyRemote(_ payload: StampedPayload) throws {
-        try cloudSync.requestSync()
+        try cloudSync.verifyCurrent(payload)
         let archive = try ScheduleArchive.decoded(from: payload.payload)
         try restore(from: archive)
         cloudPushTask?.cancel()
         cloudSync.markSynced(payload.payload)
         cloudRetryPending = false
         pendingCloudConflict = nil
-        cloudSyncStatus = "已同步来自其他设备的改动。"
+        cloudSyncStatus = "已使用 iCloud 版本。"
     }
 
     /// 用户选择采用 iCloud 版本。
     func resolveConflictUsingCloud() {
-        guard let payload = pendingCloudConflict else { return }
+        guard cloudSyncEnabled, !storageReadOnly, let payload = pendingCloudConflict else { return }
         do { try applyRemote(payload) }
         catch { handleCloudError(error) }
     }
 
     /// 用户选择保留本机版本，覆盖云端。
     func resolveConflictKeepingLocal() {
-        guard pendingCloudConflict != nil else { return }
+        guard cloudSyncEnabled, !storageReadOnly, let payload = pendingCloudConflict else { return }
         do {
-            try cloudSync.push(try makeArchive().encoded())
+            try cloudSync.push(try makeArchive().encoded(), replacing: payload)
             cloudRetryPending = false
             pendingCloudConflict = nil
             cloudSyncStatus = "已保留本机课表并覆盖 iCloud。"
@@ -1316,16 +1359,16 @@ final class PreviewStore {
         }
     }
 
-    /// 合并连续保存，避免每敲一个字就写一次 iCloud。
-    private func scheduleCloudPush(_ data: Data) {
+    /// 合并连续保存。即使本次保存的是空课表，也要先取消上一份待上传的快照。
+    private func scheduleCloudPush() {
         cloudPushTask?.cancel()
-        guard !cloudRetryPending, pendingCloudConflict == nil else { return }
+        guard !cloudRetryPending, pendingCloudConflict == nil, hasCloudContent else { return }
         cloudPushTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .seconds(2))
                 try Task.checkCancellation()
-                guard cloudSyncEnabled, pendingCloudConflict == nil else { return }
-                try reconcileCloud(localData: data)
+                guard cloudSyncEnabled, !storageReadOnly, pendingCloudConflict == nil, hasCloudContent else { return }
+                try reconcileCloud(localData: makeArchive().encoded())
             } catch is CancellationError {} catch { handleCloudError(error) }
         }
     }
@@ -1417,7 +1460,10 @@ final class PreviewStore {
         let items = liveAgendaOccurrences(at: now)
         let snapshotRole = activeRole
         let payloads = widgetPayloads(at: now)
-        let reminderItems = systemReminderOccurrences(at: now)
+        let walking = WalkingReminderPlan(terms: termContents, enabled: reminderPreview)
+        // 课间刷新时可能还没到出发时间，需要上一节的位置才能继续计算路线。
+        let reminderItems = systemReminderOccurrences(at: walking.settings.isActive
+            ? ScheduleRules.calendar.startOfDay(for: now) : now)
         let snapshotLead = reminderMinutes
         let snapshotMilestones = milestones
         let examsByTerm = termContents.mapValues(\.exams)
@@ -1447,7 +1493,8 @@ final class PreviewStore {
             do {
                 try await CourseNotifications.shared.synchronize(courses: reminderItems, enabled: courseRemindersEnabled,
                     lead: snapshotLead, endEnabled: endRemindersEnabled, endLead: endReminderLead,
-                    milestones: snapshotMilestones, examsByTerm: examsByTerm, tasksByTerm: taskSnapshots)
+                    milestones: snapshotMilestones, examsByTerm: examsByTerm, tasksByTerm: taskSnapshots,
+                    walking: walking)
             } catch is CancellationError {} catch {
                 if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
@@ -1465,7 +1512,7 @@ final class PreviewStore {
         Self.date(week: week, day: day, semesterStart: semesterStart)
     }
 
-    private static func date(week: Int, day: Int, semesterStart: Date) -> Date {
+    nonisolated private static func date(week: Int, day: Int, semesterStart: Date) -> Date {
         let calendar = ScheduleRules.calendar
         let start = calendar.startOfDay(for: semesterStart)
         return calendar.date(byAdding: .day, value: (week - 1) * 7 + day, to: start) ?? start
@@ -1578,6 +1625,11 @@ final class PreviewStore {
         try ScheduleArchive.decoded(from: data)
     }
 
+    private func commitRestoration(exportedAt: Date?, _ changes: () -> Void) -> Bool {
+        if isPreview { return commitBatch(changes) }
+        return cloudSync.commitLocalRestore(exportedAt: exportedAt) { commitBatch(changes) }
+    }
+
     /// 用备份替换全部学期。调用方必须已经让用户确认；成功后立即保存并同步系统状态。
     func restore(from archive: ScheduleArchive, now: Date = Date()) throws {
         let validated = try archive.validated()
@@ -1596,7 +1648,7 @@ final class PreviewStore {
                 && $0.courseTasks.isEmpty && $0.teachingRecords.isEmpty && $0.exceptions.isEmpty
         } == true
         storageIssue = nil
-        guard commitBatch({
+        guard commitRestoration(exportedAt: validated.exportedAt, {
             termContents = restored
             // Use the same selection as Today and widgets. A later, empty
             // first-launch placeholder must not cover an imported semester.
@@ -1626,7 +1678,7 @@ final class PreviewStore {
         if previousRole != activeRole { roleNavigationRevision += 1 }
     }
 
-    func restoreSemester(_ semester: ArchivedSemester) throws {
+    func restoreSemester(_ semester: ArchivedSemester, exportedAt: Date? = nil) throws {
         guard !storageReadOnly else { throw CocoaError(.fileWriteNoPermission) }
         if termContents[semester.id] == nil && termContents.count >= ScheduleArchive.maximumSemesters {
             throw ArchiveError.tooManySemesters(termContents.count + 1)
@@ -1634,7 +1686,7 @@ final class PreviewStore {
         let content = try decodedRestoration(semester)
         let previousRole = activeRole
         try backupBeforeReplacing()
-        guard commitBatch({
+        guard commitRestoration(exportedAt: exportedAt, {
             termContents[semester.id] = content
             if let receipt = academicReceipt, receipt.termID == semester.id, content != receipt.after {
                 academicReceipt = nil
@@ -1683,7 +1735,7 @@ final class PreviewStore {
             course.remindersEnabled = archived.remindersEnabled
             return course
         }
-        let exceptions = term.exceptions.map { change in
+        let exceptions = CourseAdjustment.effectiveExceptions(term.exceptions).map { change in
             CourseException(id: UUID(uuidString: change.id) ?? UUID(), courseID: change.courseID,
                 day: change.day, cancelled: change.cancelled, start: change.start, end: change.end, room: change.room)
         }
@@ -1737,10 +1789,10 @@ final class PreviewStore {
         termContents[termID]?.courses.first { $0.id == id }
     }
 
-    /// 新建学期，返回新学期标识。节次时间沿用当前学期的作息，减少重复输入。
+    /// 仅沿用指定同身份学期的作息。未指定来源时保留原有的当前学期行为。
     @discardableResult
     func addTerm(name: String? = nil, start: Date? = nil, totalWeeks weeks: Int = 20,
-                 reusePeriods: Bool = true, select: Bool = false) -> String {
+                 reusePeriods: Bool = true, select: Bool = false, periodSourceID: String? = nil) -> String {
         guard !storageReadOnly else { errorMessage = storageIssue; return activeTermID }
         guard termContents.count < ScheduleArchive.maximumSemesters else {
             errorMessage = "最多可保存 \(ScheduleArchive.maximumSemesters) 个学期。"
@@ -1754,11 +1806,21 @@ final class PreviewStore {
             errorMessage = "请填写学期名称，并选择第一周的周一。"
             return activeTermID
         }
+        let newPeriods: [DemoPeriod]
+        if reusePeriods, let periodSourceID {
+            guard let source = termContents[periodSourceID], source.role == activeRole, !source.periods.isEmpty else {
+                errorMessage = "原学期已变化，请重新选择作息来源。"
+                return activeTermID
+            }
+            newPeriods = source.periods
+        } else {
+            newPeriods = reusePeriods && !periods.isEmpty ? periods : Self.defaultPeriods
+        }
         var content = TermContent(
             name: suggested,
             startDate: startDate,
             totalWeeks: weeks,
-            periods: reusePeriods && !periods.isEmpty ? periods : Self.defaultPeriods,
+            periods: newPeriods,
             courses: [],
             exceptions: []
         )
@@ -1833,7 +1895,7 @@ final class PreviewStore {
         return plan
     }
 
-    static func parsedCourse(_ course: DemoCourse) -> ParsedCourse {
+    nonisolated static func parsedCourse(_ course: DemoCourse) -> ParsedCourse {
         ParsedCourse(title: course.title, teacher: course.teacher, room: course.room, weekday: course.weekday,
                      startPeriod: course.startPeriod, endPeriod: course.endPeriod, weeks: course.weeks)
     }
@@ -1888,74 +1950,78 @@ final class PreviewStore {
             errorMessage = "当前学期已改变，请重新预览导入内容。"; return 0
         }
         let current = makeImportPlan(ParseOutcome(courses: plan.courses))
-        guard current.courses == plan.courses, current.conflicts == plan.conflicts else {
+        // 同一份方案重复提交仍算成功。只要需要写入，就必须与预览时的课程和冲突完全一致。
+        guard plan.basis?.totalWeeks == totalWeeks, plan.basis?.periodCount == periods.count,
+              current.courses == plan.courses,
+              (current.basis == plan.basis && current.conflicts == plan.conflicts)
+                || current.unchangedCount == current.courses.count else {
             errorMessage = "预览期间课表或作息发生了变化。请关闭预览并重新解析。"
             return 0
         }
-        return applyImport(plan.courses)
+        return applyReviewedImport(current, inputCount: plan.courses.count)
     }
 
-
-    /// 把导入的课程合并进当前学期。
-    ///
-    /// 同名同时间的课程覆盖原条目而不是重复添加；其余追加。
-    /// 时间标签根据节次从作息表推导，保证导入后立即显示正确时刻。
-    /// - Returns: 实际写入的课程数。少于输入数量说明有课程被跳过，调用方应当提示用户。
+    /// 返回已接受的安排数，含完全相同且无需写入的安排。
     @discardableResult
     func applyImport(_ imported: [ParsedCourse]) -> Int {
-        guard !storageReadOnly, activeRole == .student, !imported.isEmpty else { return 0 }
-        // 确认之前作息或周数可能改变，写入前再做一次边界校验。
-        let reviewed = makeImportPlan(ParseOutcome(courses: imported))
-        let byIndex = Dictionary(uniqueKeysWithValues: periods.map { ($0.id, $0) })
-        var result = courses
-        var written = 0
-        var skipped = 0
+        applyReviewedImport(makeImportPlan(ParseOutcome(courses: imported)), inputCount: imported.count)
+    }
+
+    private func applyReviewedImport(_ reviewed: ImportPlanner.Plan, inputCount: Int) -> Int {
+        guard !storageReadOnly, let before = activeContent, before.role == .student, inputCount > 0 else { return 0 }
+        guard pendingCloudConflict == nil else {
+            errorMessage = "请先核对本机和 iCloud 中的课表，再导入课程。"; return 0
+        }
+        guard let after = Self.proposedStudentImport(reviewed, in: before) else {
+            errorMessage = "课表或作息已变化，或课程未通过校验。请重新核对，原课表已保留。"; return 0
+        }
+        let termID = activeTermID
+        if after.courses != before.courses {
+            do { try backupBeforeReplacing() }
+            catch { errorMessage = "无法备份导入前的数据，未导入。"; return 0 }
+            guard commitBatch({ termContents[termID] = after }) else { return 0 }
+            studentImportUndo = StudentImportUndo(termID: termID, before: before, after: after,
+                                                   academicTransactionID: academicTransactionID)
+        }
+        let accepted = reviewed.courses.count
+        let skipped = inputCount - accepted
+        errorMessage = skipped > 0
+            ? "已接受 \(accepted) 条安排，另有 \(skipped) 条未写入，请检查导入预览和学期作息。"
+            : nil
+        return accepted
+    }
+
+    /// 预览核对与保存走相同的变更规则，调停课仍通过本机课程 ID 关联。
+    nonisolated static func proposedStudentImport(_ reviewed: ImportPlanner.Plan, in before: TermContent) -> TermContent? {
+        guard before.role == .student, Self.isValid(before), let basis = reviewed.basis,
+              before.totalWeeks == basis.totalWeeks, before.periods.count == basis.periodCount,
+              before.courses.map(Self.parsedCourse) == basis.existing else { return nil }
+        var after = before
         for parsed in reviewed.courses {
-            guard let start = byIndex[parsed.startPeriod], let end = byIndex[parsed.endPeriod] else {
-                skipped += 1
+            guard parsed.startPeriod >= 1, parsed.endPeriod >= parsed.startPeriod,
+                  parsed.endPeriod <= before.periods.count else { return nil }
+            if let index = ImportPlanner.replacementIndex(for: parsed, in: basis.existing, totalWeeks: before.totalWeeks) {
+                let original = before.courses[index]
+                guard original.room != parsed.room || original.teacher != parsed.teacher else { continue }
+                // 匹配的安排只更新教师和教室。保留本地 ID、时间、提醒、颜色和标注，
+                // 关联的待办及调停课仍然指向原课程。
+                after.courses[index] = original.importingDetails(from: parsed)
                 continue
             }
-            let existing = result.map { ParsedCourse(title: $0.title, teacher: $0.teacher, room: $0.room,
-                weekday: $0.weekday, startPeriod: $0.startPeriod, endPeriod: $0.endPeriod, weeks: $0.weeks) }
-            let matchingIndex = ImportPlanner.replacementIndex(for: parsed, in: existing, totalWeeks: totalWeeks)
-            let course = DemoCourse(
-                id: matchingIndex.map { result[$0].id } ?? "import-\(UUID().uuidString)",
-                title: parsed.title,
-                room: parsed.room,
-                teacher: parsed.teacher,
-                weekday: parsed.weekday,
-                startPeriod: parsed.startPeriod,
-                endPeriod: parsed.endPeriod,
-                startTime: start.start,
-                endTime: end.end,
-                color: matchingIndex.map { result[$0].color } ?? Self.color(for: parsed.title),
-                weeks: parsed.weeks.isEmpty ? Set(1...totalWeeks) : parsed.weeks
-            )
-            // 同名同节次同天视为同一门课，替换以保留用户之后的手动修改位置。
-            if let index = matchingIndex {
-                // 保留身份与用户设置，调停课记录继续引用同一门课程。
-                var replacement = course
-                replacement.remindersEnabled = result[index].remindersEnabled
-                replacement.sourceID = result[index].sourceID
-                result[index] = replacement
-            } else {
-                result.append(course)
-            }
-            written += 1
+            // 已校验作息从 1 连续编号，且本轮规划已排除超出作息范围的行。
+            after.courses.append(DemoCourse(id: "import-\(UUID().uuidString)", title: parsed.title,
+                room: parsed.room, teacher: parsed.teacher, weekday: parsed.weekday,
+                startPeriod: parsed.startPeriod, endPeriod: parsed.endPeriod,
+                startTime: before.periods[parsed.startPeriod - 1].start,
+                endTime: before.periods[parsed.endPeriod - 1].end,
+                color: Self.color(for: parsed.title),
+                weeks: parsed.weeks.isEmpty ? Set(1...before.totalWeeks) : parsed.weeks))
         }
-        do { try backupBeforeReplacing() }
-        catch { errorMessage = "无法备份导入前的数据，未导入。"; return 0 }
-        guard commitBatch({ courses = result }) else { return 0 }
-        // 不静默吞掉：跳过任何课程都要让用户知道。
-        skipped += imported.count - reviewed.courses.count
-        errorMessage = skipped > 0
-            ? "已导入 \(written) 门课程，另有 \(skipped) 条未写入，请检查导入预览和学期作息。"
-            : nil
-        return written
+        return Self.isValid(after) ? after : nil
     }
 
     /// 按课程名稳定地分配颜色，使同一门课在多次导入后保持一致。
-    static func color(for title: String) -> CourseColor {
+    nonisolated static func color(for title: String) -> CourseColor {
         let palette = CourseColor.allCases
         var hash = 5381
         for byte in title.utf8 { hash = (hash &* 33) &+ Int(byte) }

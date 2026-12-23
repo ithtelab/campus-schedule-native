@@ -165,6 +165,81 @@ struct TodayCourseFocus: View {
     }
 }
 
+/// 同时上课和授课时每行都是独立入口。并列的课次只在本页临时调整顺序。
+struct TodayOverlappingLessons: View {
+    let title: String
+    let courses: [CourseOccurrence]
+    let combined: Bool
+    @Binding var preferred: CourseOccurrenceKey?
+    let open: (CourseOccurrence) -> Void
+    @Environment(PreviewStore.self) private var store
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let first = courses.first {
+                let kind = InkSceneKind.course(first, now: store.now)
+                TodayInkScene(kind: kind, height: 92).id(kind)
+            }
+            Label(title, systemImage: "exclamationmark.triangle")
+                .font(.headline.monospacedDigit())
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(courses, id: \.occurrenceKey) { course in
+                Divider().padding(.horizontal, 16)
+                row(course)
+            }
+        }
+        .foregroundStyle(DesignSystem.inkTitle)
+        .frame(maxWidth: .infinity)
+        .background(DesignSystem.inkFocus)
+        .clipShape(.rect(cornerRadius: 29, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 29, style: .continuous)
+                .strokeBorder(DesignSystem.inkTitle.opacity(0.15), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func row(_ course: CourseOccurrence) -> some View {
+        let source = course.termID ?? store.todayTermID
+        let info = store.lessonInfo(for: course, in: source, combined: combined)
+        let key = course.occurrenceKey
+        let isFirst = key == courses.first?.occurrenceKey
+        let tied = courses.contains { $0.start == course.start && $0.occurrenceKey != key }
+        let active = course.start <= store.now
+        let status = active ? (info.role == .teacher ? "授课中" : "上课中") : nil
+        let original = CourseLivePlan.changedFrom(course).map { "原教室 \(NowStatus.shorten($0))" }
+        let note = CourseDisplay.details([info.rowNote(for: course), original, status])
+        let times = "\(ScheduleRules.time(course.start))–\(ScheduleRules.time(course.end))"
+        return Button { open(course) } label: {
+            HStack(spacing: 9) {
+                InkAgendaLabel(symbol: original == nil ? .course(course.title) : .moved,
+                               title: course.title, note: note, time: times)
+                Image(systemName: "chevron.right").font(.footnote.weight(.medium))
+                    .foregroundStyle(DesignSystem.inkNote).accessibilityHidden(true)
+            }
+            .frame(minHeight: 46)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .contentShape(.rect)
+        }
+        .buttonStyle(CampusPressStyle())
+        .accessibilityIdentifier(isFirst ? "today.focus" : "today.focus.\(key.identifier)")
+        .accessibilityLabel(CourseDisplay.details([course.title, note, times, "时间重叠"], separator: "，"))
+        .accessibilityHint(tied ? "查看本次课程。长按可调整这次的显示顺序。" : "查看本次课程")
+        .contextMenu {
+            if tied {
+                if preferred == key {
+                    Button("恢复默认顺序", systemImage: "arrow.counterclockwise") { preferred = nil }
+                } else {
+                    Button("本次优先显示", systemImage: "arrow.up.to.line") { preferred = key }
+                }
+            }
+        }
+    }
+}
+
 struct TodayTaskCard: View {
     let task: AgendaTask
     let now: Date
@@ -175,7 +250,7 @@ struct TodayTaskCard: View {
     let complete: () -> Void
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var size
-    private var overdue: Bool { task.due < now }
+    private var overdue: Bool { task.isOverdue(at: now) }
     private var courseLabel: String { CourseDisplay.details([roleLabel, task.courseTitle]) }
     private var deadline: String {
         if !featured && ScheduleRules.calendar.isDate(task.due, inSameDayAs: displayedDate) {

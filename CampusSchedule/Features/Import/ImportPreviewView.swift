@@ -1,8 +1,124 @@
 import SwiftUI
 
-/// 导入前的预览与确认。用户在这里看到将要写入的全部内容。
+/// 以首次预览的顺序分配稳定编号。改名、换星期或只选部分课程，都不应改变其他行的勾选状态。
+private struct ImportPreviewDraft {
+    struct Row: Identifiable {
+        let id: Int
+        let original: ParsedCourse
+        var course: ParsedCourse
+        var selected = true
+        var result: ParsedCourse?
+        var recovered = false
+        var alternative = false
+    }
+
+    private var source: ImportPlanner.Plan
+    private(set) var plan: ImportPlanner.Plan
+    private(set) var rows: [Row]
+    private(set) var selectedCount: Int
+    private(set) var recoveredCount = 0
+    private(set) var revision = UUID()
+
+    init(_ plan: ImportPlanner.Plan) {
+        self.source = plan
+        self.plan = plan
+        self.selectedCount = plan.courses.count
+        self.rows = plan.courses.enumerated().map { index, course in
+            Row(id: index, original: course, course: course, result: course)
+        }
+        appendAlternatives(plan.alternativeCourses, recovered: false)
+    }
+
+    private mutating func appendAlternatives(_ alternatives: [ParsedCourse], recovered: Bool) {
+        for course in alternatives {
+            let row = Row(id: rows.count, original: course, course: course, selected: false,
+                          recovered: recovered, alternative: true)
+            rows.append(row)
+        }
+        if recovered { recoveredCount += alternatives.count }
+    }
+
+    var hasAlternatives: Bool { rows.contains(where: \.alternative) }
+    private var canSelectMore: Bool { rows.contains { !$0.alternative && !$0.selected } }
+
+    var bulkTitle: String? {
+        if canSelectMore { return hasAlternatives ? "全选普通课" : "全选" }
+        guard selectedCount > 0 else { return nil }
+        return hasAlternatives ? "全部取消" : "取消全选"
+    }
+
+    var canImport: Bool {
+        plan.isApplicable && selectedCount == plan.courses.count
+            && rows.allSatisfy { !$0.selected || $0.result != nil }
+    }
+
+    func problem(for row: Row) -> String {
+        if let weeks = plan.basis?.totalWeeks,
+           rows.contains(where: {
+               $0.selected && $0.id != row.id && ImportPlanner.sameIdentity($0.course, row.course, totalWeeks: weeks)
+           }) {
+            if row.alternative { return "同组教学班只能选一个，请取消多选的班。" }
+            return "与另一条所选安排同名、同时间，请修改或只保留一条。"
+        }
+        return "无法导入，请对照提示修改或取消选择。"
+    }
+
+    var grouped: [(weekday: Int, rows: [Row])] {
+        Dictionary(grouping: rows, by: \.course.weekday).map { weekday, rows in
+            (weekday: weekday, rows: rows.sorted {
+                ($0.course.startPeriod, $0.course.endPeriod, $0.id) < ($1.course.startPeriod, $1.course.endPeriod, $1.id)
+            })
+        }.sorted { $0.weekday < $1.weekday }
+    }
+
+    mutating func toggleAll() {
+        let select = canSelectMore
+        // 全选只补上普通课，保留手选的教学班。明确点“全部取消”时才清空所有选择。
+        for index in rows.indices where !select || !rows[index].alternative { rows[index].selected = select }
+        replan()
+    }
+
+    mutating func toggle(_ id: Int) {
+        guard rows.indices.contains(id) else { return }
+        rows[id].selected.toggle()
+        replan()
+    }
+
+    mutating func edit(_ course: ParsedCourse, for row: Row) {
+        guard rows.indices.contains(row.id), course != rows[row.id].course else { return }
+        rows[row.id].course = course
+        replan()
+    }
+
+    mutating func extendPeriods(to count: Int) {
+        // 旧备选及其勾选状态由 rows 保留。只追加新恢复的普通课与备选班，再应用编辑。
+        let previousCount = source.courses.count
+        source = source.replanned(with: source.courses, periodCount: count)
+        for (index, course) in zip(source.sourceIndices, source.courses) where index >= previousCount {
+            let row = Row(id: rows.count, original: course, course: course, recovered: true)
+            rows.append(row)
+            recoveredCount += 1
+        }
+        appendAlternatives(source.alternativeCourses, recovered: true)
+        replan()
+    }
+
+    private mutating func replan() {
+        revision = UUID()
+        let selected = rows.filter(\.selected)
+        selectedCount = selected.count
+        // 始终从同一份来源重算。编辑过程中短暂出现的重复或矛盾提示应随修正消失。
+        plan = source.replanned(with: selected.map(\.course))
+        for index in rows.indices { rows[index].result = nil }
+        for (index, result) in zip(plan.sourceIndices, plan.courses) where selected.indices.contains(index) {
+            rows[selected[index].id].result = result
+        }
+    }
+}
+
 struct ImportPreviewView: View {
-    @State private var plan: ImportPlanner.Plan
+    @State private var review: ImportPreviewDraft
+    private let hasRefreshCandidate: Bool
     let onConfirm: (ImportPlanner.Plan) -> Bool
     let onCancel: () -> Void
     @Environment(PreviewStore.self) private var store
@@ -12,92 +128,77 @@ struct ImportPreviewView: View {
     @State private var baseline: PreviewStore.TermContent?
     @State private var draft: [DemoPeriod] = []
     @State private var editingPeriods = false
-    @State private var confirmingPartialImport = false
+    @State private var editing: ImportPreviewDraft.Row?
+    @State private var checked: CheckedImport?
+    @State private var checkFailure: UUID?
+    @State private var confirmation: CheckedImport?
+
+    private struct CheckedImport {
+        let revision: UUID
+        let plan: ImportPlanner.Plan
+        let conflicts: StudentImportConflictCheck
+    }
 
     init(plan: ImportPlanner.Plan, onConfirm: @escaping (ImportPlanner.Plan) -> Bool,
          onCancel: @escaping () -> Void) {
-        _plan = State(initialValue: plan)
+        self.init(plan: plan, hasRefreshCandidate: false, onConfirm: onConfirm, onCancel: onCancel)
+    }
+
+    init(plan: ImportPlanner.Plan, hasRefreshCandidate: Bool,
+         onConfirm: @escaping (ImportPlanner.Plan) -> Bool, onCancel: @escaping () -> Void) {
+        _review = State(initialValue: ImportPreviewDraft(plan))
+        self.hasRefreshCandidate = hasRefreshCandidate
         self.onConfirm = onConfirm
         self.onCancel = onCancel
     }
 
+    private var plan: ImportPlanner.Plan { review.plan }
     private var currentTerm: PreviewStore.TermContent? { store.termContents[store.activeTermID] }
-    private var hasChanged: Bool {
-        previewChanged || plan.targetTermID != store.activeTermID || currentTerm == nil
-            || (baseline != nil && baseline != currentTerm)
+    private var targetName: String {
+        baseline?.name ?? plan.targetTermID.flatMap { store.termContents[$0]?.name } ?? "原学期"
     }
 
-    private var canWrite: Bool { baseline != nil && !hasChanged && !store.storageReadOnly }
+    private var blockReason: String? {
+        if previewChanged || plan.targetTermID != store.activeTermID || currentTerm?.role != .student
+            || (baseline != nil && baseline != currentTerm) {
+            return "学期或课程已变化，请退出预览后重新解析。"
+        }
+        if store.storageReadOnly { return "本机数据已受保护，请到「数据与同步」中恢复。" }
+        if store.pendingCloudConflict != nil { return "请先到「数据与同步」核对本机和 iCloud 中的课表。" }
+        return nil
+    }
 
-    private var grouped: [(weekday: Int, courses: [ParsedCourse])] {
-        Dictionary(grouping: plan.courses, by: \.weekday)
-            .map { (weekday: $0.key, courses: $0.value.sorted { $0.startPeriod < $1.startPeriod }) }
-            .sorted { $0.weekday < $1.weekday }
+    private var canWrite: Bool { baseline != nil && blockReason == nil }
+    private var checkID: UUID? { canWrite && review.canImport ? review.revision : nil }
+    private var verified: CheckedImport? {
+        guard let checked, checked.revision == checkID else { return nil }
+        return checked
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    LabeledContent("课程安排", value: "\(plan.courses.count) 条")
-                    if plan.replacedCount > 0 {
-                        LabeledContent("更新已有安排", value: "\(plan.replacedCount) 条")
-                    }
-                    if !plan.conflicts.isEmpty {
-                        LabeledContent("时间重叠", value: "\(plan.conflicts.count) 处")
-                            .foregroundStyle(.orange)
-                    }
-                } header: { Text("将导入「\(store.terms.first { $0.id == plan.targetTermID }?.name ?? store.semesterName)」") }
-
-                ForEach(plan.warnings.indices, id: \.self) { index in
-                    Section { Label(plan.warnings[index], systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary) }
+                if let issue = blockReason ?? writeError {
+                    Section { Label(issue, systemImage: "exclamationmark.triangle").font(.footnote) }
                 }
-                if let recovery = plan.periodRecovery, !hasChanged {
-                    Section {
-                        Button {
-                            guard canWrite, let baseline else { return }
-                            guard let proposed = DemoPeriod.extending(baseline.periods, to: recovery.requiredCount) else {
-                                writeError = "当天剩余时间不足，请先到「学期与作息」调整节次时间。"
-                                return
-                            }
-                            writeError = nil
-                            draft = proposed
-                            editingPeriods = true
-                        } label: {
-                            Label("补齐到第 \(recovery.requiredCount) 节", systemImage: "clock.badge.plus")
-                        }
-                        .accessibilityIdentifier("import.preview.extend")
-                        .disabled(!canWrite)
-                    } footer: { Text("核对新增节次的时间后，自动重新预览这份课表。") }
-                }
-                if hasChanged {
-                    Section { Label("学期或课程已变化，请退出预览后重新解析。", systemImage: "arrow.clockwise").font(.footnote) }
-                }
-                if let writeError { Section { Text(writeError).font(.footnote) } }
-
-                if !plan.conflicts.isEmpty {
-                    Section {
-                        ForEach(plan.conflicts.indices, id: \.self) { index in
-                            let conflict = plan.conflicts[index]
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(conflict.incoming.title) 与 \(conflict.existingTitle)").font(.callout)
-                                Text("\(conflict.detail) · \(conflict.fromSameImport ? "本次导入内" : "与已有课程")")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    } header: {
-                        Text("时间冲突")
-                    } footer: {
-                        Text("导入后这些时段会有两门课。可以继续导入，之后在课表里调整。")
-                    }
-                }
-
-                ForEach(grouped, id: \.weekday) { group in
-                    Section(weekdayTitle(group.weekday)) {
-                        ForEach(group.courses, id: \.self) { course in
-                            row(course)
-                        }
-                    }
+                summary
+                notices
+                if let verified, !verified.conflicts.entries.isEmpty { conflicts(verified.conflicts.entries) }
+                courseSections
+            }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if hasRefreshCandidate {
+                    Label(plan.wasEdited ? "已修改或筛选课程，本次仅手动导入，原有教务连接保持不变。"
+                                         : "修改或筛选课程后仅手动导入，原有教务连接不变。", systemImage: "info.circle")
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                        .accessibilityIdentifier("import.preview.connection")
                 }
             }
             .navigationTitle("确认导入")
@@ -105,35 +206,349 @@ struct ImportPreviewView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("取消") { onCancel() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("导入") {
-                        if plan.periodRecovery != nil { confirmingPartialImport = true }
-                        else { confirm() }
-                    }
+                    Button("导入") { requestImport() }
                         .fontWeight(.semibold)
-                        .disabled(!plan.isApplicable || !canWrite)
+                        .disabled(verified == nil)
+                        .accessibilityIdentifier("import.preview.confirm")
                 }
             }
-            .alert("仅导入已列出的安排？", isPresented: $confirmingPartialImport) {
+            .alert(confirmationTitle, isPresented: Binding(
+                get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+            ), presenting: confirmation) { request in
                 Button("返回核对", role: .cancel) {}
-                Button("仅导入 \(plan.courses.count) 条") { confirm() }
-            } message: { Text("超出当前作息的课程会被跳过。你也可以先补齐节次。") }
+                Button(approvalTitle) { confirm(request) }
+                    .accessibilityIdentifier("import.preview.approve")
+            } message: { request in
+                Text(confirmationMessage(request))
+            }
+            .sheet(item: $editing) { row in
+                if let baseline {
+                    ImportCourseEditor(course: row.course, original: row.original, periods: baseline.periods,
+                                       totalWeeks: baseline.totalWeeks, blockReason: blockReason) { course in
+                        guard canWrite, editing?.id == row.id else { return }
+                        review.edit(course, for: row)
+                        writeError = nil
+                        editing = nil
+                    }
+                }
+            }
             .sheet(isPresented: $editingPeriods) { periodEditor }
             .onAppear {
                 guard baseline == nil else { return }
                 guard plan.basis == store.makeImportPlan(.empty).basis else { previewChanged = true; return }
                 baseline = currentTerm
             }
+            .task(id: checkID) { await checkConflicts() }
             // 即使冲突数量不变，预览期间同步的教室、教师或作息也不能被旧预览覆盖。
             .onChange(of: store.activeTermID) { _, _ in previewChanged = true }
             .onChange(of: currentTerm) { _, term in
                 if baseline != nil && baseline != term { previewChanged = true }
             }
+            .onChange(of: checkID) { _, revision in
+                if revision != confirmation?.revision { confirmation = nil }
+            }
         }
     }
 
-    private func confirm() {
-        guard canWrite, plan.isApplicable else { return }
-        if !onConfirm(plan) { writeError = store.errorMessage ?? "导入未完成，请核对当前学期后重试。" }
+    private func checkConflicts() async {
+        guard let revision = checkID, let term = baseline, let termID = plan.targetTermID,
+              checked?.revision != revision else { return }
+        let requested = plan
+        let worker = Task.detached(priority: .userInitiated) {
+            try StudentImportConflictCheck.evaluate(requested, in: term, termID: termID)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.result
+        } onCancel: {
+            worker.cancel()
+        }
+        // 即使用户先取消再重新勾回同一条，也不复用上一轮尚未完成的核对。
+        guard !Task.isCancelled, checkID == revision, requested == plan,
+              term == baseline, term == currentTerm else { return }
+        switch result {
+        case .success(let conflicts):
+            checked = CheckedImport(revision: revision, plan: requested, conflicts: conflicts)
+            checkFailure = nil
+        case .failure:
+            checkFailure = revision
+        }
+    }
+
+    private var summary: some View {
+        Section {
+            if !review.rows.isEmpty {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Text("已选 \(review.selectedCount) / \(review.rows.count) 条")
+                        .font(.headline.monospacedDigit()).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("共 \(review.rows.count) 条，已选 \(review.selectedCount) 条")
+                        .accessibilityIdentifier("import.preview.count")
+                    if let title = review.bulkTitle {
+                        Button {
+                            review.toggleAll()
+                            writeError = nil
+                        } label: {
+                            Text(title).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!canWrite)
+                        .accessibilityIdentifier("import.preview.selectAll")
+                    }
+                }
+                if review.selectedCount > plan.courses.count {
+                    Label("所选安排中有 \(review.selectedCount - plan.courses.count) 条无法导入，请编辑或取消勾选。", systemImage: "exclamationmark.triangle")
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("import.preview.invalid")
+                } else if let checkID, verified == nil {
+                    if checkFailure == checkID {
+                        Label("无法核对实际课次和考试，请检查所选安排或重新解析。", systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                    } else {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("正在核对课次和考试…").font(.subheadline)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("import.preview.checking")
+                    }
+                } else if review.selectedCount > 0 {
+                    Text("新增 \(plan.addedCount) 条 · 更新 \(plan.updatedCount) 条 · 无变化 \(plan.unchangedCount) 条")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(DesignSystem.inkNote)
+                        .accessibilityIdentifier("import.preview.changes")
+                }
+            } else {
+                Text("当前没有可导入的安排。").font(.subheadline)
+            }
+            if review.recoveredCount > 0 {
+                Label("作息已保存，补回 \(review.recoveredCount) 条安排，请再次核对。", systemImage: "clock.badge.checkmark")
+                    .font(.subheadline)
+            }
+        } header: {
+            Text("将导入「\(targetName)」")
+        } footer: {
+            if review.hasAlternatives {
+                Text("备选教学班需要手动勾选，请按教师和地点选择自己的班。")
+                    .accessibilityIdentifier("import.preview.alternatives")
+            } else if !review.rows.isEmpty {
+                Text("只导入勾选的安排。点编辑可修改课程和上课时间。")
+            }
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if !plan.warnings.isEmpty {
+            Section("导入提示") {
+                ForEach(plan.warnings.indices, id: \.self) { index in
+                    Label(plan.warnings[index], systemImage: "info.circle")
+                        .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                }
+            }
+        }
+        if let recovery = plan.periodRecovery, blockReason == nil {
+            Section {
+                Button {
+                    guard canWrite, let baseline else { return }
+                    guard let proposed = DemoPeriod.extending(baseline.periods, to: recovery.requiredCount) else {
+                        writeError = "当天剩余时间不足，请先到「学期与作息」调整节次时间。"
+                        return
+                    }
+                    writeError = nil
+                    draft = proposed
+                    editingPeriods = true
+                } label: {
+                    Label("补齐到第 \(recovery.requiredCount) 节", systemImage: "clock.badge.plus")
+                }
+                .accessibilityIdentifier("import.preview.extend")
+                .disabled(!canWrite)
+            } footer: { Text("核对新增节次的时间后，将保留当前编辑和勾选，重新预览这份课表。") }
+        }
+    }
+
+    private func conflicts(_ entries: [StudentImportConflictCheck.Entry]) -> some View {
+        Section {
+            DisclosureGroup {
+                ForEach(entries.indices, id: \.self) { index in
+                    let conflict = entries[index]
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(conflict.title).font(.callout)
+                        Text(conflict.detail).font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            } label: {
+                Label("时间重叠 \(entries.count) 处", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline.weight(.medium))
+            }
+            .accessibilityIdentifier("import.preview.conflicts")
+        } footer: {
+            Text("已按调停课和考试时间核对。可以编辑、取消勾选，或在导入时确认保留重叠。")
+        }
+    }
+
+    private var courseSections: some View {
+        let overlapping = verified?.conflicts.affectedCourses ?? []
+        let blocked = !canWrite
+        return ForEach(review.grouped, id: \.weekday) { group in
+            Section(CourseSearch.weekdayName(group.weekday)) {
+                ForEach(group.rows) { row in
+                    courseRow(row, conflict: row.result.map { overlapping.contains($0) } ?? false)
+                        .listRowBackground(row.selected ? DesignSystem.inkCard : DesignSystem.inkCanvas)
+                        .disabled(blocked)
+                }
+            }
+        }
+    }
+
+    private func courseRow(_ row: ImportPreviewDraft.Row, conflict: Bool) -> some View {
+        let course = row.result ?? row.course
+        let previous = plan.previousCourse(for: course)
+        let slot = course.startPeriod == course.endPeriod
+            ? "第 \(course.startPeriod) 节" : "第 \(course.startPeriod)–\(course.endPeriod) 节"
+        let weeks = CourseSearch.weeksText(course.weeks, totalWeeks: baseline?.totalWeeks ?? store.totalWeeks)
+        let details = CourseDisplay.details([CourseDisplay.room(course.room), CourseDisplay.teacher(course.teacher)])
+        let description = CourseDisplay.details([course.title, CourseSearch.weekdayName(course.weekday), slot, weeks,
+                                                 row.alternative ? "备选教学班" : nil, details], separator: "，")
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            Button {
+                review.toggle(row.id)
+                writeError = nil
+            } label: {
+                Label(row.selected ? "已选择" : "未选择", systemImage: row.selected ? "checkmark.circle.fill" : "circle")
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(description)
+            .accessibilityAddTraits(row.selected ? [.isSelected] : [])
+            .accessibilityHint(row.selected ? "取消选择" : "选择这条安排")
+            .accessibilityIdentifier("import.preview.select.\(row.id)")
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 6) {
+                    if !typeSize.isAccessibilitySize, store.appearance.density.showsCharacter {
+                        InkBadge(symbol: .course(course.title), size: 22)
+                    }
+                    Text(course.title).font(.body.weight(.semibold)).foregroundStyle(DesignSystem.inkTitle)
+                }
+                Text("\(slot) · \(weeks)").font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                if !details.isEmpty { Text(details).font(.subheadline).foregroundStyle(DesignSystem.inkNote) }
+                courseStatus(row, previous: previous, conflict: conflict)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                editing = row
+            } label: {
+                Text("编辑").font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("编辑\(description)")
+            .accessibilityIdentifier("import.preview.edit.\(row.id)")
+        }
+        .foregroundStyle(DesignSystem.inkTitle)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func courseStatus(_ row: ImportPreviewDraft.Row, previous: ParsedCourse?, conflict: Bool) -> some View {
+        let alternative = row.alternative ? "备选班" : nil
+        let edited = row.course != row.original ? "已编辑" : nil
+        let recovered = row.recovered ? "已补回" : nil
+        if let course = row.result {
+            let changed = previous.map { $0.room != course.room || $0.teacher != course.teacher } ?? false
+            let covered = plan.coveredWeeks[course]
+            let status = previous == nil ? (covered == nil ? "新增" : "补充周次") : (changed ? "更新" : "无变化")
+            Text(CourseDisplay.details([alternative, status, edited, recovered]))
+                .font(.caption.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
+            if let covered {
+                let totalWeeks = baseline?.totalWeeks ?? store.totalWeeks
+                let before = CourseSearch.weeksText(covered, totalWeeks: totalWeeks)
+                let added = CourseSearch.weeksText(course.weeks, totalWeeks: totalWeeks)
+                Text("保留 \(before)，仅新增 \(added)").font(.footnote.weight(.semibold))
+            }
+            if let previous, changed {
+                if previous.teacher != course.teacher {
+                    difference("教师", from: previous.teacher, to: course.teacher)
+                }
+                if previous.room != course.room {
+                    difference("地点", from: previous.room, to: course.room)
+                }
+            }
+            if conflict {
+                Label("时间重叠", systemImage: "exclamationmark.triangle").font(.footnote.weight(.medium))
+            }
+        } else if row.selected {
+            Label(review.problem(for: row), systemImage: "exclamationmark.circle")
+                .font(.footnote.weight(.semibold))
+        } else {
+            Text(CourseDisplay.details([alternative, edited, recovered, "未选择"]))
+                .font(.caption).foregroundStyle(DesignSystem.inkNote)
+        }
+    }
+
+    private func difference(_ name: String, from old: String, to new: String) -> some View {
+        let before = old.isEmpty ? "未注明" : old
+        let after = new.isEmpty ? "未注明" : new
+        return Text("\(name)  \(before) → \(after)")
+            .font(.footnote.weight(.semibold))
+            .accessibilityLabel("\(name)从\(before)改为\(after)")
+    }
+
+    private var confirmationTitle: String {
+        if plan.periodRecovery != nil { return "仅导入已列出的安排？" }
+        if plan.updatedCount > 0 { return "更新已有安排并导入？" }
+        if confirmation?.conflicts.entries.isEmpty == false { return "保留时间重叠并导入？" }
+        if !plan.coveredWeeks.isEmpty { return "补充上课周次并导入？" }
+        return "确认补齐后的安排？"
+    }
+
+    private var approvalTitle: String {
+        if plan.periodRecovery != nil { return "仅导入 \(plan.courses.count) 条" }
+        if confirmation?.conflicts.entries.isEmpty == false { return "保留重叠并导入" }
+        if plan.updatedCount == 0, !plan.coveredWeeks.isEmpty { return "补充周次并导入" }
+        return plan.updatedCount > 0 ? "确认更新并导入" : "导入 \(plan.courses.count) 条"
+    }
+
+    private func confirmationMessage(_ checked: CheckedImport) -> String {
+        let request = checked.plan
+        var parts = ["「\(targetName)」将新增 \(request.addedCount) 条，更新 \(request.updatedCount) 条，另有 \(request.unchangedCount) 条无变化。"]
+        if request.updatedCount > 0 { parts.append("已有安排中的教师或地点将按预览更新。") }
+        if !request.coveredWeeks.isEmpty {
+            parts.append("其中 \(request.coveredWeeks.count) 条仅补充缺少的周次，保留原有周次、待办和调停课记录。")
+        }
+        let entries = checked.conflicts.entries
+        if !entries.isEmpty {
+            parts.append("导入后会保留 \(entries.count) 处时间重叠。")
+            for entry in entries.prefix(2) { parts.append("\(entry.title)\n\(entry.detail)") }
+            if entries.count > 2 { parts.append("还有 \(entries.count - 2) 处，可返回预览查看。") }
+        }
+        if request.periodRecovery != nil { parts.append("超出当前作息的课程会被跳过。你也可以先补齐节次。") }
+        return parts.joined(separator: "\n")
+    }
+
+    private func requestImport() {
+        guard let verified else { return }
+        if plan.updatedCount > 0 || !verified.conflicts.entries.isEmpty || !plan.coveredWeeks.isEmpty
+            || plan.periodRecovery != nil || review.recoveredCount > 0 {
+            confirmation = verified
+        } else {
+            confirm(verified)
+        }
+    }
+
+    private func confirm(_ request: CheckedImport) {
+        guard canWrite else { return }
+        guard let verified, request.revision == verified.revision, request.plan == plan,
+              request.conflicts == verified.conflicts, request.plan.basis == store.makeImportPlan(.empty).basis else {
+            previewChanged = true
+            return
+        }
+        if !onConfirm(request.plan) { writeError = store.errorMessage ?? "导入未完成，请核对当前学期后重试。" }
     }
 
     private var periodEditor: some View {
@@ -151,9 +566,11 @@ struct ImportPreviewView: View {
                         Text("仅追加新节次，已有节次时间不变。保存后回到预览，仍需确认导入。取消导入也会保留新作息。")
                     }
                 }
-                if hasChanged { Text("学期或课程已变化，请退出预览后重新解析。") }
+                if let blockReason { Text(blockReason) }
                 else if let writeError { Text(writeError) }
             }
+            .scrollContentBackground(.hidden)
+            .background(DesignSystem.inkCanvas)
             .navigationTitle("核对新增节次")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -174,52 +591,18 @@ struct ImportPreviewView: View {
     }
 
     private func savePeriods() {
-        guard canSavePeriods, let term = baseline, let source = plan.recoverySource else { return }
-        guard store.applyAcademicSettings(termID: store.activeTermID, name: term.name, start: term.startDate,
+        guard canSavePeriods, let term = baseline, let termID = plan.targetTermID else { return }
+        guard plan.basis == store.makeImportPlan(.empty).basis else { previewChanged = true; return }
+        guard store.applyAcademicSettings(termID: termID, name: term.name, start: term.startDate,
                                           weeks: term.totalWeeks, periods: draft) else {
             writeError = store.errorMessage ?? "作息未保存，请核对节次时间。"
             return
         }
         baseline = currentTerm
-        plan = store.makeImportPlan(source)
+        review.extendPeriods(to: draft.count)
+        if plan.basis != store.makeImportPlan(.empty).basis { previewChanged = true }
         writeError = nil
         editingPeriods = false
-    }
-
-    private func row(_ course: ParsedCourse) -> some View {
-        let details = CourseDisplay.details(["第\(course.startPeriod)–\(course.endPeriod)节",
-                                             CourseDisplay.room(course.room), CourseDisplay.teacher(course.teacher)])
-        return HStack(spacing: 12) {
-            if !typeSize.isAccessibilitySize, store.appearance.density.showsCharacter {
-                InkBadge(symbol: .course(course.title), size: 28)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(course.title).font(.body.weight(.medium))
-                Text(details).font(.subheadline).foregroundStyle(.secondary)
-                Text(weeksText(course.weeks)).font(.caption).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func weeksText(_ weeks: Set<Int>) -> String {
-        guard !weeks.isEmpty else { return "整学期" }
-        let sorted = weeks.sorted()
-        // 连续区间压成「1-8」，其余用逗号。
-        var parts: [String] = []
-        var start = sorted[0]
-        var previous = sorted[0]
-        for week in sorted.dropFirst() {
-            if week == previous + 1 { previous = week; continue }
-            parts.append(start == previous ? "\(start)" : "\(start)-\(previous)")
-            start = week; previous = week
-        }
-        parts.append(start == previous ? "\(start)" : "\(start)-\(previous)")
-        return parts.joined(separator: ",") + " 周"
-    }
-
-    private func weekdayTitle(_ weekday: Int) -> String {
-        "周" + ImportPlanner.weekdayName(weekday)
     }
 }
 
@@ -381,7 +764,7 @@ struct AcademicChangesView: View {
             batch = ReviewBatch()
             return
         }
-        let rows = connection.diff.changes(totalWeeks: connection.totalWeeks)
+        let rows = connection.orderedChanges(in: store)
         guard !rows.isEmpty, let state = connection.review,
               let edit = store.confirmedRoomEdit(connection: connection, previous: state, changes: rows),
               let first = edit.receipt.roomChanges.first,

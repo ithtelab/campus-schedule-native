@@ -237,6 +237,41 @@ struct ScheduleArchiveTests {
         }
     }
 
+    @Test func oldSemesterOrderDeterminesWhichChangeIsRestored() throws {
+        let move = ArchivedException(id: "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF", courseID: "c1",
+                                     day: start, start: start.addingTimeInterval(200_000),
+                                     end: start.addingTimeInterval(203_000), room: "D301")
+        let stop = ArchivedException(id: "00000000-0000-4000-8000-000000000001", courseID: "c1",
+                                     day: start.addingTimeInterval(86_399), cancelled: true)
+        let otherWeek = ArchivedException(id: "later", courseID: "c1",
+                                          day: start.addingTimeInterval(7 * 86_400), room: "A102")
+        let first = semester(exceptions: [move, otherWeek, stop])
+        var second = semester(exceptions: [stop, move])
+        second.id = "term-2"
+        var source = archive([first, second])
+        source.schema = 1
+        let data = try source.encoded()
+        let raw = try ScheduleArchive.decodedUnvalidated(from: data)
+        #expect(raw == source)
+        let restored = try ScheduleArchive.decoded(from: data)
+        #expect(restored.semesters.map(\.exceptions) == [[otherWeek, stop], [move]])
+        let checked = try source.validated()
+        #expect(checked == restored)
+        let encodedAgain = try restored.encoded()
+        let roundTrip = try ScheduleArchive.decoded(from: encodedAgain)
+        #expect(roundTrip == restored)
+    }
+
+    @Test func sameDayHistoryCannotConcealDuplicateRecordIDs() throws {
+        let first = ArchivedException(id: "same", courseID: "c1", day: start, room: "A101")
+        let duplicate = ArchivedException(id: "same", courseID: "c1", day: start, cancelled: true)
+        let validLast = ArchivedException(id: "last", courseID: "c1", day: start, room: "B205")
+        let data = try archive([semester(exceptions: [first, duplicate, validLast])]).encoded()
+        #expect(throws: ArchiveError.duplicateExceptionID("same")) {
+            try ScheduleArchive.decoded(from: data)
+        }
+    }
+
     // MARK: 多学期
 
     @Test func acceptsMultipleSemesters() throws {

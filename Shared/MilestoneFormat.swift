@@ -15,6 +15,7 @@ public enum MilestoneFormat {
             return "\(days) 天"
         case .past(let days):
             if item.countsRelationshipDays { return "已走过 \(days) 天" }
+            if reading.anniversary != nil { return "累计 \(days) 天" }
             switch item.direction {
             case .countdown: return "已过 \(days) 天"
             case .countUp: return "第 \(days) 天"
@@ -34,6 +35,9 @@ public enum MilestoneFormat {
             case .countUp: return "距\(title)开始还有 \(days) 天"
             }
         case .past(let days):
+            if let anniversary = reading.anniversary {
+                return "\(title)，\(elapsedText(item, days: days))，\(anniversaryText(anniversary))"
+            }
             if item.countsRelationshipDays { return "\(title)，一起走过 \(days) 天" }
             switch item.direction {
             case .countdown: return "\(title)已过去 \(days) 天"
@@ -62,8 +66,23 @@ public enum MilestoneFormat {
         }
     }
 
+    /// 周年按月日计算，和恋爱日的第 365 天等固定天数节点分开展示。
+    public static func highlight(_ item: Milestone, reading: MilestoneReading) -> String? {
+        if let anniversary = reading.anniversary { return anniversaryText(anniversary) }
+        return relationshipHighlight(item, reading: reading)
+    }
+
+    static func elapsedText(_ item: Milestone, days: Int) -> String {
+        item.countsRelationshipDays ? "一起走过 \(days) 天" : "已累计 \(days) 天"
+    }
+
+    static func anniversaryText(_ anniversary: MilestoneReading.Anniversary) -> String {
+        if anniversary.daysUntil == 0 { return "今天是 \(anniversary.years) 周年" }
+        return "距 \(anniversary.years) 周年还有 \(anniversary.daysUntil) 天"
+    }
+
     public static func relationshipHighlight(_ item: Milestone, reading: MilestoneReading) -> String? {
-        guard item.countsRelationshipDays else { return nil }
+        guard item.countsRelationshipDays && !item.repeatsAnnually else { return nil }
         let elapsed: Int
         switch reading.state {
         case .upcoming: return nil
@@ -77,7 +96,7 @@ public enum MilestoneFormat {
     }
 
     static func isRelationshipMarker(_ item: Milestone, elapsed: Int) -> Bool {
-        item.countsRelationshipDays && relationshipMarkers.contains { $0.0 == elapsed }
+        item.countsRelationshipDays && !item.repeatsAnnually && relationshipMarkers.contains { $0.0 == elapsed }
     }
 
     private static let relationshipMarkers = [(100, "百日纪念"), (365, "365 天纪念"), (520, "520 天纪念"),

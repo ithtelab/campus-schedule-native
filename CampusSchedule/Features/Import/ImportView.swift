@@ -1,10 +1,7 @@
 import SwiftUI
-import CoreFoundation
+import UniformTypeIdentifiers
 
-/// 教务课表导入。三条路径：搜索学校、粘贴文本、选择文件。
-///
-/// 无论走哪条，最终都落到同一个「解析 → 预览 → 确认」流程，
-/// 因此在真正写入前，用户总能看到将要导入什么。
+/// 教务页、粘贴、截图与文件统一先预览，用户确认后才写入。
 struct ImportView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -19,9 +16,13 @@ struct ImportView: View {
     @State private var importError: String?
     @State private var selectedArchive: ArchiveFile?
     @State private var pastedText = ""
-    @State private var loadedFile: (name: String, text: String)?
+    @State private var previousPaste: String?
+    @State private var loadedFile: StudentImportInput.TextInput?
     @State private var showingFile = false
-    @State private var parseRequest: ParseRequest?
+    @State private var parseRequest: StudentImportInput?
+    @State private var preparation: Preparation?
+    @State private var nextStep: Step?
+    @State private var received: ScheduleEnvelope?
     @State private var plan: ImportPlanner.Plan?
     @State private var mode: Mode = .school
     private struct SchoolDestination: Identifiable {
@@ -47,12 +48,23 @@ struct ImportView: View {
         let local: LocalRestoreSnapshot
     }
 
-    private struct ParseRequest: Identifiable, Sendable {
+    private struct Preparation: Identifiable {
         let id = UUID()
-        let text: String
-        let termID: String
-        let totalWeeks: Int
-        let numbering: AcademicSystemProfile.WeekdayNumbering
+        let target: StudentImportInput.Target
+        let source: Source
+        enum Source {
+            case scan(URL?)
+            case pages([ParseOutcome], [String])
+            case columns(StudentTableImport.Table, [String])
+            case workbook(String, [SchoolWorkbook.Sheet])
+        }
+    }
+
+    private enum Step {
+        case scan(String, StudentImportInput.Target)
+        case file(StudentImportInput.TextInput, StudentImportInput.Target)
+        case preview(ParseOutcome, StudentImportInput.Target, [String])
+        case saved
     }
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -106,6 +118,12 @@ struct ImportView: View {
                     apply(finalPlan)
                 } onCancel: { self.plan = nil }
             }
+            .sheet(item: $preparation, onDismiss: continueAfterPreparation) { item in
+                preparationView(item)
+            }
+            .sheet(item: $received, onDismiss: continueAfterPreparation) { item in
+                ReceiveScheduleView(document: item.document) { nextStep = .saved }
+            }
             .sheet(item: $selectedSchool) { destination in
                 AcademicLoginView(school: destination.school, reconnecting: destination.reconnecting) { count in
                     query = ""
@@ -146,7 +164,8 @@ struct ImportView: View {
                     do { try refresh.recoverInterruptedWrite(in: store) }
                     catch { importError = error.localizedDescription }
                     if showChangesOnOpen, !openedChangesFromNotification, let connection = refresh.connection,
-                       !refresh.requiresReconnect(connection) {
+                       !refresh.requiresReconnect(connection),
+                       !connection.diff.isEmpty || refresh.receipt(in: store) != nil || connection.warning != nil {
                         openedChangesFromNotification = true
                         reviewingChanges = true
                     }
@@ -173,6 +192,11 @@ struct ImportView: View {
                     LabeledContent("收录教务入口", value: "\(directory.webEntranceCount) 个")
                 } header: { Text("目录") }
                 footer: { Text("选择学校后登录教务系统，进入课表页面再提取。收录入口不代表已逐校验证导入兼容性。") }
+                Section {
+                    Button("从截图识别", systemImage: "text.viewfinder") { scan(nil) }
+                        .accessibilityIdentifier("import.scan")
+                    Button("同学分享、Excel 或其他文件", systemImage: "doc") { mode = .file }
+                }
             }
             if results.isEmpty, directory != nil, !searchText.isEmpty {
                 Section {
@@ -202,6 +226,7 @@ struct ImportView: View {
         if refresh.connection != nil || refresh.unreadableConnection || refresh.busy || refresh.message != nil {
             Section {
                 if let connection = refresh.connection {
+                    AcademicConnectionSummary(connection: connection, refresh: refresh)
                     LabeledContent("教务来源", value: connection.school)
                     if connection.scope.usesHTTP {
                         LabeledContent("连接方式", value: "HTTP · 未加密")
@@ -209,26 +234,24 @@ struct ImportView: View {
                     let term = store.terms(for: .student).first { $0.id == connection.termID }
                     LabeledContent("绑定学期", value: term?.name ?? connection.term)
                     LabeledContent("更新方式", value: connection.mode == .classrooms ? "仅自动更新教室" : "变更由我确认")
-                    LabeledContent("最近成功检查") { Text(connection.checkedAt, format: .dateTime.month().day().hour().minute()) }
-                    if !connection.needsLogin {
+                    if !connection.needsLogin && connection.expires > store.now {
                         LabeledContent("登录最晚保留至") {
                             Text(connection.expires, format: .dateTime.year().month().day().hour().minute())
                         }
                     }
-                    if let warning = connection.warning {
+                    if let warning = connection.warning,
+                       warning != AcademicConnectionHealth.current(connection, refresh: refresh, store: store).detail {
                         Label(warning, systemImage: "exclamationmark.triangle")
                             .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     }
                     if refresh.requiresReconnect(connection) {
                         Text("绑定的学期已移除或日期、总周数有变化。恢复原学期设置后可继续核对，换学期请重新导入。").font(.footnote)
-                    } else if connection.needsLogin {
+                    } else if connection.needsLogin || connection.expires <= store.now {
                         Text("请重新登录，在课表页核对学期。重连不会再次导入课程。").font(.footnote)
                     } else {
-                        if let failures = connection.failures, failures > 0, let next = connection.nextCheck(at: Date()) {
-                            LabeledContent("最早重试") { Text(next, format: .dateTime.month().day().hour().minute()) }
-                        }
+                        AcademicNextCheck(connection: connection, refresh: refresh)
                         Button("立即检查", systemImage: "arrow.clockwise") { Task { await refresh.check(force: true, store: store) } }
-                            .disabled(refresh.busy)
+                            .disabled(refresh.busy || store.storageReadOnly)
                     }
                     // 有些学校会直接返回正常状态码的登录页，用户也应能主动重连。
                     Button("重新登录并核对", systemImage: "person.badge.key") {
@@ -255,7 +278,7 @@ struct ImportView: View {
                     }
                 }
                 AcademicDisconnectButton(refresh: refresh)
-                if refresh.busy { ProgressView("正在检查教务课表…") }
+                if refresh.busy { ProgressView() }
                 if let message = refresh.message, message != refresh.connection?.warning {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -310,11 +333,15 @@ struct ImportView: View {
                         }
                     }
             } header: { Text("课表内容") }
-            footer: { Text("支持表格与逐行文本。每条课程需包含名称、星期和节次。") }
+            footer: { Text("支持课表页面、CSV、表格和逐行文字。每条课程请保留课名、星期、节次和周次。") }
 
             Section {
                 PasteButton(payloadType: String.self) { strings in
-                    if let first = strings.first { pastedText = first }
+                    if let first = strings.first { replaceDraft(with: first) }
+                }
+                if let previousPaste, previousPaste != pastedText {
+                    Button("恢复上一份内容", systemImage: "arrow.uturn.backward") { replaceDraft(with: previousPaste) }
+                        .accessibilityIdentifier("import.paste.restore")
                 }
                 Button("解析并预览", systemImage: "wand.and.stars") { parseAndPreview(pastedText) }
                     .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -326,26 +353,50 @@ struct ImportView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private func replaceDraft(with text: String) {
+        guard text != pastedText else { return }
+        previousPaste = pastedText.isEmpty ? nil : pastedText
+        pastedText = text
+    }
+
     // MARK: 文件
 
     private var fileView: some View {
         List {
             Section {
                 Button("选择文件", systemImage: "folder") { showingFile = true }
-            } header: { Text("从文件导入") }
-            footer: { Text("支持从教务系统导出的 HTML、纯文本，或本 App 的备份 JSON。") }
-            if let loadedFile {
+                    .accessibilityIdentifier("import.file.open")
+                Button("从照片选择截图", systemImage: "text.viewfinder") { scan(nil) }
+                    .accessibilityIdentifier("import.file.photo")
+            } header: { Text("从文件或照片导入") }
+            footer: { Text("图片和 PDF 在本机识别。每份不超过 20 MB，PDF 最多 8 页。") }
+            if let loadedFile, let name = loadedFile.name {
                 Section("已读取") {
-                    Label(loadedFile.name, systemImage: "doc.text").font(.subheadline)
+                    Label(name, systemImage: "doc.text").font(.subheadline)
                     Picker("星期格式", selection: $numbering) {
                         ForEach(AcademicSystemProfile.WeekdayNumbering.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     Text(loadedFile.text.prefix(200)).font(.caption).foregroundStyle(.secondary)
-                    Button("解析并预览", systemImage: "wand.and.stars") { parseAndPreview(loadedFile.text) }
+                    Button("解析并预览", systemImage: "wand.and.stars") { begin(.text(loadedFile)) }
                 }
             }
+            Section("可用格式") {
+                Label("同学分享的课间册课表（.kejiance）", systemImage: "person.2")
+                Label("Excel（.xlsx）、CSV 和 TSV 表格", systemImage: "tablecells")
+                Label("日历文件（.ics）、HTML 与纯文本", systemImage: "calendar")
+                Label("课间册完整备份（.json）", systemImage: "externaldrive")
+            }.font(.subheadline)
+            Section {
+                DisclosureGroup("怎样整理一份学生表格？") {
+                    Text("第一行写列名，每门课的每个上课时段占一行。可用「节次」代替「开始节」和「结束节」。周次可写 1-16、1-8周（单）或每周。")
+                    Text("星期用周一到周日，数字星期请在下一步核对起点。教师、地点可以留空。")
+                    Button("复制表头", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = "课程名称\t星期\t开始节\t结束节\t周次\t教师\t地点"
+                    }
+                }
+            } footer: { Text("从同学分享的文件只添加所选课程。完整备份另行核对，会替换本机数据。") }
         }
-        .fileImporter(isPresented: $showingFile, allowedContentTypes: [.plainText, .html, .json, .text]) { result in
+        .fileImporter(isPresented: $showingFile, allowedContentTypes: StudentImportInput.allowedTypes) { result in
             readFile(result)
         }
     }
@@ -369,69 +420,144 @@ struct ImportView: View {
         do {
             let url = try result.get()
             loadedFile = nil
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            if let header = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               header["schema"] != nil, header["semesters"] != nil {
-                if let reason = LocalRestoreSnapshot.blockReason(store) { importError = reason; return }
-                selectedArchive = ArchiveFile(archive: try PreviewStore.inspectArchive(data), local: LocalRestoreSnapshot(store))
-                return
-            }
-            // 部分 Windows 电子表格导出带 BOM 的 UTF-16，国内教务系统也常导出 GB18030。
-            let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-            let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
-            guard let text = String(data: data, encoding: utf16 ? .utf16 : .utf8)
-                    ?? String(data: data, encoding: gb18030)
-                    ?? String(data: data, encoding: .isoLatin1) else {
-                importError = "无法读取文件内容，请另存为 UTF-8 后重试。"
-                return
-            }
-            loadedFile = (url.lastPathComponent, text)
-            // 文件读取后直接进入解析，省一次点击。
-            parseAndPreview(text)
+            if TimetableScanView.accepts(url) { scan(url) }
+            else { begin(.file(url)) }
         } catch let error as CocoaError where error.code == .userCancelled {
             return
-        } catch {
-            importError = "读取文件失败：\(error.localizedDescription)"
-        }
+        } catch { importError = "读取文件失败：\(error.localizedDescription)" }
     }
 
     private func parseAndPreview(_ text: String) {
-        parseRequest = ParseRequest(text: text, termID: store.activeTermID,
-                                    totalWeeks: store.totalWeeks, numbering: numbering)
+        begin(.text(.init(name: nil, text: text)))
     }
 
-    private func preview(_ request: ParseRequest) async {
-        let parsed = await Task.detached(priority: .userInitiated) { Self.parse(request) }.value
+    private func begin(_ source: StudentImportInput.Source) {
+        parseRequest = StudentImportInput(source: source, target: .init(store), numbering: numbering)
+    }
+
+    private func scan(_ url: URL?) {
+        preparation = Preparation(target: .init(store), source: .scan(url))
+    }
+
+    private func check(_ target: StudentImportInput.Target) -> Bool {
+        guard store.activeRole == .student, target == StudentImportInput.Target(store) else {
+            importError = "学期或作息已变化，请核对当前学期后重新解析。"
+            return false
+        }
+        return true
+    }
+
+    private func preview(_ request: StudentImportInput) async {
+        let worker = Task.detached(priority: .userInitiated) { try request.read() }
+        let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
         guard !Task.isCancelled, request.id == parseRequest?.id else { return }
         parseRequest = nil
-        guard store.activeTermID == request.termID, store.totalWeeks == request.totalWeeks else {
-            importError = "学期已变化，请核对当前学期后重新解析。"
-            return
+        guard check(request.target) else { return }
+        do {
+            switch try result.get() {
+            case .backup(let data):
+                if let reason = LocalRestoreSnapshot.blockReason(store) { importError = reason; return }
+                selectedArchive = ArchiveFile(archive: try PreviewStore.inspectArchive(data), local: LocalRestoreSnapshot(store))
+            case .shared(let document):
+                received = ScheduleEnvelope(document: document)
+            case .workbook(let name, let sheets):
+                preparation = Preparation(target: request.target, source: .workbook(name, sheets))
+            case .parsed(let contents, let output):
+                if contents.name != nil { loadedFile = contents }
+                switch output {
+                case .schedule(let document):
+                    received = ScheduleEnvelope(document: document)
+                case .columns(let table):
+                    preparation = Preparation(target: request.target, source: .columns(table, contents.warnings))
+                case .pages(let choices):
+                    preparation = Preparation(target: request.target, source: .pages(choices, contents.warnings))
+                case .courses(let parsed):
+                    display(parsed, warnings: contents.warnings)
+                }
+            }
+        } catch { importError = error.localizedDescription }
+    }
+
+    @ViewBuilder private func preparationView(_ item: Preparation) -> some View {
+        switch item.source {
+        case .scan(let url):
+            TimetableScanView(fileURL: url) { text in
+                nextStep = .scan(text, item.target)
+            }
+        case .columns(let table, let warnings):
+            StudentTableMappingView(table: table, totalWeeks: item.target.term.totalWeeks, numbering: numbering) { outcome in
+                nextStep = .preview(outcome, item.target, warnings)
+                preparation = nil
+            }
+        case .pages(let pages, let warnings):
+            AcademicPageChoiceView(candidates: pages) { selected in
+                nextStep = .preview(selected, item.target, warnings)
+                preparation = nil
+            }
+        case .workbook(let name, let sheets):
+            NavigationStack {
+                List {
+                    Section {
+                        ForEach(sheets) { sheet in
+                            Button {
+                                let contents = StudentImportInput.TextInput(name: "\(name) · \(sheet.name)",
+                                    text: sheet.tsv, warnings: sheet.warnings)
+                                nextStep = .file(contents, item.target)
+                                preparation = nil
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label(sheet.name, systemImage: "tablecells")
+                                    Text(sheet.tsv.prefix(150)).font(.footnote)
+                                        .foregroundStyle(.secondary).lineLimit(3)
+                                }
+                            }
+                        }
+                    } footer: { Text("一次只读取一张工作表，请选择本学期的课程。") }
+                    if let warnings = sheets.first?.warnings, !warnings.isEmpty {
+                        Section("未载入的内容") {
+                            ForEach(warnings, id: \.self) { Text($0).font(.footnote) }
+                        }
+                    }
+                }
+                .navigationTitle("选择工作表").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { preparation = nil } } }
+            }
         }
+    }
+
+    // 先结束选表/识别弹层，再展示下一步，避免连续 present 造成首次点按白屏。
+    private func continueAfterPreparation() {
+        let step = nextStep
+        nextStep = nil
+        switch step {
+        case .scan(let text, let target):
+            replaceDraft(with: text)
+            mode = .paste
+            if check(target) { parseAndPreview(text) }
+        case .file(let contents, let target):
+            loadedFile = contents
+            if check(target) { begin(.text(contents)) }
+        case .preview(let outcome, let target, let warnings):
+            if check(target) { display(outcome, warnings: warnings) }
+        case .saved:
+            onSaved?(.imported)
+            dismiss()
+        case nil: break
+        }
+    }
+
+    private func display(_ parsed: ParseOutcome, warnings: [String]) {
         guard !parsed.courses.isEmpty else {
             importError = parsed.warnings.first ?? "没有识别到课程。请检查内容是否包含课程名称、星期和节次。"
             return
         }
-        plan = store.makeImportPlan(parsed)
-    }
-
-    nonisolated private static func parse(_ request: ParseRequest) -> ParseOutcome {
-        let text = request.text
-        let totalWeeks = request.totalWeeks
-        // 教务页面中的脚本可能恰好带有分享码同名字段，不能把网页当成分享码。
-        if text.range(of: #"<(?:html|table|div|script|body)\b"#,
-                      options: [.regularExpression, .caseInsensitive]) != nil {
-            return AcademicSystemProfile.parsePage(text, totalWeeks: totalWeeks, numbering: request.numbering)
+        guard parsed.courses.count <= 400 else {
+            importError = "一次最多核对 400 条安排，请按学期或分批导入。"
+            return
         }
-        if let share = ShareCodeParser.parse(text, totalWeeks: totalWeeks) { return share }
-        if text.contains("\t") {
-            let grid = TimetableTextParser.parseTSV(text, totalWeeks: totalWeeks)
-            if !grid.courses.isEmpty || !grid.warnings.isEmpty { return grid }
-        }
-        return TimetableTextParser.parseLines(text, totalWeeks: totalWeeks)
+        var result = parsed
+        result.warnings.append(contentsOf: warnings)
+        plan = store.makeImportPlan(result)
     }
 
     private func apply(_ plan: ImportPlanner.Plan) -> Bool {

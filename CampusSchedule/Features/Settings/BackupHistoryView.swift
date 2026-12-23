@@ -5,20 +5,22 @@ import SwiftUI
     // Absence is part of the confirmation. A new term with this ID must not be replaced.
     let original: PreviewStore.TermContent?
     let syncEnabled: Bool
+    let exportedAt: Date?
 
-    init(_ term: ArchivedSemester, in store: PreviewStore) throws {
+    init(_ term: ArchivedSemester, in store: PreviewStore, exportedAt: Date? = nil) throws {
         guard store.pendingCloudConflict == nil else { throw SettingsRestoreFailure.conflict }
         guard !store.storageReadOnly else { throw CocoaError(.fileWriteNoPermission) }
         self.term = term
         original = store.termContents[term.id]
         syncEnabled = store.cloudSyncEnabled
+        self.exportedAt = exportedAt
     }
 
     func restore(in store: PreviewStore) throws {
         guard store.pendingCloudConflict == nil else { throw SettingsRestoreFailure.conflict }
         guard !store.storageReadOnly, syncEnabled == store.cloudSyncEnabled,
               original == store.termContents[term.id] else { throw SettingsRestoreFailure.changed }
-        try store.restoreSemester(term)
+        try store.restoreSemester(term, exportedAt: exportedAt)
     }
 }
 
@@ -34,7 +36,7 @@ struct BackupHistoryView: View {
                 Section {
                     ForEach(backup.archive.semesters, id: \.id) { term in
                         Button {
-                            do { pending = try SemesterBackupReview(term, in: store) }
+                            do { pending = try SemesterBackupReview(term, in: store, exportedAt: backup.archive.exportedAt) }
                             catch { message = error.localizedDescription }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
@@ -86,7 +88,7 @@ struct BackupHistoryView: View {
             let records = local.teachingRecords.isEmpty ? "" : "及其 \(local.teachingRecords.count) 条备课记录"
             effect = "会替换本机「\(local.name) · \(local.role.title)」\(records)。" + effect
         }
-        if review.syncEnabled { effect += "恢复后的数据也会参与 iCloud 同步。" }
+        if review.syncEnabled { effect += "若与 iCloud 副本不同，请在「数据与同步」核对后选择保留的版本。" }
         return "\(contents)\n\n\(effect)恢复前会备份本机课表。"
     }
 

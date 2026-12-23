@@ -22,4 +22,27 @@
 </dict>
 <key>UIAppFonts</key><array><string>CampusHand.ttf</string></array>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>campusschedule</string></array></dict></array>
+<key>CFBundleDocumentTypes</key>
+<array>
+  <dict>
+    <key>CFBundleTypeName</key><string>课间册分享课表</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.ithtelab.campustimetable.schedule</string></array>
+  </dict>
+</array>
+<key>UTExportedTypeDeclarations</key>
+<array>
+  <dict>
+    <key>UTTypeIdentifier</key><string>com.ithtelab.campustimetable.schedule</string>
+    <key>UTTypeDescription</key><string>课间册分享课表</string>
+    <key>UTTypeConformsTo</key><array><string>public.json</string><string>public.content</string></array>
+    <key>UTTypeTagSpecification</key>
+    <dict>
+      <key>public.filename-extension</key><array><string>kejiance</string></array>
+      <key>public.mime-type</key><string>application/vnd.ithtelab.kejiance+json</string>
+    </dict>
+  </dict>
+</array>
+<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 </dict></plist>

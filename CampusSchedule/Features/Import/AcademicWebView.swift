@@ -6,7 +6,7 @@ import WebKit
 /// 标记为 `@MainActor`：`WKWebView` 只能在主线程访问，返回值也不该跨隔离域传递。
 @MainActor
 enum WebContentCollector {
-    /// 读取当前页面和已加载的同源 frame；不绕过跨域访问限制。
+    /// 只读取已显示的同源子页面。页面副本标明计算样式隐藏的区域，保留登录和来源校验所需的结构。
     static func collect(from webView: WKWebView) async throws -> String {
         let html: String = try await withCheckedThrowingContinuation { continuation in
             webView.evaluateJavaScript("""
@@ -14,19 +14,54 @@ enum WebContentCollector {
                   var queue = [document], seen = [], pages = [], size = 0;
                   while (queue.length && seen.length < 32) {
                     var doc = queue.shift();
-                    if (!doc || seen.indexOf(doc) >= 0) continue;
+                    if (!doc || !doc.documentElement || seen.indexOf(doc) >= 0) continue;
                     seen.push(doc);
-                    if (doc.documentElement) {
-                      var html = doc.documentElement.outerHTML;
-                      size += html.length;
-                      if (size > 4 * 1024 * 1024) throw new Error('页面内容过大，请切到单独的课表页后重试。');
-                      pages.push(html);
-                    }
-                    var frames = doc.querySelectorAll('iframe, frame');
-                    for (var i = 0; i < frames.length && queue.length < 32; i++) {
-                      try { if (frames[i].contentDocument) queue.push(frames[i].contentDocument); }
+                    var root = doc.documentElement;
+                    size += root.outerHTML.length;
+                    if (size > 4 * 1024 * 1024) throw new Error('页面内容过大，请切到单独的课表页后重试。');
+                    // 在无浏览上下文的文档中复制，避免修改当前页面或加载副本里的资源。
+                    var copy = doc.implementation.createHTMLDocument('').importNode(root, true);
+                    var nodes = [root].concat(Array.from(root.querySelectorAll('*')));
+                    var copies = [copy].concat(Array.from(copy.querySelectorAll('*')));
+                    var hidden = new WeakSet();
+                    for (var i = 0; i < nodes.length; i++) {
+                      var node = nodes[i], target = copies[i], name = node.localName;
+                      var frame = name === 'iframe' || name === 'frame';
+                      if (name === 'input') target.removeAttribute('value');
+                      if (name === 'textarea' || name === 'style') target.textContent = '';
+                      if (name === 'template' && target.content) target.content.textContent = '';
+                      if (frame) {
+                        target.removeAttribute('srcdoc');
+                        // 页面样式可以覆盖宽高属性，此处只采用下面判断的实时尺寸。
+                        target.removeAttribute('width');
+                        target.removeAttribute('height');
+                      }
+                      var ancestorHidden = hidden.has(node.parentElement);
+                      var hide = ancestorHidden || node.hasAttribute('hidden') ||
+                        ((name === 'details' || name === 'dialog') && !node.hasAttribute('open')) ||
+                        (node.getAttribute('aria-hidden') || '').trim().toLowerCase() === 'true';
+                      // head 和脚本的默认 display:none 不表示这份数据属于隐藏面板。
+                      if (!hide && !['head','script','style','link','meta','title'].includes(name)) {
+                        var style = doc.defaultView.getComputedStyle(node);
+                        hide = style.display === 'none' || style.visibility === 'hidden' ||
+                          style.visibility === 'collapse' || style.contentVisibility === 'hidden' ||
+                          style.opacity === '0' || (frame && (!node.clientWidth || !node.clientHeight));
+                      }
+                      if (hide) {
+                        hidden.add(node);
+                        if (!ancestorHidden) target.setAttribute('hidden', '');
+                        if (frame) target.setAttribute('data-frame-skipped', '');
+                        // 仅保留隐藏节点的结构，以便识别登录页、占位列及多个数据来源。
+                        for (var child = target.firstChild; child; child = child.nextSibling) {
+                          if (child.nodeType === 3) child.data = '';
+                        }
+                        continue;
+                      }
+                      if (!frame || queue.length + seen.length >= 32) continue;
+                      try { if (node.contentDocument) queue.push(node.contentDocument); }
                       catch (_) { /* 跨域 frame 由浏览器保护，不读取。 */ }
                     }
+                    pages.push(copy.outerHTML);
                   }
                   return pages.join('\\n');
                 })()

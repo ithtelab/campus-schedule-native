@@ -35,10 +35,38 @@ enum SettingsRestoreFailure: LocalizedError {
     }
 }
 
+@MainActor private struct CloudConflictReview {
+    let local: LocalRestoreSnapshot
+    let remote: StampedPayload
+    let message: String
+
+    init(_ conflict: StampedPayload, in store: PreviewStore) throws {
+        local = LocalRestoreSnapshot(store)
+        remote = conflict
+        let localData = try store.makeArchive().encoded()
+        let here = try CloudSyncPlan.canonicalArchive(from: localData)
+        let cloud = try CloudSyncPlan.canonicalArchive(from: conflict.payload)
+        var device = "本机"
+        if let date = CloudSync.shared.restoredBackupDate {
+            device += "（备份导出于 \(date.formatted(date: .abbreviated, time: .shortened))）"
+        }
+        let date = conflict.updatedAt.formatted(date: .abbreviated, time: .shortened)
+        var lines = [
+            "\(device)\n\(CloudArchiveComparison.summary(here))",
+            "iCloud（更新于 \(date)）\n\(CloudArchiveComparison.summary(cloud))"
+        ]
+        let examples = CloudArchiveComparison.examples(local: here, remote: cloud)
+        if !examples.isEmpty { lines.append("差异示例\n" + examples.joined(separator: "\n")) }
+        lines.append("选择一个版本会覆盖另一份。稍后决定会保留两份，并暂停同步。")
+        message = lines.joined(separator: "\n\n")
+    }
+}
+
 struct DataSettingsView: View {
     @Environment(PreviewStore.self) private var store
     @State private var confirmingCloudDeletion = false
-    @State private var reviewedConflict: StampedPayload?
+    @State private var reviewedConflict: CloudConflictReview?
+    @State private var reviewedUpload: LocalRestoreSnapshot?
     @State private var showingExporter = false
     @State private var showingImporter = false
     @State private var backupDocument: BackupDocument?
@@ -108,9 +136,17 @@ struct DataSettingsView: View {
                 .accessibilityIdentifier("settings.icloud")
             if let conflict = store.pendingCloudConflict {
                 Button("解决同步冲突", systemImage: "exclamationmark.icloud") {
-                    reviewedConflict = conflict
+                    do { reviewedConflict = try CloudConflictReview(conflict, in: store) }
+                    catch { report(error, action: "核对课表") }
                 }
                 .accessibilityIdentifier("settings.icloud.conflict")
+            } else if store.cloudSyncEnabled && store.needsCloudRestoreUploadConfirmation {
+                Button("重新检查 iCloud", systemImage: "arrow.clockwise") { store.refreshCloudSync() }
+                    .accessibilityIdentifier("settings.icloud.recheck")
+                Button("上传本机课表", systemImage: "icloud.and.arrow.up") {
+                    reviewedUpload = LocalRestoreSnapshot(store)
+                }
+                .accessibilityIdentifier("settings.icloud.uploadRestore")
             } else if store.cloudSyncEnabled {
                 Button("立即同步", systemImage: "arrow.clockwise") { store.refreshCloudSync() }
             }
@@ -118,14 +154,31 @@ struct DataSettingsView: View {
             Text(store.cloudSyncStatus ?? "同一 Apple 账户下的设备会同步「我上课」和「我授课」的课表、备课记录、考试、待办和纪念事件。")
         }
         .disabled(store.storageReadOnly || store.isPreview)
-        .alert("iCloud 与本机都有改动", isPresented: Binding(
+        .alert("核对本机与 iCloud 课表", isPresented: Binding(
             get: { reviewedConflict != nil }, set: { if !$0 { reviewedConflict = nil } }
         ), presenting: reviewedConflict) { conflict in
             Button("使用 iCloud 版本") { resolve(conflict, usingCloud: true) }
             Button("保留本机版本", role: .destructive) { resolve(conflict, usingCloud: false) }
             Button("稍后决定", role: .cancel) {}
         } message: { conflict in
-            Text("iCloud 版本更新于 \(conflict.updatedAt.formatted(date: .abbreviated, time: .shortened))。两份数据无法自动合并，选择保留的版本会覆盖另一份。")
+            Text(conflict.message)
+        }
+        .alert("上传恢复后的本机课表？", isPresented: Binding(
+            get: { reviewedUpload != nil }, set: { if !$0 { reviewedUpload = nil } }
+        ), presenting: reviewedUpload) { review in
+            Button("确认上传") {
+                guard store.cloudSyncEnabled, store.needsCloudRestoreUploadConfirmation,
+                      !store.storageReadOnly, store.pendingCloudConflict == nil,
+                      LocalRestoreSnapshot(store) == review else {
+                    failure = "本机课表或 iCloud 状态已变化，未上传。请重新核对。"
+                    return
+                }
+                store.confirmCloudRestoreUpload()
+            }
+            Button("稍后核对", role: .cancel) {}
+        } message: { review in
+            let courses = review.terms.values.reduce(0) { $0 + $1.courses.count }
+            Text("iCloud 副本可能还在下载。确认后会再次检查，若仍未找到副本，将上传本机全部 \(review.terms.count) 个学期、\(courses) 门课和 \(review.milestones.count) 个纪念事件。若随后收到不同的副本，会保留两份等你核对。")
         }
     }
 
@@ -187,10 +240,10 @@ struct DataSettingsView: View {
         }
     }
 
-    private func resolve(_ conflict: StampedPayload, usingCloud: Bool) {
-        // 等待用户决定期间，另一台设备可能再次修改或删除了云端版本。
-        guard store.cloudSyncEnabled, !store.storageReadOnly, store.pendingCloudConflict == conflict else {
-            failure = "同步状态已变化，请重新查看当前版本。"
+    private func resolve(_ review: CloudConflictReview, usingCloud: Bool) {
+        guard store.cloudSyncEnabled, !store.storageReadOnly, store.pendingCloudConflict == review.remote,
+              LocalRestoreSnapshot(store) == review.local else {
+            failure = "本机数据或同步状态已变化，请重新核对两份课表。"
             return
         }
         if usingCloud { store.resolveConflictUsingCloud() }
@@ -219,9 +272,7 @@ struct DataSettingsView: View {
         do {
             // 文件可能位于 iCloud 云盘，等待下载时让界面保持响应。
             let data = try await Task.detached(priority: .userInitiated) {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                return try Data(contentsOf: url)
+                try ScheduleFileReader.fullBackup(at: url)
             }.value
             try Task.checkCancellation()
             pendingArchive = try FullBackupReview(PreviewStore.inspectArchive(data), in: store)
@@ -239,7 +290,7 @@ struct DataSettingsView: View {
         let warning = review.readOnly
             ? "本机数据暂时无法读取，恢复会替换「我上课」和「我授课」的全部学期、备课记录和纪念事件。"
             : "将替换「我上课」和「我授课」的全部 \(review.local.terms.count) 个学期、\(localRecords) 条备课记录和 \(review.local.milestones.count) 个纪念事件。"
-        let sync = review.syncEnabled ? "\n恢复后的数据也会参与 iCloud 同步。" : ""
+        let sync = review.syncEnabled ? "\n若与 iCloud 副本不同，将保留两份课表，等你核对后再继续同步。" : ""
         return "\(warning)会先保留原始副本，无法保留时将停止恢复。\(sync)\n\n\(contents)"
     }
 

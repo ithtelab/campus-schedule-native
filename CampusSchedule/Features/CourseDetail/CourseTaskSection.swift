@@ -7,14 +7,21 @@ struct CourseTaskSection: View {
     @State private var feedback = 0
     let courseID: String
     let termID: String
+    var showsAddButton = true
 
     var body: some View {
         let tasks = CourseTask.ordered(store.courseTasks(in: termID).filter { $0.courseID == courseID })
+        if showsAddButton || !tasks.isEmpty {
+            taskSection(tasks)
+        }
+    }
+
+    private func taskSection(_ tasks: [CourseTask]) -> some View {
         let hasFutureAlerts = tasks.contains { task in
             guard !task.isCompleted, let due = task.due, let reminder = task.reminder else { return false }
             return reminder.date(for: due) > store.now
         }
-        Section {
+        return Section {
             if tasks.isEmpty {
                 addButton
             } else {
@@ -25,7 +32,7 @@ struct CourseTaskSection: View {
                 HStack {
                     Text("课程待办").font(.headline).foregroundStyle(.primary)
                     Spacer()
-                    addButton.labelStyle(.iconOnly)
+                    if showsAddButton { addButton.labelStyle(.iconOnly) }
                 }
                 .textCase(nil)
             }
@@ -357,6 +364,7 @@ enum CourseTaskDueLabel {
             let year = calendar.isDate(due, equalTo: now, toGranularity: .year) ? "" : "\(calendar.component(.year, from: due))年"
             day = "\(year)\(calendar.component(.month, from: due))月\(calendar.component(.day, from: due))日"
         }
-        return "\(!completed && due < now ? "已逾期 · " : "")\(day) \(ScheduleRules.time(due))"
+        let overdue = !completed && AgendaTask.isOverdue(due: due, at: now)
+        return "\(overdue ? "已逾期 · " : "")\(day) \(ScheduleRules.time(due))"
     }
 }

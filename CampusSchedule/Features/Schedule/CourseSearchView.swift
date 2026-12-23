@@ -42,6 +42,8 @@ struct CourseSearchView: View {
 
     var body: some View {
         let matches = results()
+        let schedule = WeekCourseChanges(week: store.selectedWeek, semesterStart: store.semesterStart,
+                                         exceptions: store.exceptions, occurrences: store.occurrences)
         NavigationStack {
             Group {
                 if store.courses.isEmpty {
@@ -66,14 +68,7 @@ struct CourseSearchView: View {
                         ForEach(matches.courses) { hit in
                             Section {
                                 ForEach(hit.variants) { variant in
-                                    Button {
-                                        selection = Selection(id: variant.id, termID: store.activeTermID)
-                                    } label: { row(variant) }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel(CourseDisplay.details([hit.title, hit.teaching?.weekCaption,
-                                            variant.slot, variant.weeksText, hit.teacher,
-                                            CourseDisplay.weekLocation(hit.room, teaching: hit.teaching)], separator: "，"))
-                                        .accessibilityIdentifier("schedule.search.course.\(variant.id)")
+                                    row(variant, hit: hit, statuses: schedule.statuses(for: variant.id))
                                 }
                             } header: {
                                 header(hit)
@@ -122,7 +117,7 @@ struct CourseSearchView: View {
                     Text(caption).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                 }
                 let description = CourseDisplay.details([hit.teacher, CourseDisplay.weekLocation(hit.room, teaching: hit.teaching)])
-                if !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(.secondary) }
+                if !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(DesignSystem.inkNote) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -130,22 +125,21 @@ struct CourseSearchView: View {
     }
 
     private func adjustmentRow(_ item: CourseOccurrence) -> some View {
-        let calendar = ScheduleRules.calendar
-        let month = calendar.component(.month, from: item.start)
-        let day = calendar.component(.day, from: item.start)
         let teaching = assignment(for: item)
         let room = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "地点待确认", teaching: teaching)
+        let date = ScheduleRules.lessonDay(item.start)
+        let original = CourseLivePlan.changedFrom(item)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title).font(.headline)
                 if let caption = teaching?.weekCaption, !caption.isEmpty {
                     Text(caption).font(.subheadline.weight(.medium))
                 }
-                Text("\(month)月\(day)日 · \(store.time(item.start))–\(store.time(item.end))")
+                Text("\(date) · \(store.time(item.start))–\(store.time(item.end))")
                     .font(.subheadline.monospacedDigit())
                 Text(room).font(.subheadline.weight(.medium))
-                if let original = CourseLivePlan.changedFrom(item) {
-                    Text("原教室 \(original)").font(.caption).foregroundStyle(.secondary)
+                if let original {
+                    Text("原教室 \(original)").font(.caption).foregroundStyle(DesignSystem.inkNote)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -153,20 +147,72 @@ struct CourseSearchView: View {
             disclosure
         }
         .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(CourseDisplay.details([item.title, teaching?.weekCaption, "已调课", date,
+            "\(store.time(item.start)) 至 \(store.time(item.end))", room, original.map { "原教室 \($0)" }],
+            separator: "，"))
     }
 
-    private func row(_ variant: CourseSearch.Variant) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(variant.slot).foregroundStyle(.primary)
-                Text(variant.weeksText).font(.caption).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            disclosure
+    private func row(_ variant: CourseSearch.Variant, hit: CourseSearch.Hit,
+                     statuses: [WeekCourseChanges.Status]) -> some View {
+        let week = store.activeTermID == store.todayTermID && store.selectedWeek == store.currentWeek
+            ? "本周" : "第 \(store.selectedWeek) 周"
+        let changed = statuses.contains { status in
+            if case .regular = status { return false }
+            return true
         }
-        .frame(minHeight: 44)
-        .contentShape(.rect)
+        let status = statuses.isEmpty ? "\(week)未排课" : statuses.map {
+            statusText($0, week: week, teaching: hit.teaching)
+        }.joined(separator: "\n")
+        let location = CourseDisplay.weekLocation(hit.room, teaching: hit.teaching)
+        return Button {
+            selection = Selection(id: variant.id, termID: store.activeTermID)
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(variant.slot).foregroundStyle(.primary)
+                    Text(variant.weeksText).font(.caption).foregroundStyle(DesignSystem.inkNote)
+                    Text(status)
+                        .font(changed ? .subheadline.weight(.semibold) : .caption)
+                        .foregroundStyle(changed ? DesignSystem.inkTitle : DesignSystem.inkNote)
+                        .monospacedDigit()
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                disclosure
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(CourseDisplay.details([hit.title, hit.teaching?.weekCaption, variant.slot,
+            variant.weeksText, hit.teacher, changed && !location.isEmpty ? "原定地点 \(location)" : location,
+            status], separator: "，"))
+        .accessibilityIdentifier("schedule.search.course.\(variant.id)")
+    }
+
+    private func statusText(_ status: WeekCourseChanges.Status, week: String,
+                            teaching: TeachingAssignment?) -> String {
+        switch status {
+        case .cancelled(let change):
+            return "\(week)停课 · \(ScheduleRules.lessonDay(change.day, includeWeekday: false))"
+        case .regular(let item):
+            return "\(week) · \(store.time(item.start))–\(store.time(item.end))"
+        case .rescheduled(let item), .incoming(let item):
+            let label: String
+            let actualWeek = ScheduleRules.week(on: item.start, semesterStart: store.semesterStart)
+            if case .incoming = status {
+                label = "已调课 · 调入\(week)"
+            } else if actualWeek != store.selectedWeek {
+                label = "\(week)已调课 · 改到第 \(actualWeek) 周"
+            } else {
+                label = "\(week)已调课"
+            }
+            let time = "\(ScheduleRules.lessonDay(item.start)) \(store.time(item.start))–\(store.time(item.end))"
+            let room = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "地点待确认", teaching: teaching)
+            return CourseDisplay.details([label, time, room])
+        }
     }
 
     private var disclosure: some View {

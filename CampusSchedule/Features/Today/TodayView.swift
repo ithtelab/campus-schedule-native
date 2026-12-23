@@ -25,7 +25,10 @@ struct TodayView: View {
     @State private var draftDate = Date()
     @State private var expanded = false
     @State private var detail: Detail?
-    @State private var showingEditor = false
+    @State private var editorTarget: CourseDayTarget?
+    @State private var newTerm: NewTermPlan<DemoPeriod>?
+    @State private var gap: TermGap?
+    @State private var preferredCourse: CourseOccurrenceKey?
     @State private var importDestination: AcademicImportDestination?
     @State private var showingTaskOverview = false
     @State private var focusHidden = false
@@ -51,6 +54,13 @@ struct TodayView: View {
         let combined: Bool
     }
 
+    private struct TermGap {
+        let day: Date
+        let term: TermSummary
+        let role: ScheduleRole
+        let importing: Bool
+    }
+
     private var calendar: Calendar { ScheduleRules.calendar }
     private var date: Date { selection ?? store.now }
     private var combineSelection: Binding<Bool> { store.isPreview ? $previewCombined : $combineAgenda }
@@ -73,16 +83,18 @@ struct TodayView: View {
 
     var body: some View {
         let plan = store.inkDay(on: date, combined: combined)
+        let agenda = TodayAgendaPresentation(day: plan, now: store.now, role: store.activeRole, preferred: preferredCourse)
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 21) {
                         calendarStrip(plan).id("day-start")
                         AcademicStatusNotice(termID: termID, destination: $importDestination)
-                        focusArea(plan)
+                        focusArea(plan, agenda: agenda)
+                        if !agenda.ongoing.isEmpty { group("进行中", rows: agenda.ongoing) }
                         if plan.isToday { milestones }
-                        if !plan.remaining.isEmpty {
-                            group(plan.isToday ? "接下来" : "当天安排", rows: plan.remaining)
+                        if !agenda.remaining.isEmpty {
+                            group(plan.isToday ? "接下来" : "当天安排", rows: agenda.remaining)
                         }
                         if !plan.finished.isEmpty { finished(plan.finished) }
                         if let upcoming = plan.upcoming { nextDay(upcoming) }
@@ -124,13 +136,27 @@ struct TodayView: View {
                     }
                 }
                 .overlay(alignment: .top) {
-                    if focusHidden, case .course(let lesson) = plan.focus, !typeSize.isAccessibilitySize {
-                        pinned(lesson)
+                    if focusHidden, let lesson = agenda.focusCourses.first, !typeSize.isAccessibilitySize {
+                        if let title = agenda.groupTitle {
+                            Button {
+                                withAnimation(motion) { proxy.scrollTo("day-start", anchor: .top) }
+                            } label: {
+                                Label(title, systemImage: "chevron.up")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .frame(maxWidth: 642, minHeight: 46)
+                                    .background(.regularMaterial, in: .rect(cornerRadius: 17))
+                            }
+                            .buttonStyle(.plain).padding(.horizontal, 15)
+                            .accessibilityHint("返回并列课程")
+                        } else {
+                            pinned(lesson)
+                        }
                     }
                 }
                 .onChange(of: DayScope(date: plan.date, role: store.activeRole, combined: combined)) {
                     expanded = false
                     focusHidden = false
+                    preferredCourse = nil
                     undo = nil
                     proxy.scrollTo("day-start", anchor: .top)
                 }
@@ -139,7 +165,7 @@ struct TodayView: View {
                     #if targetEnvironment(simulator)
                     guard store.isPreview, permitsPreviewSheets else { return }
                     switch ProcessInfo.processInfo.environment["CAMPUS_PREVIEW_SHEET"] {
-                    case "course": showingEditor = true
+                    case "course": addCourse()
                     case "detail":
                         if let item = ScheduleRules.next(in: plan.courses, now: store.now) { open(item) }
                     default: break
@@ -168,16 +194,38 @@ struct TodayView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("待办总览", systemImage: "checklist") { showingTaskOverview = true }
                     Button(store.activeRole == .teacher ? "添加授课" : "添加课程", systemImage: "plus") {
-                        if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { showingEditor = true }
-                    }.disabled(store.storageReadOnly)
+                        addCourse()
+                    }
+                    .accessibilityHint("在「\(store.activeRole.title)」添加\(ScheduleRules.lessonDay(date))的课程")
+                    .disabled(store.storageReadOnly)
                 }
             }
             .sheet(item: $detail) { selected in
                 CourseDetailView(course: selected.course, linkedTermID: selected.termID)
                     .environment(\.combinedToday, combined)
             }
-            .sheet(isPresented: $showingEditor) {
-                CourseEditorView(targetTermID: termID, suggestedDay: selection)
+            .sheet(item: $editorTarget) { target in CourseEditorView(dayTarget: target) }
+            .sheet(item: $newTerm) { plan in NewTermView(plan: plan) }
+            .alert("所选日期不在学期内", isPresented: Binding(
+                get: { gap != nil }, set: { if !$0 { gap = nil } }
+            ), presenting: gap) { item in
+                Button("新建学期") {
+                    if store.activeRole == item.role { newTerm = store.newTermPlan(suggestedDay: item.day) }
+                }
+                if item.term.startDate > item.day {
+                    Button(item.importing ? "导入到「\(item.term.name)」" : "查看「\(item.term.name)」第一周") {
+                        guard store.activeRole == item.role, store.terms.contains(item.term) else { return }
+                        if item.importing { beginImport(in: item.term.id) }
+                        else { select(item.term.startDate) }
+                    }
+                }
+                Button("重选日期") {
+                    draftDate = item.day
+                    pickingDate = true
+                }
+                Button("取消", role: .cancel) {}
+            } message: { item in
+                Text("\(item.role.title) · \(ScheduleRules.lessonDay(item.day, includeYear: true))\n\(item.term.name) · \(item.term.courseDateRange)")
             }
             .sheet(item: $importDestination) { destination in
                 ImportView(showChangesOnOpen: destination == .changes)
@@ -195,6 +243,25 @@ struct TodayView: View {
                 withAnimation(motion) { undo = nil }
             }
         }
+    }
+
+    private func addCourse(importing: Bool = false) {
+        guard !store.storageReadOnly, let term else { return }
+        let day = calendar.startOfDay(for: date)
+        guard let target = CourseDayTarget(day: day, term: term, role: store.activeRole) else {
+            gap = TermGap(day: day, term: term, role: store.activeRole, importing: importing)
+            return
+        }
+        if importing { beginImport(in: term.id) }
+        else if !store.beginCalendarIfNeeded(.manualForDay(day), in: term.id) {
+            editorTarget = target
+        }
+    }
+
+    private func beginImport(in target: String) {
+        guard !store.beginCalendarIfNeeded(.school, in: target) else { return }
+        if target != store.activeTermID { store.selectTerm(target, now: store.now) }
+        if store.activeTermID == target { importDestination = .sources }
     }
 
     private var weekCaption: String {
@@ -231,6 +298,8 @@ struct TodayView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { select(draftDate); pickingDate = false } }
             }
         }
+        .environment(\.calendar, calendar)
+        .environment(\.timeZone, calendar.timeZone)
         .presentationDetents([.medium, .large])
     }
 
@@ -291,16 +360,22 @@ struct TodayView: View {
         }
     }
 
-    @ViewBuilder private func focusArea(_ plan: InkDay) -> some View {
+    @ViewBuilder private func focusArea(_ plan: InkDay, agenda: TodayAgendaPresentation) -> some View {
         if let focus = plan.focus {
             switch focus {
             case .course(let course):
-                let source = course.termID ?? termID
-                let info = store.lessonInfo(for: course, in: source, combined: combined)
-                TodayCourseFocus(course: course, now: store.now, info: info, dayCourses: plan.courses) { open(course) }
-                    .onGeometryChange(for: Bool.self) {
-                        $0.frame(in: .named("todayScroll")).maxY < 5
-                    } action: { focusHidden = $0 }
+                Group {
+                    if let title = agenda.groupTitle {
+                        TodayOverlappingLessons(title: title, courses: agenda.focusCourses, combined: combined,
+                                                preferred: $preferredCourse, open: open)
+                    } else {
+                        let info = store.lessonInfo(for: course, in: course.termID ?? termID, combined: combined)
+                        TodayCourseFocus(course: course, now: store.now, info: info, dayCourses: plan.courses) { open(course) }
+                    }
+                }
+                .onGeometryChange(for: Bool.self) {
+                    $0.frame(in: .named("todayScroll")).maxY < 5
+                } action: { focusHidden = $0 }
             case .task(let task):
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -368,14 +443,11 @@ struct TodayView: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
                 Button(store.activeRole == .teacher ? "导入授课表" : "导入课表") {
-                    let target = termID
-                    guard !store.beginCalendarIfNeeded(.school, in: target) else { return }
-                    if target != store.activeTermID { store.selectTerm(target, now: store.now) }
-                    if store.activeTermID == target { importDestination = .sources }
+                    addCourse(importing: true)
                 }
                 .buttonStyle(.borderedProminent).tint(.primary).foregroundStyle(DesignSystem.inverse)
                 Button("手动添加") {
-                    if !store.beginCalendarIfNeeded(.manualForDay(date), in: termID) { showingEditor = true }
+                    addCourse()
                 }.buttonStyle(.bordered)
             }
             .controlSize(.regular).buttonBorderShape(.capsule).disabled(store.storageReadOnly)
@@ -490,8 +562,21 @@ struct TodayView: View {
     private func nextDay(_ next: CourseOccurrence) -> some View {
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: store.now) ?? store.now
         let nextClass = teachingOnly ? "下一次授课" : "下一节课"
-        let label = calendar.isDate(next.start, inSameDayAs: tomorrow) ? "明天第一节" : "\(dayLabel(next.start)) · \(nextClass)"
-        return group(label, rows: [.course(next)])
+        let isTomorrow = calendar.isDate(next.start, inSameDayAs: tomorrow)
+        // 只看下次上课日所属学期的课次，避免再次加载全部考试和待办。
+        let ids = combined
+            ? ScheduleRole.allCases.compactMap { store.systemTermID(at: next.start, role: $0) }
+            : [next.termID ?? store.agendaTermID(on: next.start)]
+        let lessons = ids.flatMap { store.occurrences(in: $0) }
+        let first = TodayAgendaPresentation.upcoming(next, in: lessons, role: store.activeRole)
+        let label: String
+        if first.count > 1 {
+            let day = isTomorrow ? "明天" : dayLabel(next.start)
+            label = "\(day) \(ScheduleRules.time(next.start)) · \(first.count) 门课同时开始"
+        } else {
+            label = isTomorrow ? "明天第一节" : "\(dayLabel(next.start)) · \(nextClass)"
+        }
+        return group(label, rows: first.map(InkDay.Row.course))
     }
 
     @ViewBuilder private var summary: some View {

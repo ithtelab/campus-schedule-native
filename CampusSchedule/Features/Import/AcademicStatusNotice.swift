@@ -34,7 +34,7 @@ struct AcademicStatusNotice: View {
             return Notice(symbol: .classroom, title: "教务检查需要重新登录", detail: nil,
                           hint: "打开教务连接，重新登录学校系统", route: .sources)
         }
-        if connection.latest != connection.baseline {
+        if !connection.diff.isEmpty {
             return Notice(symbol: .moved, title: "有教务变更待核对", detail: nil,
                           hint: "逐项比较学校和本机安排", route: .changes)
         }

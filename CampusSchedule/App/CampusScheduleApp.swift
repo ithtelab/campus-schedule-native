@@ -106,6 +106,7 @@ struct RootView: View {
     @State private var milestoneLink: MilestoneLinkPayload?
     @State private var examLink: ExamDeepLink.Target?
     @State private var showingAcademicChanges = false
+    @State private var inbox = IncomingSchedule()
     enum Screen: String, CaseIterable, Identifiable {
         case today, week, settings
         var id: String { rawValue }
@@ -180,6 +181,10 @@ struct RootView: View {
         // A dedicated root screen avoids competing with a previously presented editor sheet.
         .id(courseNavigationRevision)
         .onOpenURL(perform: openDestination)
+        .modifier(ScheduleEntryModifier(inbox: inbox, followLink: openDestination) {
+            if store.introduction != nil { store.finishIntroduction() }
+            closeLinkedCourse()
+        })
         .onChange(of: store.roleNavigationRevision) { _, _ in
             guard store.introduction == nil else { return }
             linkedCourse = nil
@@ -259,11 +264,19 @@ struct RootView: View {
     }
 
     private func openDestination(_ url: URL) {
+        if url.isFileURL {
+            inbox.read(url)
+            return
+        }
         guard url.scheme == "campusschedule",
               ["today", "week", "timetable", "import"].contains(url.host ?? "")
                 || CourseDeepLink.target(url) != nil || ExamDeepLink.target(url) != nil
                 || MilestoneDeepLink.target(url) != nil else { return }
-        // A notification or widget must open its original item even during the setup flow.
+        // 不重建正在编辑的窗口。保存或取消草稿后，可从顶部回到原来的日程。
+        if inbox.busy {
+            inbox.deferredLink = url
+            return
+        }
         store.introduction = nil
         linkedCourse = nil; linkedOccurrenceID = nil; linkedTasks = false; linkUnavailable = false
         examLink = ExamDeepLink.target(url)

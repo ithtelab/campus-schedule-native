@@ -70,9 +70,40 @@ struct AcademicRefreshDiff: Equatable, Sendable {
     let appeared: [ParsedCourse]
     let missing: [ParsedCourse]
 
-    init(baseline: Set<ParsedCourse>, latest: Set<ParsedCourse>) {
-        appeared = latest.subtracting(baseline).sorted(by: Self.earlier)
-        missing = baseline.subtracting(latest).sorted(by: Self.earlier)
+    init(baseline: Set<ParsedCourse>, latest: Set<ParsedCourse>,
+         baselineTags: [ParsedCourse: String]? = nil, latestTags: [ParsedCourse: String]? = nil) {
+        let additions = latest.subtracting(baseline)
+        let removals = baseline.subtracting(latest)
+        // 只在整张表能完全一一对应、任务归属也未变时忽略排版差异。
+        // 若还有真正调课，保留两侧原始行供局部核对、回滚和自动更新授权校验。
+        if !removals.isEmpty, additions.count == removals.count,
+           Self.onlyRoomSpellingChanged(baseline, latest, oldTags: baselineTags, newTags: latestTags) {
+            appeared = []
+            missing = []
+        } else {
+            appeared = additions.sorted(by: Self.earlier)
+            missing = removals.sorted(by: Self.earlier)
+        }
+    }
+
+    private static func onlyRoomSpellingChanged(_ before: Set<ParsedCourse>, _ after: Set<ParsedCourse>,
+                                                oldTags: [ParsedCourse: String]?, newTags: [ParsedCourse: String]?) -> Bool {
+        func key(_ row: ParsedCourse) -> ParsedCourse {
+            var copy = row
+            copy.room = ScheduleRules.roomComparisonKey(row.room) ?? row.room
+            return copy
+        }
+        let old = Dictionary(grouping: before, by: key)
+        let new = Dictionary(grouping: after, by: key)
+        guard old.count == before.count, new.count == after.count else { return false }
+        return old.allSatisfy { pair in
+            guard let a = pair.value.first, let b = new[pair.key]?.first else { return false }
+            if a == b { return true }
+            guard ScheduleRules.needsMove(from: a.room, to: b.room) == false else { return false }
+            if oldTags == nil && newTags == nil { return true }
+            guard let tag = oldTags?[a], !tag.isEmpty else { return false }
+            return newTags?[b] == tag
+        }
     }
 
     var isEmpty: Bool { appeared.isEmpty && missing.isEmpty }

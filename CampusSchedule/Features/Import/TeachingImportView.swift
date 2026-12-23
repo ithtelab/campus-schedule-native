@@ -16,7 +16,7 @@ struct TeachingImportView: View {
     @State private var plan: TeachingImportPlan?
     @State private var recovery: Recovery?
     @State private var editingCalendar = false
-    @State private var issue: String?
+    @State private var issue: TeachingImport.Issue?
     @State private var confirmingConflict = false
     @State private var format = TemplateFormat.csv
     @State private var exporting = false
@@ -60,9 +60,16 @@ struct TeachingImportView: View {
                     }
                 } else if let issue {
                     Section {
-                        Label(issue, systemImage: "exclamationmark.circle")
+                        Label(issue.localizedDescription, systemImage: "exclamationmark.circle")
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("teacher.import.issue")
+                        if let number = issue.line, let source = inputLine(number) {
+                            Text(verbatim: source)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("teacher.import.issue.source")
+                        }
                         if let recovery, recovery.request.term == term, recovery.request.source == text {
                             calendarAction(recovery)
                         }
@@ -89,8 +96,8 @@ struct TeachingImportView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if let plan {
-                        Button(plan.additions.isEmpty ? "完成" : "确认导入") {
-                            if plan.additions.isEmpty { dismiss() }
+                        Button(plan.changes.isEmpty ? "完成" : "确认导入") {
+                            if plan.changes.isEmpty { dismiss() }
                             else if !plan.conflicts.isEmpty { confirmingConflict = true }
                             else { apply(plan) }
                         }
@@ -196,7 +203,7 @@ struct TeachingImportView: View {
             Text(term?.name ?? "授课学期")
         } footer: {
             if let term {
-                Text("共 \(term.totalWeeks) 周，每天 \(term.periods.count) 节。预览后确认才会写入，已有课程不会被覆盖。")
+                Text("共 \(term.totalWeeks) 周，每天 \(term.periods.count) 节。确认后才会新增课程或补齐周次，原有备课记录、待办和调停课会保留。")
             }
         }
 
@@ -221,6 +228,7 @@ struct TeachingImportView: View {
                 Text("每行填一次授课安排，依次为课程名称、教学班、星期、开始节、结束节、周次、地点。校区和教学任务编号可选。")
                 Text("合班请将多个班名用 / 分隔。星期用周一至周日或 1 至 7，节次用数字。")
                 Text("周次可填每周、单周、双周、1-16、1-16周（单）或 1、3、5。CSV 里含英文逗号的单元格请用英文双引号括起。")
+                Text("数字教室可用英文双引号标明，例如 \"3\"。给已有安排补周次时，请填上原有周次和新增周次。")
             }
             .accessibilityIdentifier("teacher.import.instructions")
         } footer: { Text("请在表格应用里另存为 CSV 或 TSV。也可直接粘贴，不必包含表头。") }
@@ -249,8 +257,11 @@ struct TeachingImportView: View {
     @ViewBuilder private func preview(_ plan: TeachingImportPlan) -> some View {
         Section {
             LabeledContent("新增授课安排", value: "\(plan.additions.count) 条")
+            if !plan.changes.extensions.isEmpty {
+                LabeledContent("补齐原课程周次", value: "\(plan.changes.extensions.count) 条")
+            }
             if plan.skipped > 0 { LabeledContent("跳过重复安排", value: "\(plan.skipped) 条") }
-            if plan.additions.isEmpty {
+            if plan.changes.isEmpty {
                 Text("这些安排已在课表中，无需再次导入。")
                     .accessibilityIdentifier("teacher.import.duplicate")
             }
@@ -270,6 +281,21 @@ struct TeachingImportView: View {
                 }
             } header: { Text("时间重叠 · \(plan.conflicts.count) 处") }
             footer: { Text("返回可修改时间。继续导入将保留重叠的安排。") }
+        }
+
+        if !plan.changes.extensions.isEmpty {
+            Section {
+                ForEach(plan.changes.extensions, id: \.index) { change in
+                    VStack(alignment: .leading, spacing: 5) {
+                        courseRow(change.row, index: plan.additions.count + change.index)
+                        Text("原有 \(weekDescription(change.originalWeeks))")
+                        Text("补入 \(weekDescription(change.addedWeeks))").fontWeight(.medium)
+                            .accessibilityIdentifier("teacher.import.extension.\(change.index)")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } header: { Text("核对补入的周次") }
+            footer: { Text("确认后只补入新周次，原课程的教学班、校区、任务编号、备课记录、待办和调停课会保留。") }
         }
 
         if !plan.additions.isEmpty {
@@ -292,12 +318,14 @@ struct TeachingImportView: View {
         let day = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][course.weekday]
         let times = course.startPeriod == course.endPeriod
             ? "第 \(course.startPeriod) 节" : "第 \(course.startPeriod)–\(course.endPeriod) 节"
-        let location = [teaching.campus, course.room].filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: 12) {
             if !typeSize.isAccessibilitySize && store.showsCharacter {
                 InkBadge(symbol: .course(course.title), size: 32).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 5) {
+                if let line = item.line {
+                    Text("第 \(line) 行").font(.caption).foregroundStyle(.secondary)
+                }
                 Text(course.title).font(.headline).accessibilityIdentifier("teacher.import.course.\(index)")
                 Text(teaching.groupLabel).font(.subheadline.weight(.medium))
                     .accessibilityIdentifier("teacher.import.groups.\(index)")
@@ -305,7 +333,9 @@ struct TeachingImportView: View {
                    let end = term?.periods.first(where: { $0.id == course.endPeriod }) {
                     Text("\(day) · \(times) · \(start.start)–\(end.end)")
                 }
-                Text("\(weekDescription(course.weeks)) · \(location)")
+                Text(weekDescription(course.weeks))
+                Text("地点  \(course.room)")
+                if !teaching.campus.isEmpty { Text("校区  \(teaching.campus)") }
                 if !teaching.taskCode.isEmpty {
                     Text("教学任务编号  \(teaching.taskCode)").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -325,6 +355,14 @@ struct TeachingImportView: View {
             return "第 \(first)–\(last) 周" + (first.isMultiple(of: 2) ? "（双）" : "（单）")
         }
         return ordered.map { String($0) }.joined(separator: "、") + " 周"
+    }
+
+    private func inputLine(_ number: Int) -> String? {
+        guard number > 0 else { return nil }
+        let lines = text.split(maxSplits: number, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard number <= lines.count else { return nil }
+        let line = lines[number - 1]
+        return String(line.prefix(300)) + (line.count > 300 ? "…" : "")
     }
 
     private func beginPreview() {
@@ -359,11 +397,11 @@ struct TeachingImportView: View {
             } onCancel: { operation.cancel() }
             try Task.checkCancellation()
             guard request?.id == item.id, item.source == text, item.term == term, !changed else {
-                issue = "授课安排或作息已经变化，请重新预览。"
+                issue = .init("授课安排或作息已经变化，请重新预览。")
                 return
             }
             if !item.term.calendarConfirmed {
-                issue = "请先核对授课学期的第一周和作息。"
+                issue = .init("请先核对授课学期的第一周和作息。")
                 offerRecovery(.init(totalWeeks: weeks, periodCount: count), for: item)
                 return
             }
@@ -372,15 +410,15 @@ struct TeachingImportView: View {
         } catch let problem as TeachingImport.Issue {
             guard !Task.isCancelled, request?.id == item.id, item.term == term,
                   item.source == text, !changed else { return }
-            issue = problem.localizedDescription
+            issue = problem
             if let bounds = problem.recovery { offerRecovery(bounds, for: item) }
-        } catch { issue = error.localizedDescription }
+        } catch { issue = .init(error.localizedDescription) }
     }
 
     private func apply(_ proposal: TeachingImportPlan) {
-        guard !changed, plan != nil, !proposal.additions.isEmpty else { return }
+        guard !changed, plan != nil, !proposal.changes.isEmpty else { return }
         guard store.applyTeachingImport(proposal) else {
-            issue = store.errorMessage ?? "授课表未保存，请重新核对。"
+            issue = .init(store.errorMessage ?? "授课表未保存，请重新核对。")
             return
         }
         onSaved?()
@@ -403,25 +441,19 @@ struct TeachingImportView: View {
     }
 
     private nonisolated static func readFile(_ url: URL) async throws -> String {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var data = Data()
-        while let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty {
-            try Task.checkCancellation()
-            guard data.count + chunk.count <= TeachingImport.maximumBytes else {
-                throw TeachingImport.Issue("文件超过 1 MB，请按学期拆分后导入。")
-            }
-            data.append(chunk)
+        do {
+            let data = try ScheduleFileReader.data(from: url, limit: TeachingImport.maximumBytes,
+                tooLarge: "文件超过 1 MB，请按学期拆分后导入。")
+            return try TeachingImport.decoded(data)
+        } catch let error as AcademicEditFailure {
+            throw TeachingImport.Issue(error.localizedDescription)
         }
-        return try TeachingImport.decoded(data)
     }
 
     private func reportFileError(_ error: any Error) {
         if let error = error as? CocoaError, error.code == .userCancelled { return }
         recovery = nil
-        issue = (error as? TeachingImport.Issue)?.errorDescription ?? "无法打开或保存文件，请检查访问权限和文件格式。"
+        issue = (error as? TeachingImport.Issue) ?? .init("无法打开或保存文件，请检查访问权限和文件格式。")
     }
 }
 

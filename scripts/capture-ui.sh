@@ -242,10 +242,6 @@ xcrun simctl io booted screenshot screenshots/week-long-text.png
 data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
 cp "$data_path/Documents/campus-assets-smoke.txt" screenshots/campus-assets-test.txt
 grep -q '^PASS' screenshots/campus-assets-test.txt
-SIMCTL_CHILD_CAMPUS_SMOKE_TEST=data-reliability xcrun simctl launch --terminate-running-process booted "$bundle_id"
-sleep 3
-cp "$data_path/Documents/data-reliability-smoke.txt" screenshots/data-reliability-smoke.txt
-grep -q '^PASS' screenshots/data-reliability-smoke.txt
 # 课程卡片不再吸顶，改为验证长列表滚动到底部的排版。
 for appearance in light dark; do
   xcrun simctl ui booted appearance "$appearance"
@@ -333,3 +329,7 @@ SIMCTL_CHILD_CAMPUS_SMOKE_TEST=live-intent xcrun simctl launch --terminate-runni
 sleep 3
 cp "$data_path/Documents/activity-smoke.txt" screenshots/activity-end-intent-test.txt
 if grep -q '^FAIL' screenshots/activity-end-intent-test.txt; then exit 1; fi
+
+# Use the same fresh-result wait for the import/undo smoke checks as the focused runs.
+# XCTest runs last so relaunches cannot interfere with the screenshot fixtures.
+bash scripts/capture-course-links.sh "$bundle_id"

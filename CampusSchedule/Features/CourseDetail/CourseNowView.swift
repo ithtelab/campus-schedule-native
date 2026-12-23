@@ -13,6 +13,40 @@ struct CourseNowView: View {
     }
 }
 
+struct CourseSessionActions: View {
+    let cancelled: Bool
+    let onAdjust: () -> Void
+    let onAddTask: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Button(action: onAdjust) {
+                Label(cancelled ? "恢复或改期" : "改本次", systemImage: "calendar.badge.clock")
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(.rect)
+            }
+            .accessibilityHint(cancelled ? "核对停课前的安排，也可以改到其他时段" : "只调整这一次课的时间、教室或停课")
+            .accessibilityIdentifier("course.adjustment.open")
+            Button(action: onAddTask) {
+                Label("加待办", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(.rect)
+            }
+            .accessibilityHint("为这门课程添加待办")
+            .accessibilityIdentifier("course-task.add")
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 15))
+        .tint(DesignSystem.inkTitle)
+        .font(.headline)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Shared by the timetable, Today and system links. Original series details remain in course management.
 struct CourseSessionHeader: View {
     let item: CourseOccurrence
@@ -32,9 +66,9 @@ struct CourseSessionHeader: View {
     }
 
     private var originalTime: String? {
-        guard item.wasRescheduled,
-              let key = item.id.split(separator: ":").last, let stamp = TimeInterval(key), stamp.isFinite else { return nil }
-        let day = Date(timeIntervalSince1970: stamp)
+        guard item.wasRescheduled, let day = store.termContents[termID]?.exceptions.last(where: {
+            $0.courseID == original.id && $0.occurrenceID == item.id
+        })?.day else { return nil }
         guard let start = ScheduleRules.date(day: day, time: original.startTime),
               let end = ScheduleRules.date(day: day, time: original.endTime),
               start != item.start || end != item.end else { return nil }

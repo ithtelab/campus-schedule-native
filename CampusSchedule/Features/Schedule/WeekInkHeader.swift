@@ -39,20 +39,22 @@ struct WeekInkHeader: View {
         let moved = !room.isEmpty && CourseLivePlan.changedFrom(item) != nil
         let time = ScheduleRules.time(item.start) + "–" + ScheduleRules.time(item.end)
         let when = timing(item)
-        let changedTime = !moved && item.wasRescheduled
         let location = CourseDisplay.weekLocation(room, teaching: teaching)
         let heading = moved ? "改到 \(location)" : item.title
         let subtitle = CourseDisplay.details([time, moved ? item.title : location])
-        let spokenRoom = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "", teaching: teaching)
-        let summary = CourseDisplay.details([when, item.title, teaching?.weekCaption, time,
-                                             moved ? "改到 \(spokenRoom)" : spokenRoom], separator: "，")
+        let spokenRoom = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "地点待确认", teaching: teaching)
+        let summary = CourseDisplay.details([when, item.title, teaching?.weekCaption,
+            item.wasRescheduled ? "已调课" : nil, ScheduleRules.lessonDay(item.start),
+            "\(ScheduleRules.time(item.start)) 至 \(ScheduleRules.time(item.end))",
+            moved ? "改到 \(spokenRoom)" : spokenRoom, CourseLivePlan.changedFrom(item).map { "原教室 \($0)" },
+            plan.conflictIDs.contains(item.id) ? "时间冲突" : nil], separator: "，")
         return Button { open(item) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                    if moved || changedTime {
+                    if item.wasRescheduled {
                         Image(systemName: "arrow.turn.up.right").accessibilityHidden(true)
                     }
-                    Text(changedTime ? "已调课 · \(when)" : when)
+                    Text(item.wasRescheduled ? "已调课 · \(when)" : when)
                         .font(.subheadline.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
                 }

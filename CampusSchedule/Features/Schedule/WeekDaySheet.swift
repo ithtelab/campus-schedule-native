@@ -35,17 +35,57 @@ struct WeekDaySheet: View {
             .compactMap { store.displayCourse($0, in: termID) }
     }
 
+    private struct DayChange: Identifiable {
+        /// 与正常课次一样，id 指向原课次，sourceID 指向整门课程。
+        let course: DemoCourse
+        let note: String
+        var id: String { course.id }
+    }
+
+    /// 只解释原定今天、实际不在今天的课。换教室和当天换时段留在正常课次中。
+    private var dayChanges: [DayChange] {
+        let calendar = ScheduleRules.calendar
+        guard let term = store.termContents[termID],
+              term.exceptions.contains(where: { calendar.isDate($0.day, inSameDayAs: date) }) else { return [] }
+        let week = ScheduleRules.week(on: date, semesterStart: term.startDate)
+        let weekday = (calendar.component(.weekday, from: date) + 5) % 7
+        let changes = WeekCourseChanges(week: week, semesterStart: term.startDate,
+                                        exceptions: term.exceptions, occurrences: store.occurrences(in: termID))
+        return term.courses.filter { $0.weekday == weekday && $0.weeks.contains(week) }
+            .sorted { ($0.startTime, $0.id) < ($1.startTime, $1.id) }
+            .compactMap { course in
+                guard let status = changes.statuses(for: course.id).first else { return nil }
+                switch status {
+                case .cancelled(let change) where calendar.isDate(change.day, inSameDayAs: date):
+                    guard let item = change.cancelledDisplayOccurrence(title: course.title, startTime: course.startTime,
+                                                                       endTime: course.endTime, room: course.room),
+                          let cancelled = store.displayCourse(item, in: termID) else { return nil }
+                    let day = calendar.isDate(item.start, inSameDayAs: date) ? "" : "\(ScheduleRules.lessonDay(item.start)) "
+                    return DayChange(course: cancelled, note: "已停课 · \(day)\(cancelled.startTime)–\(cancelled.endTime)")
+                case .rescheduled(let item) where !calendar.isDate(item.start, inSameDayAs: date):
+                    guard let moved = store.displayCourse(item, in: termID) else { return nil }
+                    let room = CourseDisplay.weekLocation(CourseDisplay.room(item.room) ?? "地点待确认", teaching: moved.teaching)
+                    let time = "\(ScheduleRules.lessonDay(item.start)) \(moved.startTime)–\(moved.endTime)"
+                    return DayChange(course: moved, note: "已调课 · 改到 \(time) · \(room)")
+                default:
+                    return nil
+                }
+            }
+    }
+
     var body: some View {
         let items = courses
+        let changes = dayChanges
+        let empty = items.isEmpty && changes.isEmpty
         let validDay = store.terms.contains { $0.id == termID && $0.contains(date) }
         NavigationStack {
             Group {
                 if !validDay {
                     ContentUnavailableView("学期已更新", systemImage: "calendar.badge.exclamationmark")
-                } else if items.isEmpty {
+                } else if empty {
                     emptyDay
                 } else {
-                    agenda(items)
+                    agenda(items, changes: changes)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -53,7 +93,7 @@ struct WeekDaySheet: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if validDay && !items.isEmpty && !store.storageReadOnly {
+                if validDay && !empty && !store.storageReadOnly {
                     ToolbarItem(placement: .topBarLeading) {
                         addButton.labelStyle(.iconOnly)
                     }
@@ -101,7 +141,7 @@ struct WeekDaySheet: View {
         .defaultScrollAnchor(.center, for: .alignment)
     }
 
-    private func agenda(_ items: [DemoCourse]) -> some View {
+    private func agenda(_ items: [DemoCourse], changes: [DayChange]) -> some View {
         let groups = ScheduleRules.overlapGroups(items.map { (start: $0.startTime, end: $0.endTime) })
         let conflicts = Set(groups.filter { $0.count > 1 }.flatMap { $0 }.map { items[$0].id })
         let time = termID == store.todayTermID && ScheduleRules.calendar.isDate(date, inSameDayAs: store.now)
@@ -111,6 +151,24 @@ struct WeekDaySheet: View {
                 ForEach(items) { course in
                     let ongoing = time.map { course.startTime <= $0 && $0 < course.endTime } ?? false
                     row(course, ongoing: ongoing, conflict: conflicts.contains(course.id))
+                }
+                ForEach(changes) { change in
+                    Button { route = .detail(change.course) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(CourseDisplay.details([change.course.title, change.course.teaching?.weekCaption]))
+                                .font(.headline)
+                            Text(change.note).font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(16)
+                        .background(DesignSystem.inkCard, in: .rect(cornerRadius: 18))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(CampusPressStyle())
+                    .accessibilityHint("查看课程详情")
+                    .accessibilityIdentifier("schedule.day.change.\(change.course.sourceID ?? change.course.id)")
                 }
             }
             .frame(maxWidth: 620)
@@ -129,9 +187,9 @@ struct WeekDaySheet: View {
             course.wasRescheduled && ScheduleRules.needsMove(from: $0, to: room) == true ? $0 : nil
         }
         let note = [ongoing ? "正在上课" : "", conflict ? "时间冲突" : "",
-                    course.wasRescheduled && original == nil ? "已调课" : ""]
+                    course.wasRescheduled ? "已调课" : ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        let summary = CourseDisplay.details([course.title, course.teaching?.weekCaption,
+        let summary = CourseDisplay.details([course.title, course.teaching?.weekCaption, ScheduleRules.lessonDay(date),
             "\(course.startTime) 至 \(course.endTime)", location, original.map { "原教室 \($0)" }, note],
             separator: "，")
         let muted = DesignSystem.inkNote

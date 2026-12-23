@@ -4,9 +4,10 @@ struct TeachingImportPlan {
     let termID: String
     let before: PreviewStore.TermContent
     let after: PreviewStore.TermContent
-    let additions: [TeachingImportRow]
-    let skipped: Int
+    let changes: TeachingImport.Changes
     let conflicts: [ScheduleConflict]
+    var additions: [TeachingImportRow] { changes.additions }
+    var skipped: Int { changes.skipped }
 }
 
 @MainActor
@@ -176,55 +177,56 @@ extension PreviewStore {
     }
 
     func prepareTeachingImport(_ rows: [TeachingImportRow], termID: String) throws -> TeachingImportPlan {
-        guard !storageReadOnly, termID == activeTermID, let before = termContents[termID],
-              before.role == .teacher, !rows.isEmpty else {
+        guard !storageReadOnly, pendingCloudConflict == nil, termID == activeTermID,
+              let before = termContents[termID], before.role == .teacher,
+              !rows.isEmpty, Self.isValid(before) else {
             throw AcademicEditFailure("当前授课学期已变化，请重新打开导入。")
         }
-        var after = before
-        var additions: [TeachingImportRow] = []
         let clock = Dictionary(uniqueKeysWithValues: before.periods.map { ($0.id, $0) })
+        let weeks = Set(1...before.totalWeeks)
         for row in rows {
             let entry = row.course
-            let info = row.teaching
-            guard let start = clock[entry.startPeriod], let end = clock[entry.endPeriod],
-                  entry.startPeriod <= entry.endPeriod, !entry.weeks.isEmpty,
-                  entry.weeks.isSubset(of: Set(1...before.totalWeeks)),
-                  info.isValid, !info.groups.isEmpty else {
-                throw AcademicEditFailure("请核对「\(entry.title)」的教学班、节次和周次。")
+            guard (0...6).contains(entry.weekday), !entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !entry.room.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  clock[entry.startPeriod] != nil, clock[entry.endPeriod] != nil,
+                  entry.startPeriod <= entry.endPeriod, !entry.weeks.isEmpty, entry.weeks.isSubset(of: weeks),
+                  row.teaching.isValid, !row.teaching.groups.isEmpty else {
+                throw TeachingImport.Issue("请核对课程、教学班、地点、星期、节次和周次。", line: row.line)
             }
-            let peers = after.courses.filter { old in
-                let sameTask = !info.taskCode.isEmpty && old.teaching?.taskCode == info.taskCode
-                let sameGroup = old.title == entry.title && Set(old.teaching?.groups ?? []) == Set(info.groups)
-                return (sameTask || sameGroup) && old.weekday == entry.weekday
-                    && old.startPeriod == entry.startPeriod && old.endPeriod == entry.endPeriod
-                    && !old.weeks.isDisjoint(with: entry.weeks)
-            }
-            if let prior = peers.first {
-                if peers.count == 1, prior.title == entry.title, prior.room == entry.room,
-                   prior.weeks == entry.weeks, prior.teaching?.taskCode == info.taskCode,
-                   prior.teaching?.campus == info.campus, Set(prior.teaching?.groups ?? []) == Set(info.groups) {
-                    continue
-                }
-                throw AcademicEditFailure("「\(entry.title)」与已有教学任务部分重复。请核对教学班、地点和周次，原记录未改动。")
+        }
+        let existing = before.courses.map { course in
+            TeachingImportRow(course: ParsedCourse(title: course.title, teacher: course.teacher, room: course.room,
+                weekday: course.weekday, startPeriod: course.startPeriod, endPeriod: course.endPeriod, weeks: course.weeks),
+                teaching: course.teaching ?? TeachingAssignment(groups: []))
+        }
+        let changes = try TeachingImport.changes(for: rows, existing: existing)
+        var after = before
+        for change in changes.extensions {
+            // Keep the original course ID, teaching assignment, reminders and all linked records.
+            after.courses[change.index].weeks = change.row.course.weeks
+        }
+        for row in changes.additions {
+            let entry = row.course
+            guard let start = clock[entry.startPeriod], let end = clock[entry.endPeriod] else {
+                throw TeachingImport.Issue("请核对开始节和结束节。", line: row.line)
             }
             let course = DemoCourse(id: "teaching-" + UUID().uuidString, title: entry.title, room: entry.room,
                 teacher: "", weekday: entry.weekday, startPeriod: entry.startPeriod, endPeriod: entry.endPeriod,
                 startTime: start.start, endTime: end.end, color: Self.color(for: entry.title),
-                weeks: entry.weeks, teaching: info)
+                weeks: entry.weeks, teaching: row.teaching)
             after.courses.append(course)
-            additions.append(row)
         }
         guard Self.isValid(after) else { throw AcademicEditFailure("部分授课安排不完整，请核对后再导入。") }
-        let conflicts = ScheduleConflicts.newOverlaps(before: Self.occurrences(in: before, termID: termID),
+        let conflicts: [ScheduleConflict] = changes.isEmpty ? [] : ScheduleConflicts.newOverlaps(
+            before: Self.occurrences(in: before, termID: termID),
             after: Self.occurrences(in: after, termID: termID), exams: after.exams)
-        return TeachingImportPlan(termID: termID, before: before, after: after, additions: additions,
-                                  skipped: rows.count - additions.count, conflicts: conflicts)
+        return TeachingImportPlan(termID: termID, before: before, after: after, changes: changes, conflicts: conflicts)
     }
 
     @discardableResult
     func applyTeachingImport(_ plan: TeachingImportPlan) -> Bool {
         guard !storageReadOnly, pendingCloudConflict == nil, activeTermID == plan.termID,
-              !plan.additions.isEmpty, termContents[plan.termID] == plan.before, plan.after.role == .teacher,
+              !plan.changes.isEmpty, termContents[plan.termID] == plan.before, plan.after.role == .teacher,
               Self.isValid(plan.after) else {
             errorMessage = "没有可以安全添加的安排，或课表已改变。请返回后重新核对。"
             return false

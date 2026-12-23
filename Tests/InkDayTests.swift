@@ -47,7 +47,7 @@ struct InkDayTests {
     @Test func examPreemptsClassWithoutHidingTask() throws {
         let session = try #require(ExamSession(exam: .init(courseTitle: "考试", date: date(26), startTime: "10:30", endTime: "11:30"), termID: "a"))
         let day = InkDay(now: date(26,10), day: date(26), courses: [course(26,10)],
-                         tasks: [assignment(26,10)], exams: [session], leadMinutes: 10)
+                         tasks: [assignment(26,11)], exams: [session], leadMinutes: 10)
         #expect(day.focus == .exam(session))
         #expect(day.remaining.count == 2 && day.laterExam == nil)
     }
@@ -70,8 +70,8 @@ struct InkDayTests {
         let tasks = [assignment(33, 13, "outside"), last, assignment(26, 11, "earlierToday"),
                      previous, assignment(24, 9, "old1"), assignment(25, 9, "old2"), dueNow, next]
         let day = InkDay(now: now, day: now, courses: [], tasks: tasks, exams: [], leadMinutes: 10)
-        #expect(day.overdueCount == 4 && day.taskCount == 1)
-        #expect(day.focus == .task(dueNow) && day.remaining.isEmpty)
+        #expect(day.overdueCount == 5 && day.taskCount == 0)
+        #expect(day.focus == nil && day.remaining.isEmpty)
         #expect(day.otherTasks == [next, last])
         let later = InkDay(now: date(26, 12, 1), day: now, courses: [], tasks: tasks, exams: [], leadMinutes: 10)
         #expect(later.overdueCount == 5 && later.taskCount == 0)

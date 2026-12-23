@@ -260,7 +260,7 @@ public enum ArchiveError: LocalizedError, Equatable {
 }
 
 public extension ScheduleArchive {
-    /// 严格校验，任何可疑数据都报错而不是静默修正，避免导入后数据悄悄变形。
+    /// 先校验原始记录，再按旧版课表的生效顺序合并同一课次的历次调整。
     func validated() throws -> ScheduleArchive {
         guard schema >= 1, schema <= ScheduleArchive.currentSchema else {
             throw ArchiveError.unsupportedSchema(schema)
@@ -269,8 +269,9 @@ public extension ScheduleArchive {
         // 上限按「一个人在校期间可能保留的学期数」放宽，同时避免恶意文件撑爆内存。
         guard semesters.count <= Self.maximumSemesters else { throw ArchiveError.tooManySemesters(semesters.count) }
 
+        var result = self
         var semesterIDs = Set<String>()
-        for semester in semesters {
+        for (index, semester) in semesters.enumerated() {
             guard semesterIDs.insert(semester.id).inserted else {
                 throw ArchiveError.duplicateSemesterID(semester.id)
             }
@@ -321,6 +322,11 @@ public extension ScheduleArchive {
                     throw ArchiveError.exceptionWithoutCourse(exception.courseID)
                 }
             }
+            // 重复 ID 和孤立记录须先报错，不能被后写入的记录掩盖。
+            let effective = CourseAdjustment.effectiveExceptions(semester.exceptions)
+            if effective.count != semester.exceptions.count {
+                result.semesters[index].exceptions = effective
+            }
 
             var examIDs = Set<String>()
             for exam in semester.exams {
@@ -361,7 +367,7 @@ public extension ScheduleArchive {
             }
         }
         // 空课表和只有考试的学期也必须能备份、同步和恢复。
-        return self
+        return result
     }
 
     /// 只接受 00:00…23:59 的定点时间，拒绝 "8:00"、"24:00" 这类会静默偏移的写法。

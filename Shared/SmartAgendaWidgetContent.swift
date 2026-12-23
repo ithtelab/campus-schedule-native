@@ -238,12 +238,20 @@ struct InkMilestoneWidgetContent: View {
         let number = MilestoneFormat.number(reading)
         let voice = MilestoneFormat.sentence(event, reading: reading)
         let caption = MilestoneFormat.counterCaption(event, reading: reading)
-        let story = InkWidgetStory.event(title: title, date: MilestoneFormat.dateText(reading.effectiveDate, relativeTo: date),
+        let dateText = MilestoneFormat.dateText(reading.effectiveDate, relativeTo: date)
+        // 小号和锁屏只显示一行说明，优先显示周年。中号还可显示原始日期。
+        let anniversary = reading.anniversary.map(MilestoneFormat.anniversaryText)
+        let extra = anniversary == nil ? MilestoneFormat.relationshipHighlight(event, reading: reading) : dateText
+        let story = InkWidgetStory.event(title: title, date: anniversary ?? dateText,
                                          category: event.category, number: number, caption: caption, spoken: voice,
-                                         highlight: MilestoneFormat.relationshipHighlight(event, reading: reading))
+                                         highlight: extra)
         switch family {
         case .accessoryInline:
-            Text(voice)
+            if let anniversary = reading.anniversary, anniversary.daysUntil == 0 {
+                Text("\(title) · \(anniversary.years) 周年 · \(number)").accessibilityLabel(voice)
+            } else {
+                Text(voice)
+            }
         case .accessoryCircular:
             InkWidgetDial(label: caption ?? event.category.title, value: number, voice: voice,
                           badge: appearance.density.showsCharacter ? .milestone(event) : nil)

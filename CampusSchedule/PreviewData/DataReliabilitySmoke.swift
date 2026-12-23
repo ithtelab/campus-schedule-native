@@ -139,6 +139,8 @@ import Foundation
         check(damaged.storageReadOnly && damaged.courses.isEmpty && !damaged.save(), "failed read blocks edits and saves")
         check((try? damaged.recoveryDataForExport()) == original, "original bytes preserved")
         checkExceptionRestoration(check)
+        StudentImportUndoSmoke.run(check)
+        ClassmateSharingSmoke.run(check)
         checkWeekTimetable(check)
         checkInitialCalendar(check)
         await AcademicReliabilitySmoke.run(check)

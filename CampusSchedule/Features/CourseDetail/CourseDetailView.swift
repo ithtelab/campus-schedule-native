@@ -9,15 +9,16 @@ struct CourseDetailView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var editor: Editor?
+    @State private var pinnedOccurrenceID: String?
     @State private var pendingDeletion: Removal?
     @State private var activityMessage: String?
     @State private var editingTask: CourseTask?
     @State private var teachingEditor: TeachingPlanSnapshot?
     @State private var teachingSaveCount = 0
 
-    private enum Editor: String, Identifiable {
-        case series, exception, makeup
-        var id: String { rawValue }
+    private enum Editor: Identifiable, Hashable {
+        case series, exception(String?), makeup
+        var id: Self { self }
     }
 
     /// A sync or an edit can arrive while the confirmation is open.
@@ -34,7 +35,7 @@ struct CourseDetailView: View {
             if !tasks.isEmpty { parts.append("\(tasks.count) 项关联待办") }
             if !records.isEmpty { parts.append("\(records.count) 份备课记录") }
             let scope = parts.joined(separator: "、")
-            let tip = parts.count == 1 ? "只想停这一次课，可在「更多」里选择「单次停课或调课」。" : ""
+            let tip = parts.count == 1 ? "只想停一次课，可在「更多」里选择「单次停课或调课」。" : ""
             return "将删除「\(course.title)」本学期的\(scope)。\(tip)"
         }
     }
@@ -52,7 +53,11 @@ struct CourseDetailView: View {
     private var courseID: String { systemTarget?.courseID ?? course.sourceID ?? course.id }
     private var original: DemoCourse? { store.course(withID: courseID, in: termID) }
     private var target: CourseDeepLink.Target? {
-        if let systemTarget { return systemTarget }
+        if var systemTarget {
+            // 旧链接只指定课程。首次打开后锁定显示的课次，停课后不跳到下一周。
+            if systemTarget.occurrenceID == nil { systemTarget.occurrenceID = pinnedOccurrenceID }
+            return systemTarget
+        }
         guard course.sourceID != nil else { return nil }
         return .init(courseID: courseID, termID: termID, occurrenceID: course.id)
     }
@@ -67,16 +72,20 @@ struct CourseDetailView: View {
 
     var body: some View {
         let selected = tasksOnly ? nil : target.flatMap { occurrence(for: $0) }
+        let cancelled = selected == nil ? cancelledLesson : nil
         NavigationStack {
             Group {
-                if let original, systemTarget == nil || selected != nil {
-                    details(original, selected: selected)
+                if let original, systemTarget == nil || selected != nil || cancelled != nil {
+                    details(original, selected: selected, cancelled: cancelled)
                 } else {
                     unavailable
                 }
             }
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if systemTarget != nil, pinnedOccurrenceID == nil { pinnedOccurrenceID = selected?.id }
+            }
             .toolbar {
                 if original != nil, !tasksOnly {
                     if systemTarget != nil {
@@ -106,8 +115,8 @@ struct CourseDetailView: View {
                 if let original {
                     switch route {
                     case .series: CourseEditorView(editing: original, targetTermID: termID)
-                    case .exception:
-                        CourseExceptionView(course: original, termID: termID, initialOccurrenceID: selected?.id)
+                    case .exception(let occurrenceID):
+                        CourseExceptionView(course: original, termID: termID, initialOccurrenceID: occurrenceID)
                     case .makeup: CourseEditorView(template: original, targetTermID: termID)
                     }
                 } else {
@@ -156,19 +165,49 @@ struct CourseDetailView: View {
         }
     }
 
-    private func details(_ original: DemoCourse, selected: CourseOccurrence?) -> some View {
-        List {
+    private var cancelledLesson: CourseAdjustment? {
+        guard !tasksOnly, let id = target?.occurrenceID, let original,
+              let lesson = CourseAdjustment(course: original, occurrenceID: id, termID: termID, store: store),
+              lesson.cancelled else { return nil }
+        return lesson
+    }
+
+    private func details(_ original: DemoCourse, selected: CourseOccurrence?, cancelled: CourseAdjustment?) -> some View {
+        let occurrenceID = selected?.id ?? cancelled?.occurrenceID
+        return List {
             Section {
                 if tasksOnly {
                     title(original)
-                } else if let selected {
-                    VStack(spacing: 0) {
-                        CourseSessionHeader(item: selected, original: original, termID: termID)
-                            .accessibilityElement(children: .contain)
-                        if systemTarget == nil {
+                } else if let occurrenceID {
+                    VStack(spacing: 10) {
+                        if let selected {
+                            CourseSessionHeader(item: selected, original: original, termID: termID)
+                                .accessibilityElement(children: .contain)
+                        } else if let cancelled {
+                            VStack(alignment: .leading, spacing: 10) {
+                                title(original)
+                                Label("本次已停课", systemImage: "calendar.badge.minus")
+                                    .font(.headline)
+                                Text(cancelled.scheduled.summary).monospacedDigit()
+                                if cancelled.scheduled != cancelled.original {
+                                    Text("原定 \(cancelled.original.summary)")
+                                        .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(18)
+                            .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23))
+                        }
+                        CourseSessionActions(cancelled: cancelled != nil, onAdjust: {
+                            editor = .exception(occurrenceID)
+                        }, onAddTask: {
+                            editingTask = CourseTask(courseID: original.id)
+                        })
+                        .disabled(store.storageReadOnly)
+                        if systemTarget == nil && cancelled == nil {
                             FirstUseNote(.lesson, isTeaching
-                                ? "每次授课都能单独记备课。只改这一次的时间或教室，点「更多」。"
-                                : "只改这一次的时间或教室，点「更多」里的「单次停课或调课」。")
+                                ? "每次授课都能单独记备课。「改本次」只影响这一次授课。"
+                                : "点「改本次」可以换教室、调课或停课，其他周照常。")
                         }
                     }
                 } else {
@@ -194,21 +233,30 @@ struct CourseDetailView: View {
                                        occurrenceID: selected?.id ?? target?.occurrenceID,
                                        editor: $teachingEditor)
             }
-            CourseTaskSection(editing: $editingTask, courseID: original.id, termID: termID)
+            CourseTaskSection(editing: $editingTask, courseID: original.id, termID: termID,
+                              showsAddButton: occurrenceID == nil)
             if !tasksOnly {
                 Section {
-                    reminderRow(original)
+                    reminderRow(original, selected: selected)
                     if systemTarget == nil {
-                        if selected != nil {
+                        if occurrenceID != nil {
                             DisclosureGroup {
                                 seriesInfo(original)
                             } label: {
                                 Label("整门课的安排", systemImage: "calendar")
                             }
                         }
+                        let hasChanges = store.termContents[termID]?.exceptions.contains { $0.courseID == original.id } == true
+                        Button(hasChanges ? "调课与停课记录" : "选择课次调整",
+                               systemImage: hasChanges ? "clock.arrow.circlepath" : "calendar.badge.clock") {
+                            editor = .exception(nil)
+                        }
+                        .accessibilityIdentifier("course.adjustment.history")
                         Button("编辑整门课程", systemImage: "pencil") { editor = .series }
                             .disabled(store.storageReadOnly)
                     }
+                } header: {
+                    Text("整门课程").font(.headline).foregroundStyle(DesignSystem.inkTitle)
                 }
                 .listRowBackground(DesignSystem.inkCard)
             }
@@ -253,7 +301,7 @@ struct CourseDetailView: View {
         LabeledContent("周次", value: weeks)
     }
 
-    @ViewBuilder private func reminderRow(_ original: DemoCourse) -> some View {
+    @ViewBuilder private func reminderRow(_ original: DemoCourse, selected: CourseOccurrence?) -> some View {
         if !store.reminderPreview && !store.endReminder {
             NavigationLink {
                 ReminderSettingsView()
@@ -275,7 +323,7 @@ struct CourseDetailView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("这门课的提醒")
                         if original.remindersEnabled {
-                            Text(reminderSummary).font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                            Text(reminderSummary(for: selected)).font(.footnote).foregroundStyle(DesignSystem.inkNote)
                         }
                     }
                 } icon: { Image(systemName: "bell") }
@@ -284,23 +332,29 @@ struct CourseDetailView: View {
         }
     }
 
-    private var reminderSummary: String {
+    private func reminderSummary(for selected: CourseOccurrence?) -> String {
         var labels: [String] = []
         if store.reminderPreview { labels.append("上课前 \(store.reminderMinutes) 分钟") }
-        if store.endReminder { labels.append(store.endLead == 0 ? "下课时" : "下课前 \(store.endLead) 分钟") }
+        if store.endReminder {
+            let lead = selected.map { NotificationPlan.endLeadMinutes(for: $0, requested: store.endLead) } ?? store.endLead
+            let atEnd = lead == store.endLead ? "下课时" : "本次课较短，改在下课时提醒"
+            labels.append(lead == 0 ? atEnd : "下课前 \(lead) 分钟")
+        }
         return labels.joined(separator: " · ")
     }
 
     private func courseMenu(selected: CourseOccurrence?) -> some View {
         Menu {
             Section {
-                Button("单次停课或调课", systemImage: "calendar.badge.clock") { editor = .exception }
+                Button("单次停课或调课", systemImage: "calendar.badge.clock") {
+                    editor = .exception(selected?.id ?? target?.occurrenceID)
+                }
                 Button("添加一次补课", systemImage: "calendar.badge.plus") { editor = .makeup }
                 if systemTarget != nil {
                     Button("编辑整门课程", systemImage: "pencil") { editor = .series }
                 }
             }
-            if let selected, canShowOnLockScreen(selected) {
+            if let selected, lockScreenOccurrence(for: selected) != nil {
                 Button("在锁屏显示本次课", systemImage: "rectangle.badge.checkmark") {
                     showOnLockScreen(selected)
                 }
@@ -319,20 +373,22 @@ struct CourseDetailView: View {
 
     /// Manual display only fills a gap in an existing opt-in. A course action
     /// never changes the global preference or reopens a dismissed activity.
-    private func canShowOnLockScreen(_ item: CourseOccurrence) -> Bool {
+    private func lockScreenOccurrence(for item: CourseOccurrence) -> CourseOccurrence? {
+        let now = store.now
         guard !store.isPreview, !store.storageReadOnly, store.liveEnabled,
-              CourseLivePlan.canStartManually(item, now: store.now, lead: store.reminderMinutes),
-              store.liveAgendaOccurrences(at: store.now).contains(where: {
-                  $0.occurrenceKey == item.occurrenceKey.resolvingTerm(termID)
-              }) else { return false }
-        return CourseLiveActivities.shared.canOfferManualStart(item, termID: termID)
+              CourseLivePlan.canStartManually(item, now: now, lead: store.reminderMinutes) else { return nil }
+        let visible = CourseLivePlan.visible(items: store.liveAgendaOccurrences(at: now), now: now)
+        let key = item.occurrenceKey.resolvingTerm(termID)
+        guard let live = visible.first(where: { $0.occurrenceKey == key }),
+              CourseLiveActivities.shared.canOfferManualStart(live, termID: termID) else { return nil }
+        return live
     }
 
     private func showOnLockScreen(_ item: CourseOccurrence) {
         guard let target, let latest = occurrence(for: target), latest == item,
-              canShowOnLockScreen(latest) else { return }
+              let live = lockScreenOccurrence(for: latest) else { return }
         do {
-            try CourseLiveActivities.shared.start(latest, lead: store.reminderMinutes,
+            try CourseLiveActivities.shared.start(live, lead: store.reminderMinutes,
                                                   termID: termID, appearance: store.appearance)
         } catch {
             activityMessage = error.localizedDescription
@@ -342,257 +398,4 @@ struct CourseDetailView: View {
     private func close() {
         if let onClose { onClose() } else { dismiss() }
     }
-}
-
-struct CourseExceptionView: View {
-    let course: DemoCourse
-    let termID: String
-    let initialOccurrenceID: String?
-    @Environment(PreviewStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var selectedID = ""
-    @State private var action: Adjustment = .reschedule
-    @State private var start = Date()
-    @State private var end = Date()
-    @State private var room = ""
-    @State private var saveError: String?
-    @State private var pendingReview: AdjustmentReview?
-
-    private struct AdjustmentReview {
-        let original: PreviewStore.TermContent
-        let adjustment: CourseException
-        let deleting: Bool
-        let conflicts: [ScheduleConflict]
-    }
-
-    private enum Adjustment: String, CaseIterable, Identifiable {
-        case reschedule = "调课"
-        case cancel = "停课"
-        var id: Self { self }
-    }
-
-    @State private var occurrences: [CourseOccurrence] = []
-    @State private var loadedOccurrence: CourseOccurrence?
-    private var items: [CourseOccurrence] {
-        occurrences.filter { $0.courseID == course.id && ($0.end > store.now || $0.id == initialOccurrenceID) }
-    }
-    private var chosen: CourseOccurrence? { items.first { $0.id == selectedID } }
-    private var exceptions: [CourseException] {
-        store.termContents[termID]?.exceptions.filter { $0.courseID == course.id } ?? []
-    }
-
-    private var validationMessage: String? {
-        guard let term = store.allTerms.first(where: { $0.id == termID }),
-              let current = store.course(withID: course.id, in: termID),
-              PreviewStore.parsedCourse(current) == PreviewStore.parsedCourse(course),
-              let chosen, chosen == loadedOccurrence else {
-            return "这次课的安排已变化，请重新打开后核对。"
-        }
-        guard action == .reschedule else { return nil }
-        guard end > start else { return "结束时间需要晚于开始时间。" }
-        guard term.contains(start), term.contains(end) else { return "请选择这个学期内的日期。" }
-        guard ScheduleRules.calendar.isDate(start, inSameDayAs: end) else { return "开始和结束时间需要在同一天。" }
-        let normalized = room.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextRoom = normalized.isEmpty ? course.room : normalized
-        if chosen.start == start && chosen.end == end && chosen.room == nextRoom {
-            return "请修改上课时间或教室。"
-        }
-        if let conflict = ScheduleRules.newConflict(in: occurrences, replacing: selectedID, start: start, end: end) {
-            return "时间与「\(conflict.title)」\(store.time(conflict.start))–\(store.time(conflict.end)) 重叠。"
-        }
-        return nil
-    }
-
-    private var newStart: Binding<Date> {
-        Binding(get: { start }, set: { date in
-            let duration = end.timeIntervalSince(start)
-            if duration > 0 && (!ScheduleRules.calendar.isDate(start, inSameDayAs: date) || date >= end) {
-                end = date.addingTimeInterval(duration)
-            }
-            start = date
-        })
-    }
-
-    private func examConflicts(start: Date, end: Date, previous: CourseOccurrence?) -> [ScheduleConflict] {
-        let overlaps = ScheduleConflicts.overlaps(start: start, end: end, courses: [], exams: store.exams(in: termID))
-        return ScheduleConflicts.newOverlaps(overlaps, start: start, end: end,
-                                              previousStart: previous?.start, previousEnd: previous?.end)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if items.isEmpty {
-                    Text("目前没有可调整的课程。已停课的安排可以在下方恢复。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Picker("选择一次课程", selection: $selectedID) {
-                        Text("请选择").tag("")
-                        ForEach(items) { item in
-                            Text("\(item.start.formatted(courseDateStyle)) \(store.time(item.start))").tag(item.id)
-                        }
-                    }
-                }
-                if chosen != nil {
-                    Section {
-                        Picker("操作", selection: $action) {
-                            ForEach(Adjustment.allCases) { value in Text(value.rawValue).tag(value) }
-                        }
-                        .pickerStyle(.segmented)
-                        if action == .reschedule {
-                            DatePicker("开始时间", selection: newStart)
-                            DatePicker("结束时间", selection: $end)
-                            TextField("新的教室", text: $room)
-                                .accessibilityLabel("新的教室")
-                                .accessibilityIdentifier("course.adjustment.room")
-                        }
-                    } footer: {
-                        if action == .cancel && validationMessage == nil {
-                            Text("只停这一次课，其他周照常。可在「已调整的课程」里恢复。")
-                        } else if let validationMessage {
-                            Text(validationMessage)
-                        } else {
-                            Text("只调整选中的这一次课，其他周照常。")
-                            ScheduleConflictWarning(conflicts: examConflicts(start: start, end: end, previous: chosen))
-                        }
-                    }
-                }
-                if !exceptions.isEmpty {
-                    Section("已调整的课程") {
-                        ForEach(exceptions.sorted { $0.day < $1.day }) { item in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(item.day.formatted(courseDateStyle)) · \(item.cancelled ? "停课" : "调课")")
-                                    if let newStart = item.start {
-                                        Text("调整至 \(newStart.formatted(courseDateStyle)) \(store.time(newStart))")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    if let newRoom = item.room, newRoom != course.room {
-                                        Text(newRoom).font(.caption.weight(.medium))
-                                    }
-                                }
-                                Spacer()
-                                Button("恢复") { save(item, deleting: true) }
-                                    .buttonStyle(.borderless)
-                                    .disabled(store.storageReadOnly)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("单次调整").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(action == .cancel ? "确认停课" : "保存", action: saveSelection)
-                        .disabled(chosen == nil || validationMessage != nil || store.storageReadOnly)
-                }
-            }
-            .task {
-                occurrences = store.occurrences(in: termID)
-                if let initialOccurrenceID, items.contains(where: { $0.id == initialOccurrenceID }) {
-                    selectedID = initialOccurrenceID
-                } else if let next = items.first {
-                    selectedID = next.id
-                }
-                load()
-            }
-            .onChange(of: store.termContents[termID]) { _, _ in
-                occurrences = store.occurrences(in: termID)
-                if chosen == nil { selectedID = "" }
-            }
-            .onChange(of: selectedID) { _, _ in load() }
-            .alert("与考试时间重叠", isPresented: Binding(
-                get: { pendingReview != nil }, set: { if !$0 { pendingReview = nil } }
-            ), presenting: pendingReview) { review in
-                Button(review.deleting ? "仍然恢复" : "仍然保存") {
-                    guard review.original == store.termContents[termID] else {
-                        saveError = "本学期的安排已更新，请重新确认。"
-                        return
-                    }
-                    persist(review.adjustment, deleting: review.deleting)
-                }
-                Button("返回修改", role: .cancel) {}
-            } message: { review in
-                ScheduleConflictWarning.message(for: review.conflicts)
-            }
-            .alert("未能更新课程", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-                Button("好", role: .cancel) {}
-            } message: { Text(saveError ?? "") }
-        }
-        .environment(\.timeZone, ScheduleRules.calendar.timeZone)
-    }
-    private func originalDay(of occurrence: CourseOccurrence) -> Date {
-        let stamp = occurrence.id.split(separator: ":").last.flatMap { TimeInterval($0) }
-        return stamp.map { Date(timeIntervalSince1970: $0) } ?? occurrence.start
-    }
-
-    private func load() {
-        action = .reschedule
-        loadedOccurrence = chosen
-        guard let chosen else { return }
-        start = chosen.start
-        end = chosen.end
-        room = CourseDisplay.room(chosen.room) ?? ""
-    }
-
-    private func saveSelection() {
-        guard let chosen, validationMessage == nil else { return }
-        let cancelled = action == .cancel
-        let day = originalDay(of: chosen)
-        let room = room.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existing = exceptions.last { ScheduleRules.calendar.isDate($0.day, inSameDayAs: day) }
-        if !cancelled, let existing, start == ScheduleRules.date(day: day, time: course.startTime),
-           end == ScheduleRules.date(day: day, time: course.endTime), (room.isEmpty || room == course.room) {
-            save(existing, deleting: true)
-            return
-        }
-        save(.init(id: existing?.id ?? UUID(), courseID: course.id, day: day, cancelled: cancelled,
-                   start: cancelled ? nil : start, end: cancelled ? nil : end,
-                   room: cancelled || room.isEmpty || room == course.room ? nil : room))
-    }
-
-    private func save(_ adjustment: CourseException, deleting: Bool = false) {
-        // 恢复停课时没有当前课次；直接取原定日期与原课程时间检查。
-        if deleting || !adjustment.cancelled {
-            guard let content = store.termContents[termID],
-                  let current = content.courses.first(where: { $0.id == adjustment.courseID }),
-                  let from = deleting ? ScheduleRules.date(day: adjustment.day, time: current.startTime) : adjustment.start,
-                  let to = deleting ? ScheduleRules.date(day: adjustment.day, time: current.endTime) : adjustment.end else {
-                saveError = "未找到这次课的时间，请重新打开课程。"
-                return
-            }
-            let day = ScheduleRules.calendar.startOfDay(for: adjustment.day)
-            let id = "\(current.id):\(Int(day.timeIntervalSince1970))"
-            let schedule = store.occurrences(in: termID)
-            if let other = ScheduleRules.newConflict(in: schedule, replacing: id, start: from, end: to) {
-                saveError = "时间与「\(other.title)」\(store.time(other.start))–\(store.time(other.end)) 重叠。"
-                return
-            }
-            let conflicts = examConflicts(start: from, end: to, previous: schedule.first { $0.id == id })
-            if !conflicts.isEmpty {
-                pendingReview = .init(original: content, adjustment: adjustment, deleting: deleting, conflicts: conflicts)
-                return
-            }
-        }
-        persist(adjustment, deleting: deleting)
-    }
-
-    private func persist(_ adjustment: CourseException, deleting: Bool) {
-        guard store.updateCourseException(adjustment, termID: termID, deleting: deleting) else {
-            saveError = store.errorMessage ?? "请检查这门课程是否仍在该学期。"
-            return
-        }
-        if deleting {
-            occurrences = store.occurrences(in: termID)
-            load()
-        } else { dismiss() }
-    }
-}
-
-private var courseDateStyle: Date.FormatStyle {
-    var style = Date.FormatStyle.dateTime.year().month().day().weekday(.abbreviated)
-    style.calendar = ScheduleRules.calendar
-    style.timeZone = ScheduleRules.calendar.timeZone
-    return style
 }

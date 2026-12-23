@@ -38,14 +38,24 @@ struct ReminderChanges {
 }
 
 enum NotificationPlan {
+    /// 短课若会在上课前或刚开课时预告下课，改在实际下课时提醒。
+    static func endLeadMinutes(for course: CourseOccurrence, requested: Int) -> Int {
+        guard requested > 0, Double(requested) * 60 < course.end.timeIntervalSince(course.start) else { return 0 }
+        return requested
+    }
+
     static func make(courses: [CourseOccurrence], now: Date, enabled: Bool, lead: Int,
                      endEnabled: Bool, endLead: Int, limit: Int = 60) -> [CourseReminder] {
         var events: [CourseReminder] = []
-        for course in courses where course.remindersEnabled {
+        let valid = courses.filter { $0.start < $0.end && $0.end > now }
+        let lessons = endEnabled
+            ? CourseLivePlan.mergedHandoffs(in: valid.sorted(by: ScheduleRules.chronological), hideMuted: true)
+            : valid
+        for course in lessons where course.remindersEnabled {
             let key = course.occurrenceKey.identifier
             let destination = CourseDeepLink.url(courseID: course.courseID, termID: course.termID, occurrenceID: course.id)
             if enabled {
-                events.append(.init(date: course.start.addingTimeInterval(-Double(max(0, lead) * 60)),
+                events.append(.init(date: course.start.addingTimeInterval(-Double(max(0, lead)) * 60),
                     id: key + ".start", title: (course.isTeaching == true ? "即将授课 · " : "即将上课 · ") + course.title,
                     body: CourseDisplay.room(course.room) ?? (ScheduleRules.time(course.start) + (course.isTeaching == true ? " 授课" : " 上课")),
                     destination: destination))
@@ -55,12 +65,15 @@ enum NotificationPlan {
                     guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                     return "下一节：" + CourseDisplay.details([title, CourseDisplay.room(course.nextRoom)])
                 }
+                let advance = endLeadMinutes(for: course, requested: endLead)
+                let early = advance > 0
+                let fireDate = course.end.addingTimeInterval(-Double(advance) * 60)
                 let endTitle = course.isTeaching == true
-                    ? (endLead == 0 ? "授课结束 · " : "即将结束授课 · ")
-                    : (endLead == 0 ? "下课了 · " : "即将下课 · ")
-                events.append(.init(date: course.end.addingTimeInterval(-Double(max(0, endLead) * 60)),
+                    ? (early ? "即将结束授课 · " : "授课结束 · ")
+                    : (early ? "即将下课 · " : "下课了 · ")
+                events.append(.init(date: fireDate,
                     id: key + ".end", title: endTitle + course.title,
-                    body: next ?? (endLead == 0 ? "本次课程已结束" : "本次课程即将结束"), destination: destination))
+                    body: next ?? (early ? "本次课程即将结束" : "本次课程已结束"), destination: destination))
             }
         }
         return Array(events.filter { $0.date > now }.sorted {

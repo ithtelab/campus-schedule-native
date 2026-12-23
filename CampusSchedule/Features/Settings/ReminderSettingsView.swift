@@ -51,6 +51,7 @@ struct ReminderSettingsView: View {
                     }
                     .accessibilityIdentifier("settings.reminder.endLead")
                 }
+                WalkingSettingsLink()
             }
             .disabled(store.storageReadOnly || requesting)
 

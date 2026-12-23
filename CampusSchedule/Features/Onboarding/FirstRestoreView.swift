@@ -160,19 +160,8 @@ struct FirstRestoreView: View {
 
     /// 在后台限量读取文件，包含文件提供方无法事先报告大小的情况。
     private nonisolated static func readFile(_ url: URL) async throws -> sending ScheduleArchive {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let limit = 16 * 1024 * 1024
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var data = Data()
-        while true {
-            try Task.checkCancellation()
-            guard let chunk = try file.read(upToCount: 64 * 1024), !chunk.isEmpty else { break }
-            guard data.count + chunk.count <= limit else { throw RestoreFailure.largeFile }
-            data.append(chunk)
-        }
-        try Task.checkCancellation()
+        let data = try ScheduleFileReader.data(from: url, limit: 16 * 1024 * 1024,
+            tooLarge: RestoreFailure.largeFile.localizedDescription)
         return try PreviewStore.inspectArchive(data)
     }
 

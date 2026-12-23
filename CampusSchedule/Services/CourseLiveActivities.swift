@@ -161,10 +161,18 @@ private extension CourseActivityAttributes {
         let excluded = CourseLivePlan.scopedDismissals(stored, in: items, fallbackTermID: termID)
         if stored != excluded { suppressed = excluded }
         let planningTime = Date()
-        let eligible = allowed ? items.filter {
-            $0.end > planningTime && $0.start < $0.end
-                && !excluded.contains($0.occurrenceKey.resolvingTerm(termID).dismissalID)
-        } : []
+        var eligible: [CourseOccurrence] = []
+        var dismissedEnds: [Date] = []
+        if allowed {
+            for item in CourseLivePlan.visible(items: items, now: planningTime) {
+                if excluded.contains(item.occurrenceKey.resolvingTerm(termID).dismissalID) {
+                    // 手动收起短课后，仍需在它结束时检查同刻开课的另一身份。
+                    dismissedEnds.append(item.end)
+                } else {
+                    eligible.append(item)
+                }
+            }
+        }
         let plan = CourseLivePlan.schedule(items: eligible, now: planningTime, lead: lead)
         var seen: Set<CourseOccurrenceKey> = []
         for activity in activities {
@@ -213,8 +221,9 @@ private extension CourseActivityAttributes {
             }
         }
         updateCleanupSchedule()
-        let now = Date()
-        let nextBoundary = CourseLivePlan.nextBoundary(plan: plan, activityEnds: activities.map(\.content.state.end), now: now)
+        // 异步更新期间也可能跨过短课的结束点，按本轮排程的时间查找边界，已越过时立即重算。
+        let ends = activities.map(\.content.state.end) + dismissedEnds
+        let nextBoundary = CourseLivePlan.nextBoundary(plan: plan, activityEnds: ends, now: planningTime)
         guard active, let nextBoundary else { return }
         boundaryTask = Task { @MainActor in
             do {

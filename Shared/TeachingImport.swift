@@ -4,6 +4,12 @@ import Foundation
 struct TeachingImportRow: Equatable, Sendable {
     let course: ParsedCourse
     let teaching: TeachingAssignment
+    var line: Int? = nil
+
+    // A CSV header or a blank line must not change the identity of an assignment.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.course == rhs.course && lhs.teaching == rhs.teaching
+    }
 }
 
 /// Strict, row-oriented template. In contrast to the flexible school-page
@@ -33,6 +39,78 @@ enum TeachingImport {
             guard let line else { return message }
             return "第 \(line) 行，\(message)"
         }
+    }
+
+    struct WeekExtension: Equatable, Sendable {
+        let index: Int
+        let originalWeeks: Set<Int>
+        let row: TeachingImportRow
+        var addedWeeks: Set<Int> { row.course.weeks.subtracting(originalWeeks) }
+    }
+
+    struct Changes: Equatable, Sendable {
+        let additions: [TeachingImportRow]
+        let extensions: [WeekExtension]
+        let skipped: Int
+        var isEmpty: Bool { additions.isEmpty && extensions.isEmpty }
+    }
+
+    /// Match against the proposed timetable as well as saved courses. Only a
+    /// strict superset may extend one unambiguous existing lesson. Its position
+    /// identifies the course whose ID, notes and exceptions must survive.
+    static func changes(for rows: [TeachingImportRow], existing: [TeachingImportRow]) throws -> Changes {
+        var proposed = existing
+        for row in rows {
+            let entry = row.course
+            let info = row.teaching
+            let groups = Set(info.groups)
+            let peers = proposed.indices.filter { index in
+                let old = proposed[index]
+                guard old.course.weekday == entry.weekday, old.course.startPeriod == entry.startPeriod,
+                      old.course.endPeriod == entry.endPeriod,
+                      !old.course.weeks.isDisjoint(with: entry.weeks) else { return false }
+                let sameTask = !info.taskCode.isEmpty && old.teaching.taskCode == info.taskCode
+                let sharedGroup = old.course.title == entry.title && !groups.isDisjoint(with: old.teaching.groups)
+                return sameTask || sharedGroup
+            }
+            guard let index = peers.first else {
+                proposed.append(row)
+                continue
+            }
+            var covered = Set<Int>()
+            for peer in peers {
+                let prior = proposed[peer]
+                guard prior.course.title == entry.title, prior.course.room == entry.room,
+                      Set(prior.teaching.groups) == groups,
+                      info.taskCode.isEmpty || prior.teaching.taskCode == info.taskCode,
+                      info.campus.isEmpty || prior.teaching.campus == info.campus else {
+                    let source = prior.line.map { "第 \($0) 行" } ?? "已有授课安排"
+                    throw Issue("「\(entry.title)」与\(source)重叠。请核对课程、教学班、地点、校区和教学任务编号，原记录未改动。", line: row.line)
+                }
+                covered.formUnion(prior.course.weeks)
+            }
+            if entry.weeks.isSubset(of: covered) { continue }
+            guard peers.count == 1 else {
+                throw Issue("「\(entry.title)」对应多条授课安排。请分别补齐各条安排的周次，以保留各自的备课记录。", line: row.line)
+            }
+            let old = proposed[index]
+            guard old.course.weeks.isSubset(of: entry.weeks) else {
+                let prior = old.line.map { "第 \($0) 行" } ?? "已有授课安排"
+                let overlap = old.course.weeks.intersection(entry.weeks).sorted().map(String.init).joined(separator: "、")
+                throw Issue("「\(entry.title)」与\(prior)的第 \(overlap) 周重复。若要增加周次，请填入包含原有周次的完整安排。", line: row.line)
+            }
+            var course = old.course
+            course.weeks = entry.weeks
+            proposed[index] = TeachingImportRow(course: course, teaching: old.teaching, line: row.line)
+        }
+        let additions = Array(proposed.dropFirst(existing.count))
+        let extensions = existing.indices.compactMap { index -> WeekExtension? in
+            let weeks = existing[index].course.weeks
+            guard proposed[index].course.weeks != weeks else { return nil }
+            return WeekExtension(index: index, originalWeeks: weeks, row: proposed[index])
+        }
+        return Changes(additions: additions, extensions: extensions,
+                       skipped: rows.count - additions.count - extensions.count)
     }
 
     private enum Column: String, CaseIterable {
@@ -69,7 +147,7 @@ enum TeachingImport {
             CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
         guard let text = String(data: data, encoding: isUTF16 ? .utf16 : .utf8)
             ?? (isUTF16 ? nil : String(data: data, encoding: gb)),
-            !text.contains("\0") else {
+            !text.contains("\0"), !text.contains("\u{FFFD}") else {
             throw Issue("无法读取文本，请将表格另存为 UTF-8 编码的 CSV 或 TSV 文件。")
         }
         guard text.contains(where: { !$0.isWhitespace && $0 != "\u{FEFF}" }) else {
@@ -83,7 +161,9 @@ enum TeachingImport {
             throw Issue("请先在「学期与作息」核对总周数和节次数。")
         }
         guard text.utf8.count <= maximumBytes else { throw Issue("内容超过 1 MB，请分批导入。") }
-        guard !text.contains("\0") else { throw Issue("内容中有无法识别的字符，请检查文件编码。") }
+        guard !text.contains("\0"), !text.contains("\u{FFFD}") else {
+            throw Issue("内容中有无法识别的字符，请将表格另存为 UTF-8 编码后重试。")
+        }
         let source = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
         let rows = try records(source)
         guard let first = rows.first else { throw Issue("请先选取文件或粘贴授课安排。") }
@@ -113,8 +193,9 @@ enum TeachingImport {
             try Task.checkCancellation()
             let values = row.fields
             guard values.count <= columns.count, !columns.dropFirst(values.count).contains(where: \.required) else {
-                throw Issue("列数与模板不符。合班请用「/」，周次请用顿号分隔。", line: row.line)
+                throw Issue("列数与模板不符。合班请用「/」，周次请写成「1、3、5」或用英文双引号括起。", line: row.line)
             }
+            try checkWeekBoundary(row, columns: columns, totalWeeks: totalWeeks)
             let fields = Dictionary(uniqueKeysWithValues: zip(columns, values))
             for column in columns where column.required && fields[column, default: ""].isEmpty {
                 throw Issue("请填写「\(column.rawValue)」。", line: row.line)
@@ -144,7 +225,7 @@ enum TeachingImport {
             }
             let course = ParsedCourse(title: fields[.title, default: ""], room: fields[.room, default: ""],
                                       weekday: weekday, startPeriod: start, endPeriod: end, weeks: schedule.weeks)
-            return TeachingImportRow(course: course, teaching: assignment)
+            return TeachingImportRow(course: course, teaching: assignment, line: row.line)
         }
         if let firstOverflow {
             let bounds = Recovery(totalWeeks: neededWeeks, periodCount: neededPeriods)
@@ -160,6 +241,33 @@ enum TeachingImport {
     private struct Record {
         let line: Int
         let fields: [String]
+        let commaSeparated: Bool
+        let quotedFields: Set<Int>
+    }
+
+    /// With two optional trailing fields an unquoted CSV week list can still
+    /// look like a valid row. Never guess whether "3" is a week or a room.
+    private static func checkWeekBoundary(_ row: Record, columns: [Column], totalWeeks: Int) throws {
+        let values = row.fields
+        guard row.commaSeparated, let week = columns.firstIndex(of: .weeks),
+              !row.quotedFields.contains(week), week + 1 < values.count else { return }
+        // Only a shorter, otherwise valid row can have shifted into optional
+        // columns. Check by header position so reordered templates still work.
+        for extra in 1...2 {
+            let count = values.count - extra
+            guard week < count, !columns.dropFirst(count).contains(where: \.required),
+                  !row.quotedFields.contains(week + extra) else { break }
+            let joined = values[week...(week + extra)].joined(separator: "、")
+            guard weekSet(joined, totalWeeks: totalWeeks) != nil else { break }
+            var shorter = values
+            shorter.replaceSubrange(week...(week + extra), with: [joined])
+            let fields = Dictionary(uniqueKeysWithValues: zip(columns, shorter))
+            guard !columns.contains(where: { $0.required && fields[$0, default: ""].isEmpty }),
+                  day(fields[.weekday, default: ""]) != nil,
+                  let start = period(fields[.start, default: ""]),
+                  let end = period(fields[.end, default: ""]), start <= end, end <= maximumPeriods else { continue }
+            throw Issue("周次可能被英文逗号拆到了其他列。请写成「1、3、5」或 \"1,3,5\"。若数字确为地点，请给地点加英文双引号，或改用 TSV。", line: row.line)
+        }
     }
 
     /// Quoted commas, escaped quotes and pasted multiline cells retain their
@@ -169,6 +277,7 @@ enum TeachingImport {
         let separator: Character = first.contains("\t") ? "\t" : ","
         var rows = [Record]()
         var fields = [String]()
+        var quotedFields = Set<Int>()
         var field = ""
         var quoted = false
         var closedQuote = false
@@ -177,8 +286,9 @@ enum TeachingImport {
 
         func appendField() throws {
             guard fields.count < Column.allCases.count, field.utf8.count <= 4096 else {
-                throw Issue("列数超出模板或单元格过长。含英文逗号的内容请用双引号括起。", line: rowStart)
+                throw Issue("列数超出模板或单元格过长。周次可写成「1、3、5」，含英文逗号的内容请用双引号括起。", line: rowStart)
             }
+            if closedQuote { quotedFields.insert(fields.count) }
             fields.append(field.trimmingCharacters(in: .whitespacesAndNewlines))
             field = ""
             closedQuote = false
@@ -188,9 +298,11 @@ enum TeachingImport {
             try appendField()
             if fields.contains(where: { !$0.isEmpty }) {
                 guard rows.count <= maximumRows else { throw Issue("一次最多导入 \(maximumRows) 行，请分批导入。") }
-                rows.append(Record(line: rowStart, fields: fields))
+                rows.append(Record(line: rowStart, fields: fields, commaSeparated: separator == ",",
+                                   quotedFields: quotedFields))
             }
             fields = []
+            quotedFields.removeAll(keepingCapacity: true)
         }
 
         for character in text {

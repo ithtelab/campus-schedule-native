@@ -37,7 +37,7 @@ struct CourseTaskOverviewView: View {
         init(task: CourseTask, now: Date) {
             if task.isCompleted { self = .finished; return }
             guard let due = task.due else { self = .noDueDate; return }
-            if due < now { self = .overdue; return }
+            if AgendaTask.isOverdue(due: due, at: now) { self = .overdue; return }
             let calendar = ScheduleRules.calendar
             if calendar.isDate(due, inSameDayAs: now) { self = .today; return }
             let weekday = calendar.component(.weekday, from: now)

@@ -1,18 +1,77 @@
 import SwiftUI
 
+@MainActor
+extension PeriodDraft where Period == DemoPeriod {
+    var maximumCount: Int {
+        if !canRestore, !periods.isEmpty, DemoPeriod.extending(periods, to: periods.count + 1) == nil {
+            return periods.count
+        }
+        return PreviewStore.supportedPeriodRange.upperBound
+    }
+
+    @discardableResult
+    mutating func resize(to count: Int) -> Bool {
+        resize(to: count) { DemoPeriod.extending($0, to: $1) }
+    }
+}
+
+struct TermDatePreview: View {
+    let term: TermSummary
+    let otherTerms: [TermSummary]
+
+    var body: some View {
+        let first = ScheduleRules.lessonDay(term.startDate, includeYear: true)
+        let last = ScheduleRules.lessonDay(term.endDate, includeYear: true)
+        let overlaps = term.overlappingTerms(in: otherTerms)
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                Text("\(first) 至 \(last)").fixedSize()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("开学  \(first)")
+                    Text("期末  \(last)")
+                }
+            }
+            .monospacedDigit()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("开学 \(first)，学期末 \(last)")
+            if let overlap = overlaps.first {
+                let others = overlaps.count > 1 ? "等 \(overlaps.count) 个学期" : ""
+                Label("与「\(overlap.name)」\(others)日期重叠，提醒和组件会按日期选择学期。",
+                      systemImage: "calendar.badge.exclamationmark")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(DesignSystem.inkNote)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct AcademicSettingsView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var start = Date()
     @State private var weeks = 20
-    @State private var periods: [DemoPeriod] = []
+    @State private var clock = PeriodDraft<DemoPeriod>([])
+    private var periods: [DemoPeriod] { clock.periods }
     @State private var termID = ""
+    @State private var original: PreviewStore.TermContent?
     @State private var pendingReview: AcademicReview?
     @State private var dismissAfterReview = false
     @State private var saveError: String?
     private var hasName: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isMonday: Bool { ScheduleRules.calendar.component(.weekday, from: start) == 2 }
+
+    private var editingIssue: String? {
+        if store.storageReadOnly || store.pendingCloudConflict != nil {
+            return store.storageIssue ?? "请先在「数据与同步」里核对课表。"
+        }
+        guard let original else { return nil }
+        guard store.activeTermID == termID, store.termContents[termID] == original else {
+            return "学期已切换或内容已变化，请重新打开「学期与作息」后再编辑。"
+        }
+        return nil
+    }
 
     private var valid: Bool {
         hasName && isMonday && PreviewStore.supportedPeriodRange.contains(periods.count)
@@ -30,67 +89,75 @@ struct AcademicSettingsView: View {
         return result
     }
 
-    private var maxCount: Int {
-        if !periods.isEmpty, DemoPeriod.extending(periods, to: periods.count + 1) == nil { return periods.count }
-        return PreviewStore.supportedPeriodRange.upperBound
-    }
-
     /// 让 Stepper 用 Int 绑定数量，而不是直接编辑数组。
     private var countBinding: Binding<Int> {
         Binding(get: { max(1, periods.count) }, set: { target in
-            if let changed = DemoPeriod.extending(periods, to: target) { periods = changed }
+            clock.resize(to: target)
         })
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let editingIssue {
+                    Section { Label(editingIssue, systemImage: "exclamationmark.circle") }
+                } else if let saveError {
+                    Section { Label(saveError, systemImage: "exclamationmark.circle").font(.footnote) }
+                }
                 Section {
                     TextField("学期名称", text: $name)
                     if !hasName { Text("请填写学期名称。").font(.footnote).foregroundStyle(.secondary) }
                     DatePicker("第一周周一", selection: $start, displayedComponents: .date)
                     if !isMonday {
-                        Button("改为本周周一", systemImage: "calendar.badge.exclamationmark") {
-                            let calendar = ScheduleRules.calendar
-                            let offset = (calendar.component(.weekday, from: start) + 5) % 7
-                            start = calendar.date(byAdding: .day, value: -offset, to: start) ?? start
+                        Button("改为所选日期的周一", systemImage: "calendar.badge.exclamationmark") {
+                            start = TermSelection.firstMonday(containing: start)
                         }
                     }
                     Stepper("共 \(weeks) 个教学周", value: $weeks, in: 1...53)
+                    if isMonday, let original, editingIssue == nil {
+                        TermDatePreview(term: .init(id: termID, name: name, startDate: start, totalWeeks: weeks),
+                                        otherTerms: store.terms(for: original.role))
+                            .accessibilityIdentifier("academic.term-range")
+                    }
                 } header: { Text("学期") }
-                footer: { Text("第一周从周一开始。设置后，课表的日期与教学周会一起调整。") }
+                footer: { Text("更改第一周周一后，课表日期会随之调整。") }
 
                 Section {
                     Stepper("共 \(periods.count) 节", value: countBinding,
-                            in: PreviewStore.supportedPeriodRange.lowerBound...maxCount)
-                    if maxCount < PreviewStore.supportedPeriodRange.upperBound {
+                            in: PreviewStore.supportedPeriodRange.lowerBound...clock.maximumCount)
+                        .accessibilityIdentifier("academic.period-count")
+                    if clock.maximumCount < PreviewStore.supportedPeriodRange.upperBound {
                         Text("当天剩余时间不足以追加一节课，请先调整最后一节的下课时间。").font(.footnote)
                     }
                 } header: { Text("节次数量") }
-                footer: { Text("按学校作息设置。多数学校为 8–14 节。") }
+                footer: {
+                    Text(clock.canRestore ? "保存前再增加节次，可恢复刚收起的上课和下课时间。" : "按学校作息设置。多数学校为 8–14 节。")
+                }
 
                 ForEach(groups, id: \.title) { group in
                     Section(group.title) {
                         ForEach(group.range, id: \.self) { index in
-                            if periods.indices.contains(index) { PeriodTimeRow(index: index, periods: $periods) }
+                            if periods.indices.contains(index) { PeriodTimeRow(index: index, periods: $clock.periods) }
                         }
                     }
                 }
-                if let saveError { Section { Text(saveError).font(.footnote) } }
             }
             .navigationTitle("学期与作息").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: reviewChanges)
-                    .disabled(!valid || store.storageReadOnly || termID != store.activeTermID)
+                    .disabled(!valid || original == nil || editingIssue != nil)
                 }
             }
             .task {
-                guard termID.isEmpty else { return }
-                name = store.semesterName; start = store.semesterStart
-                weeks = store.totalWeeks; periods = store.periods
+                guard termID.isEmpty, let term = store.termContents[store.activeTermID] else { return }
+                name = term.name
+                start = term.startDate
+                weeks = term.totalWeeks
+                clock = PeriodDraft(term.periods)
                 termID = store.activeTermID
+                original = term
             }
             .sheet(item: $pendingReview, onDismiss: {
                 if dismissAfterReview { dismiss() }
@@ -101,13 +168,14 @@ struct AcademicSettingsView: View {
                 }
             }
         }
+        .tint(DesignSystem.toolbarTint)
         .environment(\.calendar, ScheduleRules.calendar)
         .environment(\.timeZone, ScheduleRules.calendar.timeZone)
         .presentationDetents([.large])
     }
 
     private func reviewChanges() {
-        guard valid, termID == store.activeTermID, let original = store.termContents[termID] else { return }
+        guard valid, editingIssue == nil, let original else { return }
         saveError = nil
         let affected = store.academicChangeImpact(termID: termID, periodCount: periods.count, weeks: weeks)
         var conflicts: [ScheduleConflict] = []
@@ -126,6 +194,7 @@ struct AcademicSettingsView: View {
     }
 
     private func save() -> Bool {
+        guard valid, original != nil, editingIssue == nil else { return false }
         guard store.applyAcademicSettings(termID: termID, name: name, start: start, weeks: weeks, periods: periods) else {
             saveError = store.errorMessage ?? "未能保存，请检查学期设置。"
             return false
@@ -163,7 +232,8 @@ private struct AcademicReviewView: View {
     let onConfirm: () -> Void
 
     private var isCurrent: Bool {
-        !store.storageReadOnly && termID == store.activeTermID && store.termContents[termID] == review.original
+        !store.storageReadOnly && store.pendingCloudConflict == nil
+            && termID == store.activeTermID && store.termContents[termID] == review.original
     }
 
     var body: some View {

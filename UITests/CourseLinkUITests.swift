@@ -78,6 +78,192 @@ final class CourseLinkUITests: XCTestCase {
         preview.buttons["取消"].tap()
     }
 
+    @MainActor private func openScheduleSharing(in app: XCUIApplication) {
+        let share = app.buttons["settings.schedule.share"]
+        reveal(share, in: app)
+        share.tap()
+        XCTAssertTrue(app.navigationBars["分享课表"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testScheduleSharePreviewsOnlySelectedCourseAndKeepsLocalDetails() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings"]
+        app.launch()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        openScheduleSharing(in: app)
+        for id in ["schedule.share.rooms", "schedule.share.teachers"] {
+            let option = app.switches[id]
+            XCTAssertTrue(option.waitForExistence(timeout: 8))
+            XCTAssertEqual(option.value as? String, "0", id)
+        }
+
+        let preview = app.buttons["schedule.share.preview"]
+        let all = app.buttons["schedule.share.all"]
+        reveal(all, in: app)
+        XCTAssertTrue(preview.isEnabled)
+        all.tap()
+        XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        let math = app.buttons["schedule.share.course.math-mon"]
+        reveal(math, in: app)
+        XCTAssertFalse(math.isSelected)
+        math.tap()
+        XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(math.isSelected)
+        let local = math.label
+        for detail in ["高等数学", "302", "陈老师"] { XCTAssertTrue(local.contains(detail), local) }
+        preview.tap()
+
+        let sheet = app.navigationBars["分享预览"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        let controls = app.descendants(matching: .any)
+        let lesson = controls["schedule.share.lesson.0"].firstMatch
+        XCTAssertTrue(lesson.waitForExistence(timeout: 8))
+        XCTAssertTrue(lesson.label.contains("高等数学"), lesson.label)
+        for privateDetail in ["302", "陈老师", "大学英语"] {
+            XCTAssertFalse(lesson.label.contains(privateDetail), lesson.label)
+        }
+        XCTAssertFalse(controls["schedule.share.lesson.1"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["schedule.share.send"].exists)
+        capture(app, name: "schedule-share-private-preview")
+        sheet.buttons["返回"].tap()
+        let close = app.navigationBars["分享课表"].buttons["关闭"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+
+        // A new draft must still see the original course details and the unshared lesson.
+        XCTAssertTrue(app.navigationBars["课表管理"].waitForExistence(timeout: 8))
+        openScheduleSharing(in: app)
+        reveal(math, in: app)
+        XCTAssertEqual(math.label, local)
+        let english = app.buttons["schedule.share.course.english-mon"]
+        reveal(english, in: app)
+        XCTAssertTrue(english.isSelected)
+        XCTAssertTrue(english.label.contains("大学英语"))
+        close.tap()
+        XCTAssertTrue(app.buttons["settings.schedule.share"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+    }
+
+    @MainActor func testFreeTimePreviewIncludesOnlyChosenGap() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_LAYOUT": "sparse"]
+        app.launch()
+        openSettingsPage("settings.schedule", title: "课表管理", in: app)
+        openScheduleSharing(in: app)
+        let free = app.buttons["schedule.share.free"]
+        XCTAssertTrue(free.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        free.tap()
+        XCTAssertTrue(app.navigationBars["分享空闲时间"].waitForExistence(timeout: 8))
+        let preview = app.buttons["freeTime.preview"]
+        XCTAssertFalse(preview.exists)
+        // The sparse fixture has one Monday class from 10:00 to 11:35.
+        let slot = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "freeTime.slot", "08:00–10:00"
+        )).firstMatch
+        reveal(slot, in: app)
+        slot.tap()
+        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        preview.tap()
+        let text = app.staticTexts["freeTime.text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 8))
+        XCTAssertTrue(text.label.contains("北京时间"))
+        XCTAssertTrue(text.label.contains("08:00–10:00"))
+        for excluded in ["11:35", "21:00", "大学英语", "205", "林老师"] {
+            XCTAssertFalse(text.label.contains(excluded), text.label)
+        }
+        capture(app, name: "free-time-one-gap-preview")
+        app.buttons["返回修改"].tap()
+        XCTAssertTrue(slot.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(slot.isSelected)
+        slot.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testPastedCSVMapsTitleAndEditsOneDraftWithoutSavingCourses() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "week", "CAMPUS_PREVIEW_LAYOUT": "empty"]
+        app.launch()
+        let empty = app.buttons["schedule.empty.import"]
+        XCTAssertTrue(empty.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        empty.tap()
+        let importer = app.navigationBars["导入课表"]
+        XCTAssertTrue(importer.waitForExistence(timeout: 8))
+        let paste = app.buttons["粘贴"].firstMatch
+        XCTAssertTrue(paste.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        paste.tap()
+        let input = app.textViews["import.paste.text"].firstMatch
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        // Type into the paste editor without accessing the system pasteboard or photo library.
+        let csv = "Discipline,day,periods,weeks,room\nGeometry,Mon,1-2,1-8,A101\nMusic,Tue,3-4,1-8,B205"
+        input.tap()
+        input.typeText(csv)
+        let parse = app.buttons["解析并预览"]
+        reveal(parse, in: app)
+        parse.tap()
+
+        XCTAssertTrue(app.navigationBars["核对表头"].waitForExistence(timeout: 8))
+        let controls = app.descendants(matching: .any)
+        let issue = controls["student.table.issue"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 8))
+        XCTAssertTrue(issue.label.contains("课程名称"), issue.label)
+        let preview = app.buttons["student.table.preview"]
+        XCTAssertFalse(preview.isEnabled)
+        let titleColumn = controls["student.table.column.课程名称"].firstMatch
+        reveal(titleColumn, in: app)
+        titleColumn.tap()
+        let option = controls.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Discipline", "Geometry"
+        )).firstMatch
+        XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        option.tap()
+        if !app.navigationBars["核对表头"].waitForExistence(timeout: 2) {
+            let back = app.navigationBars["课程名称"].buttons["核对表头"]
+            XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            back.tap()
+        }
+        let count = controls["student.table.count"].firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 8))
+        XCTAssertTrue(count.label.contains("2"), count.label)
+        XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        preview.tap()
+
+        let review = app.navigationBars["确认导入"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        let edit = app.buttons["import.preview.edit.0"]
+        let other = app.buttons["import.preview.edit.1"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(edit.label.contains("Geometry"))
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
+        let untouched = other.label
+        XCTAssertTrue(untouched.contains("Music"))
+        edit.tap()
+        let teacher = app.textFields["import.edit.teacher"]
+        XCTAssertTrue(teacher.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(app.textFields["import.edit.title"].value as? String, "Geometry")
+        teacher.tap()
+        teacher.typeText("Morgan")
+        app.buttons["import.edit.save"].tap()
+        let edited = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "A101", "Morgan"
+        )).firstMatch
+        XCTAssertTrue(edited.waitForExistence(timeout: 8))
+        XCTAssertEqual(other.label, untouched)
+        XCTAssertTrue(app.staticTexts["B205"].exists)
+        XCTAssertTrue(app.buttons["import.preview.confirm"].isEnabled)
+        capture(app, name: "csv-mapped-single-draft-edit")
+        review.buttons["取消"].tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertEqual(input.value as? String, csv)
+        importer.buttons["取消"].tap()
+        XCTAssertTrue(empty.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    }
+
     @MainActor func testSmartAgendaTaskLinkOpensCorrectTerm() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

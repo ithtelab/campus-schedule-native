@@ -23,7 +23,10 @@ struct InkDay {
             }
         }
         static func earlier(_ lhs: Self, _ rhs: Self) -> Bool {
-            lhs.time == rhs.time ? lhs.id < rhs.id : lhs.time < rhs.time
+            if case .course(let first) = lhs, case .course(let second) = rhs {
+                return ScheduleRules.chronological(first, second)
+            }
+            return lhs.time == rhs.time ? lhs.id < rhs.id : lhs.time < rhs.time
         }
     }
 
@@ -60,10 +63,10 @@ struct InkDay {
             : nil
 
         // Today summarizes overdue work once. A past date still shows its own outstanding tasks.
-        overdueCount = today ? tasks.count(where: { $0.due < now }) : 0
+        overdueCount = today ? tasks.count(where: { $0.isOverdue(at: now) }) : 0
         let weekEnd = calendar.date(byAdding: .day, value: 7, to: now) ?? now
         let orderedTasks = tasks.filter {
-            today ? ($0.due >= now && $0.due <= weekEnd) : sameDay($0.due)
+            today ? (!$0.isOverdue(at: now) && $0.due <= weekEnd) : sameDay($0.due)
         }.sorted { lhs, rhs in
             if lhs.due != rhs.due { return lhs.due < rhs.due }
             if lhs.termID != rhs.termID { return (lhs.termID ?? "") < (rhs.termID ?? "") }

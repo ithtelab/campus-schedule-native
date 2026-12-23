@@ -3,6 +3,55 @@ import Testing
 @testable import ScheduleCore
 
 struct AcademicRefreshTests {
+    @Test func reviewQueueShowsTheNextAffectedLessonFirstIncludingWithdrawals() throws {
+        let calendar = ScheduleRules.calendar
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 9, day: 7)))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 9, day: 9, hour: 10)))
+        let periods = [ArchivedPeriod(index: 1, start: "08:00", end: "08:45"),
+                       ArchivedPeriod(index: 2, start: "10:00", end: "10:45")]
+        let past = ParsedCourse(title: "已过", weekday: 2, startPeriod: 1, endPeriod: 1, weeks: [1])
+        let nextMonday = ParsedCourse(title: "下周", weekday: 0, startPeriod: 1, endPeriod: 1)
+        let today = ParsedCourse(title: "高数", room: "A302", weekday: 2, startPeriod: 2, endPeriod: 2)
+        let friday = ParsedCourse(title: "周五停开", weekday: 4, startPeriod: 1, endPeriod: 1, weeks: [1])
+        var moved = today
+        moved.room = "B205"
+        let diff = AcademicRefreshDiff(baseline: [today, friday], latest: [moved, nextMonday, past])
+        let changes = diff.reviewQueue(totalWeeks: 3, firstMonday: monday, periods: periods, now: now)
+        let descriptions = changes.compactMap { $0.shortDescription(periods: periods) }
+        #expect(changes.compactMap { ($0.after ?? $0.before)?.title } == ["高数", "周五停开", "下周", "已过"])
+        #expect(descriptions.first == "周三 10:00 高数 · A302 → B205")
+        #expect(descriptions.dropFirst().first?.hasPrefix("教务页未列出") == true)
+        #expect(Set(changes) == Set(diff.changes(totalWeeks: 3)))
+    }
+
+    @Test func cosmeticRoomChangesRequireUnambiguousMatchingAndTheSameTasks() {
+        let original = ParsedCourse(title: "数学", teacher: "林老师", room: "A302",
+                                    weekday: 0, startPeriod: 1, endPeriod: 2, weeks: [1, 3])
+        var spaced = original
+        spaced.room = "a · 302"
+        #expect(AcademicRefreshDiff(baseline: [original], latest: [spaced]).isEmpty)
+        #expect(AcademicRefreshDiff(baseline: [original], latest: [spaced],
+                                    baselineTags: [original: "t"], latestTags: [spaced: "t"]).isEmpty)
+        for newTag in ["other", ""] {
+            let diff = AcademicRefreshDiff(baseline: [original], latest: [spaced],
+                                           baselineTags: [original: "t"], latestTags: [spaced: newTag])
+            #expect(!diff.isEmpty)
+        }
+        #expect(!AcademicRefreshDiff(baseline: [original], latest: [spaced], baselineTags: [original: "t"]).isEmpty)
+        var missing = spaced
+        missing.room = "待定"
+        #expect(!AcademicRefreshDiff(baseline: [original], latest: [missing]).isEmpty)
+        var another = spaced
+        another.room = "A 302"
+        #expect(!AcademicRefreshDiff(baseline: [original, another], latest: [spaced, another]).isEmpty)
+        var changed = spaced
+        changed.teacher = "陈老师"
+        #expect(!AcademicRefreshDiff(baseline: [original], latest: [changed]).isEmpty)
+        changed = spaced
+        changed.weeks = [1, 2, 3]
+        #expect(!AcademicRefreshDiff(baseline: [original], latest: [changed]).isEmpty)
+    }
+
     @Test func scopeRejectsInsecureAndDifferentOrigins() throws {
         let entrance = try #require(URL(string: "https://jw.example.edu/login"))
         let page = try #require(URL(string: "https://jw.example.edu/portal/table?term=2026#current"))

@@ -47,7 +47,13 @@ final class AcademicRefreshService {
         var mode: AcademicCheckMode { chosenMode ?? .review }
         var retentionDays: Int { AcademicCheckPolicy.retentionDays(requested: chosenDays ?? 7, usesHTTP: scope.usesHTTP) }
         var notificationsEnabled: Bool { notifyChanges ?? true }
-        var diff: AcademicRefreshDiff { .init(baseline: baseline, latest: latest) }
+        var diff: AcademicRefreshDiff {
+            var tags = review?.comparisonSource?.tasks
+            if let reviewed = review?.reviewedTaskTags {
+                tags = (tags ?? [:]).merging(reviewed) { _, newer in newer }
+            }
+            return .init(baseline: baseline, latest: latest, baselineTags: tags, latestTags: latestSource?.tasks)
+        }
 
         func nextCheck(at now: Date) -> Date? {
             AcademicCheckPolicy.nextAttempt(checkedAt: checkedAt, attemptedAt: attemptedAt,
@@ -308,7 +314,9 @@ final class AcademicRefreshService {
                 previous: oldSource, incoming: fetched.source) else {
                 throw RefreshError.identity
             }
-            let changed = fetched.rows != active.latest && fetched.rows != active.baseline
+            let changed = fetched.rows != active.baseline && !AcademicRefreshDiff(
+                baseline: active.latest, latest: fetched.rows,
+                baselineTags: oldSource?.tasks, latestTags: fetched.source?.tasks).isEmpty
             let noOutstandingChanges = active.diff.isEmpty
             Self.updateEvidence(&active, rows: fetched.rows, source: fetched.source, checkedAt: Date())
             // Keep an explicit, durable review path even if automatic application fails.

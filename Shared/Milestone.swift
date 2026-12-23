@@ -21,7 +21,7 @@ public struct Milestone: Codable, Equatable, Sendable, Identifiable {
     public var expiry: Expiry
 
     public var countsRelationshipDays: Bool {
-        category == .relationship && direction == .countUp && !repeatsAnnually
+        category == .relationship && direction == .countUp
     }
 
     public init(id: String = UUID().uuidString, title: String, date: Date,
@@ -122,6 +122,14 @@ public struct Milestone: Codable, Equatable, Sendable, Identifiable {
 
 /// 纪念事件的计数结果。
 public struct MilestoneReading: Equatable, Sendable {
+    /// 累计事件开始后，今天或下一次周年的日期及届时的累计天数。
+    public struct Anniversary: Equatable, Sendable {
+        public let date: Date
+        public let years: Int
+        public let daysUntil: Int
+        public let elapsedDays: Int
+    }
+
     public enum State: Equatable, Sendable {
         /// 距目标日还有 n 天（n > 0）。
         case upcoming(days: Int)
@@ -132,12 +140,14 @@ public struct MilestoneReading: Equatable, Sendable {
     }
 
     public var state: State
-    /// 实际参与计数的目标日期。每年重复时会滚动到今年或明年。
+    /// 倒数日可随年份滚动，累计日始终保留原始起点。
     public var effectiveDate: Date
+    public var anniversary: Anniversary?
 
-    public init(state: State, effectiveDate: Date) {
+    public init(state: State, effectiveDate: Date, anniversary: Anniversary? = nil) {
         self.state = state
         self.effectiveDate = effectiveDate
+        self.anniversary = anniversary
     }
 
     /// 主文案里的天数，今天为 0。
@@ -151,7 +161,8 @@ public struct MilestoneReading: Equatable, Sendable {
 
     /// 是否应当从展示列表隐藏。
     public func isHidden(expiry: Milestone.Expiry) -> Bool {
-        if case .past = state, expiry == .archive { return true }
+        // 开启每年重复后，旧记录中的单次归档选项暂不生效。
+        if case .past = state, anniversary == nil, expiry == .archive { return true }
         return false
     }
 }
@@ -182,20 +193,29 @@ public enum MilestoneCounter {
         let today = calendar.startOfDay(for: now)
         var target = calendar.startOfDay(for: milestone.date)
 
-        if milestone.repeatsAnnually {
+        if milestone.repeatsAnnually && milestone.direction == .countdown {
             target = annualOccurrence(of: milestone.date, relativeTo: today, calendar: calendar)
         }
 
         let days = calendar.dateComponents([.day], from: today, to: target).day ?? 0
         let state: MilestoneReading.State
+        var anniversary: MilestoneReading.Anniversary?
         if days > 0 {
             state = .upcoming(days: days)
         } else if days == 0 {
             state = .today
         } else {
             state = .past(days: -days)
+            if milestone.repeatsAnnually && milestone.direction == .countUp {
+                let date = annualOccurrence(of: target, relativeTo: today, calendar: calendar)
+                // 闰日的周年可能是 2 月 28 日。周年序号看年份差，累计天数按实际日历日算。
+                let years = calendar.component(.year, from: date) - calendar.component(.year, from: target)
+                let remaining = calendar.dateComponents([.day], from: today, to: date).day ?? 0
+                anniversary = .init(date: date, years: years, daysUntil: remaining,
+                                    elapsedDays: -days + remaining)
+            }
         }
-        return MilestoneReading(state: state, effectiveDate: target)
+        return MilestoneReading(state: state, effectiveDate: target, anniversary: anniversary)
     }
 
     /// 每年重复的事件落到哪一天。
@@ -236,6 +256,9 @@ public enum MilestoneCounter {
                                     calendar: Calendar = MilestoneCounter.calendar) -> Bool {
         guard milestone.reminderDaysBefore > 0 else { return false }
         let reading = read(milestone, now: now, calendar: calendar)
+        if let anniversary = reading.anniversary {
+            return anniversary.daysUntil == milestone.reminderDaysBefore
+        }
         guard case .upcoming(let days) = reading.state else { return false }
         return days == milestone.reminderDaysBefore
     }
@@ -252,7 +275,9 @@ public enum MilestoneCounter {
             let rHidden = r.isHidden(expiry: rhs.expiry)
             if lHidden != rHidden { return !lHidden }
             if lhs.pinned != rhs.pinned { return lhs.pinned }
-            if l.dayCount != r.dayCount { return l.dayCount < r.dayCount }
+            let lDistance = l.anniversary?.daysUntil ?? l.dayCount
+            let rDistance = r.anniversary?.daysUntil ?? r.dayCount
+            if lDistance != rDistance { return lDistance < rDistance }
             return lhs.title < rhs.title
         }
     }

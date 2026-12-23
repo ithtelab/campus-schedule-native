@@ -299,7 +299,7 @@ private struct MilestoneDateCard: View {
                                  response: !suppressMotion && !reduceMotion && heartTaps % 2 == 1)
                     .frame(maxWidth: 400).frame(height: 110)
             }
-            if let highlight = MilestoneFormat.relationshipHighlight(item, reading: reading) {
+            if let highlight = MilestoneFormat.highlight(item, reading: reading) {
                 Label(highlight, systemImage: "sparkle")
                     .font(.subheadline.weight(.medium))
             }
@@ -364,14 +364,12 @@ private struct MilestoneEditorView: View {
             Section {
                 TextField("名称", text: $draft.title)
                     .accessibilityIdentifier("milestone.title")
-                DatePicker(draft.countsRelationshipDays ? "在一起的日期" : "日期",
+                DatePicker(draft.countsRelationshipDays ? "在一起的日期" : (draft.direction == .countUp ? "起始日期" : "日期"),
                            selection: $draft.date, displayedComponents: .date)
-                if !draft.repeatsAnnually {
-                    Picker("方向", selection: $draft.direction) {
-                        ForEach(Milestone.Direction.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                Picker("方向", selection: $draft.direction) {
+                    ForEach(Milestone.Direction.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 Picker("分类", selection: $draft.category) {
                     ForEach(Milestone.Category.allCases, id: \.self) { category in
                         Label(category.title, systemImage: category.symbol).tag(category)
@@ -405,10 +403,13 @@ private struct MilestoneEditorView: View {
     }
 
     private var countingHint: String {
-        if draft.repeatsAnnually { return "按月日计算，显示距下一次还有几天。" }
         switch draft.direction {
-        case .countdown: return "按日历日倒数。日期过后可继续计数或归档。"
-        case .countUp: return "从这一天开始累计，第二天记为 1 天。"
+        case .countdown:
+            return draft.repeatsAnnually ? "按月日计算，显示距下一次还有几天。"
+                : "按日历日倒数。日期过后可继续计数或归档。"
+        case .countUp:
+            return draft.repeatsAnnually ? "从起始日期持续累计，第二天记为 1 天。开启提醒后，每年按周年日提醒。"
+                : "从这一天开始累计，第二天记为 1 天。"
         }
     }
 

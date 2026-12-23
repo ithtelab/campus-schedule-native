@@ -15,8 +15,8 @@ struct FirstRunCalibration: View {
     private var original: PreviewStore.TermContent { draft.content }
     @State private var start: Date
     @State private var weeks: Int
-    @State private var periods: [DemoPeriod]
-    @State private var hiddenPeriods: [DemoPeriod] = []
+    @State private var clock: PeriodDraft<DemoPeriod>
+    private var periods: [DemoPeriod] { clock.periods }
     @State private var openedImport = false
     @State private var issue: String?
 
@@ -26,18 +26,18 @@ struct FirstRunCalibration: View {
         _draft = State(initialValue: draft)
         _suggestedDay = State(initialValue: route.suggestedDay)
         let term = draft.content
-        _start = State(initialValue: Self.monday(of: term.startDate))
+        _start = State(initialValue: term.canCalibrateInIntroduction
+                       ? TermSelection.firstMonday(containing: term.startDate) : term.startDate)
         _weeks = State(initialValue: term.totalWeeks)
-        _periods = State(initialValue: term.periods)
+        _clock = State(initialValue: PeriodDraft(term.periods))
     }
 
     private var hasRecords: Bool { !original.canCalibrateInIntroduction }
 
-    private static func monday(of date: Date) -> Date {
-        let calendar = ScheduleRules.calendar
-        let day = calendar.startOfDay(for: date)
-        let offset = (calendar.component(.weekday, from: day) + 5) % 7
-        return calendar.date(byAdding: .day, value: -offset, to: day) ?? day
+    private var datePreview: some View {
+        TermDatePreview(term: .init(id: sourceID, name: original.name, startDate: start, totalWeeks: weeks),
+                        otherTerms: store.terms(for: original.role))
+            .accessibilityIdentifier("firstRun.termRange")
     }
 
     private var week: Int { ScheduleRules.week(on: store.now, semesterStart: start) }
@@ -64,24 +64,26 @@ struct FirstRunCalibration: View {
         Binding {
             min(weeks, max(1, week))
         } set: { value in
-            let monday = Self.monday(of: store.now)
-            start = ScheduleRules.calendar.date(byAdding: .day, value: (1 - value) * 7, to: monday) ?? monday
+            start = TermSelection.firstMonday(containing: store.now, inWeek: value)
             issue = nil
         }
+    }
+
+    private var firstMonday: Binding<Date> {
+        Binding(get: { start }, set: {
+            start = TermSelection.firstMonday(containing: $0)
+            issue = nil
+        })
     }
 
     private var periodCount: Binding<Int> {
         Binding {
             periods.count
         } set: { count in
-            // Stepping down then back up should restore e.g. the original evening break.
-            let available = periods + hiddenPeriods
-            guard let next = DemoPeriod.extending(available, to: count) else {
+            guard clock.resize(to: count) else {
                 issue = "今天放不下更多节次了，请先把最后一节的时间往前调。"
                 return
             }
-            hiddenPeriods = Array(available.dropFirst(count))
-            periods = next
             issue = nil
         }
     }
@@ -157,8 +159,7 @@ struct FirstRunCalibration: View {
         guard extended == term else { return }
         draft.content = term
         weeks = term.totalWeeks
-        periods = term.periods
-        hiddenPeriods = []
+        clock.acceptExpansion(term.periods)
         issue = nil
     }
 
@@ -166,6 +167,7 @@ struct FirstRunCalibration: View {
         VStack(alignment: .leading, spacing: 13) {
             Text(original.name).font(.title2.bold())
             Text("\(weekLabel) · 共 \(weeks) 周")
+            datePreview
             Text("每天 \(periods.count) 节 · \(timeRange)")
                 .monospacedDigit()
             Divider()
@@ -179,7 +181,7 @@ struct FirstRunCalibration: View {
 
     private var academicWeek: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if draft.targetTermID != nil && sourceID != draft.previousID {
+            if draft.targetTermID != nil || (!draft.creating && store.terms(for: original.role).count > 1) {
                 Text("正在确认「\(original.name)」")
                     .font(.subheadline.weight(.medium)).foregroundStyle(DesignSystem.inkNote)
                     .accessibilityIdentifier("firstRun.targetTerm")
@@ -222,8 +224,7 @@ struct FirstRunCalibration: View {
             Stepper("学期共 \(weeks) 周", value: $weeks, in: 1...53)
                 .accessibilityIdentifier("firstRun.weeks")
             Divider()
-            let picker = DatePicker("第一周周一", selection: Binding(get: { start }, set: { start = Self.monday(of: $0) }),
-                                    displayedComponents: .date)
+            let picker = DatePicker("第一周周一", selection: firstMonday, displayedComponents: .date)
                 .datePickerStyle(.compact)
                 .accessibilityIdentifier("firstRun.start")
             if typeSize.isAccessibilitySize {
@@ -232,9 +233,10 @@ struct FirstRunCalibration: View {
             } else {
                 picker
             }
-            Text("也可以直接选开学日期，自动对齐到当周周一。")
+            Text("选择日期后自动对齐到当周周一。")
                 .font(.footnote).foregroundStyle(DesignSystem.inkNote)
                 .fixedSize(horizontal: false, vertical: true)
+            datePreview
         }
         .padding(18)
         .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23, style: .continuous))
@@ -262,15 +264,20 @@ struct FirstRunCalibration: View {
 
     private var schoolDay: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Stepper("每天 \(periods.count) 节", value: periodCount, in: PreviewStore.supportedPeriodRange)
+            Stepper("每天 \(periods.count) 节", value: periodCount,
+                    in: PreviewStore.supportedPeriodRange.lowerBound...clock.maximumCount)
                 .font(.headline)
                 .accessibilityIdentifier("firstRun.periodCount")
+            if clock.maximumCount < PreviewStore.supportedPeriodRange.upperBound {
+                Text("如需增加节次，请先将最后一节的下课时间提前。")
+                    .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+            }
             Divider()
             NavigationLink {
                 Form {
                     Section {
                         ForEach(periods.indices, id: \.self) { index in
-                            PeriodTimeRow(index: index, periods: $periods)
+                            PeriodTimeRow(index: index, periods: $clock.periods)
                         }
                     } footer: {
                         Text("按学校的作息填写，课间和午休可以留空。")
@@ -331,7 +338,9 @@ struct FirstRunCalibration: View {
         guard validation == nil else { return }
         let saved = hasRecords ? store.commitCalendar(draft)
             : store.commitCalendar(draft, start: start, weeks: weeks, periods: periods)
-        guard saved, let current = store.calendarDraft(for: original.role) else {
+        guard saved, store.activeTermID == sourceID,
+              let current = store.calendarDraft(for: original.role, targetTermID: draft.targetTermID),
+              current.id == sourceID else {
             issue = store.errorMessage ?? "没有保存成功，请检查学期与作息。"
             return
         }

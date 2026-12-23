@@ -67,10 +67,30 @@ struct WeekGrid {
     }
 
     func contains(_ course: DemoCourse) -> Bool {
-        // The abbreviated axis only communicates regular period times. Show
-        // adjusted hours explicitly, including a lesson starting at lunch.
-        course.startTime < course.endTime && slots.contains { $0.start == course.startTime }
-            && slots.contains { $0.end == course.endTime }
+        // 课间和午休在时间轴上已折叠，不能把落在其中的时刻吸附到相邻节次。
+        course.startTime < course.endTime
+            && slots.contains { $0.start <= course.startTime && course.startTime < $0.end }
+            && slots.contains { $0.start < course.endTime && course.endTime <= $0.end }
+    }
+
+    func standard(_ course: DemoCourse) -> Bool {
+        slots.contains { $0.start == course.startTime } && slots.contains { $0.end == course.endTime }
+    }
+
+    func sections(for courses: [DemoCourse]) -> (grid: [DemoCourse], separate: [DemoCourse]) {
+        // 单独的自定义课直接列出起止时间。能映射到时间轴、且需要共用触控区的课一起打开。
+        let placed = courses.filter(contains)
+        guard placed.contains(where: { !standard($0) }) else {
+            return (placed, courses.filter { !contains($0) })
+        }
+        var grouped = Set<String>()
+        for daily in Dictionary(grouping: placed, by: \.weekday).values {
+            for block in blocks(for: daily) where block.items.count > 1 {
+                grouped.formUnion(block.items.map(\.id))
+            }
+        }
+        let visible = Set(placed.filter { standard($0) || grouped.contains($0.id) }.map(\.id))
+        return (placed.filter { visible.contains($0.id) }, courses.filter { !visible.contains($0.id) })
     }
 
     func bounds(_ course: DemoCourse) -> (top: CGFloat, height: CGFloat) {
@@ -119,11 +139,20 @@ struct WeekLessonTile: View {
 
     private var compact: Bool { width < 55 }
     private var short: Bool { height < 74 }
+    private var shortTag: Bool {
+        short && compact && course.teaching == nil && (course.wasRescheduled || conflict)
+    }
+    private var cornerWidth: CGFloat { course.wasRescheduled && conflict ? 19 : 14 }
+    private var cornerInset: CGFloat {
+        guard short && !shortTag && (course.wasRescheduled || conflict) else { return 0 }
+        return cornerWidth + 3 - inset
+    }
     private var inset: CGFloat { compact ? 3 : 6 }
     private var foreground: Color { DesignSystem.inkTitle }
     private var note: Color { emphasized ? DesignSystem.inkTitle : DesignSystem.inkNote }
     private var badge: String? { course.wasRescheduled ? "调课" : course.weekPattern.badge }
     private var tag: String? {
+        if conflict && course.wasRescheduled { return compact ? "调课冲突" : "调课·冲突" }
         if conflict { return "冲突" }
         guard let badge else { return nil }
         if badge == "部分周" { return compact ? "指定" : badge }
@@ -142,25 +171,27 @@ struct WeekLessonTile: View {
     }
 
     private var ordinaryContent: some View {
-        let showSymbol = decorated && !short && (!compact || tag == nil)
-        let hasTop = !short && (showSymbol || tag != nil || (active && !compact))
+        let showSymbol = decorated && !short && (!compact || tag == nil) && !(course.wasRescheduled && conflict)
+        let hasTop = shortTag || (!short && (showSymbol || tag != nil || (active && !compact)))
         let showEnd = height >= 112 && !compact && course.title.count <= 8
-        return VStack(alignment: .leading, spacing: short ? 1 : 3) {
+        return VStack(alignment: .leading, spacing: shortTag ? 0 : short ? 1 : 3) {
             if hasTop {
                 topLine(symbol: showSymbol)
             }
             Text(course.title)
                 .font(.system(size: compact ? 12 : 14, weight: emphasized ? .bold : .semibold))
-                .lineLimit(short ? 2 : height >= 130 ? 4 : 3)
+                .lineLimit(short ? (height >= 54 && !shortTag ? 2 : 1) : height >= 130 ? 4 : 3)
                 .minimumScaleFactor(compact ? 0.87 : 0.84)
                 .foregroundStyle(ended ? DesignSystem.inkNote : foreground)
-                .layoutPriority(2)
+                .padding(.trailing, cornerInset)
+                .layoutPriority(1)
             Text(room)
                 .font(.system(size: compact ? 10.5 : 11.5, weight: course.wasRescheduled || emphasized ? .semibold : .regular))
-                .foregroundStyle(note)
+                .foregroundStyle(course.wasRescheduled ? foreground : note)
                 .lineLimit(height >= 112 && !showEnd ? 2 : 1)
+                .truncationMode(.middle)
                 .minimumScaleFactor(0.84)
-                .layoutPriority(1)
+                .layoutPriority(2)
             if showEnd {
                 Spacer(minLength: 0)
                 Text("至 \(course.endTime)")
@@ -168,12 +199,12 @@ struct WeekLessonTile: View {
                     .foregroundStyle(note).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
-        .padding(.vertical, short ? 3 : 6)
+        .padding(.vertical, shortTag ? 1 : short ? 3 : 6)
     }
 
     /// 单节最短只有 44 点。班名保留尾号，双节优先把校区和教室拆行。
     private func teachingContent(_ assignment: TeachingAssignment) -> some View {
-        let showSymbol = decorated && height >= 130 && (!compact || tag == nil)
+        let showSymbol = decorated && height >= 130 && (!compact || tag == nil) && !(course.wasRescheduled && conflict)
         let hasTop = !short && (showSymbol || tag != nil || (active && !compact))
         let group = assignment.groupLabel.isEmpty ? assignment.taskCode : assignment.groupLabel
         let campus = CourseDisplay.weekCampus(assignment, room: room) ?? ""
@@ -187,7 +218,7 @@ struct WeekLessonTile: View {
                 .font(.system(size: short ? 11.5 : compact ? 12 : 14, weight: emphasized ? .bold : .semibold))
                 .foregroundStyle(ended ? DesignSystem.inkNote : foreground)
                 .lineLimit(short ? 1 : height >= 148 ? 3 : 2).minimumScaleFactor(0.84)
-                .padding(.trailing, short && (course.wasRescheduled || conflict) ? 11 : 0)
+                .padding(.trailing, cornerInset)
             if !group.isEmpty {
                 let compactGroup = group.filter { !$0.isWhitespace }
                 // 极窄列若只剩「计…班」，两个班就无法区分。为班号让出最后一位。
@@ -207,8 +238,9 @@ struct WeekLessonTile: View {
             }
             Text(location)
                 .font(.system(size: textSize, weight: course.wasRescheduled || emphasized ? .semibold : .regular))
-                .foregroundStyle(note).lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.78)
-                .layoutPriority(1)
+                .foregroundStyle(course.wasRescheduled ? foreground : note)
+                .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.78)
+                .layoutPriority(3)
         }
         .padding(.vertical, short ? 2 : 3)
     }
@@ -228,12 +260,15 @@ struct WeekLessonTile: View {
             if usesColor && !emphasized { course.color.accentColor.opacity(ended ? 0.045 : 0.15) }
         }
         .overlay(alignment: .topTrailing) {
-            if (course.wasRescheduled || conflict) && short {
-                Image(systemName: conflict ? "exclamationmark" : "arrow.turn.up.right")
-                    .font(.system(size: 8, weight: .heavy))
+            if cornerInset > 0 {
+                Text(course.wasRescheduled ? (conflict ? "调!" : "调") : "!")
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(DesignSystem.inverse)
-                    .frame(width: 12, height: 12).background(foreground, in: Circle())
+                    .frame(width: cornerWidth, height: 14)
+                    .background(foreground, in: Capsule())
                     .padding(2)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
         }
         .clipShape(.rect(cornerRadius: compact ? 9 : 12, style: .continuous))

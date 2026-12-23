@@ -95,17 +95,61 @@ enum CourseLivePlan {
         course.start < course.end && now >= earliestStart(for: course, lead: lead) && now < course.end
     }
 
-    /// Only the Live Activity needs a tie-break. Keep both entries in the
-    /// timetable, alerts and widgets, including identical imported IDs.
+    /// 各身份原先记录的下一节在合并后可能失效。输入按开始时刻排序，同刻沿用调用方的优先顺序。
+    static func mergedHandoffs(in sorted: [CourseOccurrence], hideMuted: Bool = false) -> [CourseOccurrence] {
+        let mixedRoles = sorted.contains { $0.isTeaching == true } && sorted.contains { $0.isTeaching != true }
+        guard mixedRoles || (hideMuted && sorted.contains { !$0.remindersEnabled }) else { return sorted }
+        let calendar = ScheduleRules.calendar
+        let days = Dictionary(grouping: sorted, by: { calendar.startOfDay(for: $0.start) })
+        return sorted.map { item in
+            let day = days[calendar.startOfDay(for: item.start)] ?? []
+            // 先确定真实下一节，再按通知权限隐藏，避免静音课被跳过后指向更晚一节。
+            let following = ScheduleRules.nextOnSameDay(after: item, in: day)
+            let muted = hideMuted && following?.remindersEnabled == false
+            guard mixedRoles || muted else { return item }
+            let next = muted ? nil : following
+            // 同名同地的连续课无需额外添加重复的「下节」提示。
+            if item.nextTitle == nil, item.nextRoom == nil, next?.title == item.title, next?.room == item.room {
+                return item
+            }
+            var updated = item
+            updated.nextTitle = next?.title
+            updated.nextRoom = next?.room
+            return updated
+        }
+    }
+
+    /// 仅实时活动需要同刻择一。保留另一身份较晚结束的课次，供下一次边界刷新使用。
     static func combining(current: [CourseOccurrence], other: [CourseOccurrence], now: Date) -> [CourseOccurrence] {
         let preferred = current.filter { $0.end > now && $0.start < $0.end }
-        let occupied = Set(preferred.map(\.start))
-        let additional = other.filter { $0.end > now && $0.start < $0.end && !occupied.contains($0.start) }
-        return (preferred + additional).sorted(by: ScheduleRules.chronological)
+        let occupiedUntil = Dictionary(preferred.map { ($0.start, $0.end) }, uniquingKeysWith: max)
+        let additional = other.filter {
+            $0.end > now && $0.start < $0.end && $0.end > (occupiedUntil[$0.start] ?? .distantPast)
+        }
+        let preferTeaching = preferred.first?.isTeaching == true
+        let ordered = (preferred + additional).sorted {
+            if $0.start == $1.start, ($0.isTeaching == true) != ($1.isTeaching == true) {
+                return ($0.isTeaching == true) == preferTeaching
+            }
+            return ScheduleRules.chronological($0, $1)
+        }
+        return mergedHandoffs(in: ordered)
+    }
+
+    /// 合并列表把当前身份放在同刻的首位。每次刷新先排除已结束的课，再选择仍在进行的身份。
+    static func visible(items: [CourseOccurrence], now: Date) -> [CourseOccurrence] {
+        var teachingByStart: [Date: Bool] = [:]
+        return items.filter { item in
+            guard item.end > now, item.start < item.end else { return false }
+            let teaching = item.isTeaching == true
+            if let role = teachingByStart[item.start] { return role == teaching }
+            teachingByStart[item.start] = teaching
+            return true
+        }
     }
 
     static func schedule(items: [CourseOccurrence], now: Date, lead: Int) -> [(course: CourseOccurrence, start: Date)] {
-        let upcoming = items.filter { $0.end > now && $0.start < $0.end }.sorted(by: ScheduleRules.chronological)
+        let upcoming = visible(items: items, now: now).sorted(by: ScheduleRules.chronological)
         guard let first = upcoming.first else { return [] }
         var plan = [(course: first, start: earliestStart(for: first, lead: lead))]
         let calendar = ScheduleRules.calendar

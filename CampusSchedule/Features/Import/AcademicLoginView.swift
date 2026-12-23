@@ -18,6 +18,8 @@ struct AcademicLoginView: View {
     @State private var loadError: String?
     @State private var lastError: String?
     @State private var plan: ImportPlanner.Plan?
+    @State private var pageChoices: PageChoices?
+    @State private var pendingPage: (PageChoices, ParseOutcome)?
     @State private var importedCount = 0
     @State private var extracting = false
     @State private var numbering: AcademicSystemProfile.WeekdayNumbering = .automatic
@@ -29,9 +31,18 @@ struct AcademicLoginView: View {
     @State private var consent: AcademicConsent?
     @State private var pendingReconnect: AcademicConsent?
     @State private var refreshCandidate: RefreshCandidate?
+    @State private var importedAfterEditing = false
     @State private var configured = false
     /// 由 WebViewHost 在创建时回填，供提取按钮读取页面。
     @State private var webViewRef: WKWebView?
+
+    private struct PageChoices: Identifiable {
+        let id = UUID()
+        let term: TermSummary
+        let revision: UUID
+        let url: URL?
+        let candidates: [ParseOutcome]
+    }
 
     private struct RefreshCandidate {
         let consent: AcademicConsent
@@ -119,10 +130,21 @@ struct AcademicLoginView: View {
                     }
                 }
             }
+            .sheet(item: $pageChoices, onDismiss: previewSelectedPage) { choices in
+                AcademicPageChoiceView(candidates: choices.candidates) { selected in
+                    pendingPage = (choices, selected)
+                    pageChoices = nil
+                }
+            }
             .sheet(item: $plan, onDismiss: finishImport) { plan in
-                ImportPreviewView(plan: plan) { confirmed in
+                ImportPreviewView(plan: plan, hasRefreshCandidate: refreshCandidate != nil) { confirmed in
                     let count = store.applyImport(confirmed)
                     guard count > 0 else { return false }
+                    if confirmed.wasEdited || confirmed.courses != plan.courses || !confirmed.warnings.isEmpty {
+                        importedAfterEditing = refreshCandidate != nil
+                        refreshCandidate = nil
+                        consent = nil
+                    }
                     importedCount = count
                     self.plan = nil
                     return true
@@ -146,6 +168,7 @@ struct AcademicLoginView: View {
     }
 
     private var errorTitle: String {
+        if importedAfterEditing { return "课程已手动导入" }
         if importedCount > 0 { return "课程已导入，自动检查未更新" }
         return reconnecting ? "未能核对课表" : "未能提取课表"
     }
@@ -294,6 +317,7 @@ struct AcademicLoginView: View {
         guard !reconnecting || choice != nil else { return }
         extracting = true
         refreshCandidate = nil
+        importedAfterEditing = false
         let selectedNumbering = numbering
         let source = webView.url
         let revision = pageRevision
@@ -302,9 +326,9 @@ struct AcademicLoginView: View {
             do {
                 let html = try await WebContentCollector.collect(from: webView)
                 try Task.checkCancellation()
-                let outcome = try await Task.detached(priority: .userInitiated) {
+                let outcomes = try await Task.detached(priority: .userInitiated) {
                     guard !AcademicCheckPolicy.looksLikeLogin(html) else { throw ImportFailure.loginPage }
-                    return AcademicSystemProfile.parsePage(html, totalWeeks: term.totalWeeks, numbering: selectedNumbering)
+                    return AcademicSystemProfile.pageCandidates(html, totalWeeks: term.totalWeeks, numbering: selectedNumbering)
                 }.value
                 try Task.checkCancellation()
                 guard term == self.term, !store.storageReadOnly else {
@@ -315,14 +339,31 @@ struct AcademicLoginView: View {
                     lastError = "教务页面已变化，请确认进入课表页后重新提取。"
                     return
                 }
-                guard !outcome.courses.isEmpty else {
-                    lastError = outcome.warnings.first ?? ImportFailure.noCourses.localizedDescription
+                if outcomes.count > 1 {
+                    guard !reconnecting else {
+                        lastError = "有多张不同的课表，无法核对原连接。请单独打开本学期课表后重试。"
+                        return
+                    }
+                    // 由用户选表时不读取 Cookie，也不沿用先前勾选的自动检查。
+                    consent = nil
+                    pageChoices = PageChoices(term: term, revision: revision, url: source, candidates: outcomes)
                     return
                 }
-                var proposal = store.makeImportPlan(outcome)
+                guard let outcome = outcomes.first, !outcome.courses.isEmpty else {
+                    lastError = outcomes.first?.warnings.first ?? ImportFailure.noCourses.localizedDescription
+                    return
+                }
+                if let warning = AcademicSystemProfile.pageLimitWarning(for: outcome) {
+                    lastError = warning
+                    return
+                }
+                // 重连不合并本机课程。按本学期作息验证学校原表，之后由服务保留原基准并独立回读比较。
+                var proposal = reconnecting
+                    ? ImportPlanner.plan(outcome, existing: [], totalWeeks: term.totalWeeks, periodCount: store.periods.count)
+                    : store.makeImportPlan(outcome)
                 var candidate: RefreshCandidate?
-                if let choice, current(choice), proposal.warnings.isEmpty,
-                   proposal.courses.count == outcome.courses.count, outcome.courses.count <= 400 {
+                if let choice, current(choice),
+                   let baseline = AcademicSystemProfile.refreshBaseline(outcome, matching: proposal) {
                     let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
                     try Task.checkCancellation()
                     guard source == webView.url, !webView.isLoading, current(choice) else {
@@ -335,7 +376,7 @@ struct AcademicLoginView: View {
                                               expires: $0.expiresDate, secure: $0.isSecure)
                     }.filter { $0.isUsable(in: choice.scope, now: now) }
                     if !usable.isEmpty {
-                        candidate = RefreshCandidate(consent: choice, cookies: usable, baseline: Set(outcome.courses),
+                        candidate = RefreshCandidate(consent: choice, cookies: usable, baseline: baseline,
                                                      numbering: selectedNumbering, pageHTML: html)
                     }
                 }
@@ -368,11 +409,31 @@ struct AcademicLoginView: View {
         }
     }
 
+    private func previewSelectedPage() {
+        guard let (choices, outcome) = pendingPage else { return }
+        pendingPage = nil
+        guard !reconnecting, choices.term == term, !store.storageReadOnly, choices.revision == pageRevision,
+              choices.url == webViewRef?.url, hasLoadedPage, webViewRef?.isLoading == false else {
+            lastError = "教务页面或学期已变化，请重新提取。"
+            return
+        }
+        refreshCandidate = nil
+        if let warning = AcademicSystemProfile.pageLimitWarning(for: outcome) {
+            lastError = warning
+            return
+        }
+        plan = store.makeImportPlan(outcome)
+    }
+
     private func finishImport() {
         guard !reconnecting else { return }
         let candidate = refreshCandidate
         refreshCandidate = nil
         guard importedCount > 0 else { return }
+        if importedAfterEditing {
+            lastError = "你在预览中修改或筛选了课程。本次仅手动导入，原有教务连接保持不变。"
+            return
+        }
         guard let candidate else {
             onImported(importedCount)
             dismiss()
@@ -420,6 +481,69 @@ struct AcademicLoginView: View {
             case .noCourses: "找到表格但没识别出课程。可以尝试在电脑上打开课表后复制内容，用「粘贴」导入。"
             }
         }
+    }
+}
+
+/// 文件和网页都在这里选一张课表。只有在后续导入预览中确认才会写入。
+struct AcademicPageChoiceView: View {
+    let candidates: [ParseOutcome]
+    let onSelect: (ParseOutcome) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(PreviewStore.self) private var store
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("找到了 \(candidates.count) 张不同的课表。请对照课程、教室和周次，选择本学期的课表。本次仅手动导入。")
+                        .font(.subheadline)
+                }
+                ForEach(candidates.indices, id: \.self) { index in
+                    let outcome = candidates[index]
+                    let courses = outcome.courses
+                    Section {
+                        if let warning = AcademicSystemProfile.pageLimitWarning(for: outcome) {
+                            Label(warning, systemImage: "info.circle").font(.subheadline)
+                        } else {
+                            ForEach(Array(courses.prefix(2)), id: \.self) { course in
+                                summary(course)
+                            }
+                            if courses.count > 2 {
+                                DisclosureGroup("查看其余 \(courses.count - 2) 条安排") {
+                                    ForEach(Array(courses.dropFirst(2)), id: \.self) { course in
+                                        summary(course)
+                                    }
+                                }
+                            }
+                            Button("预览第 \(index + 1) 张课表") { onSelect(outcome) }
+                                .accessibilityIdentifier("import.table.select.\(index)")
+                        }
+                    } header: {
+                        Text("课表 \(index + 1) · \(courses.count) 条安排")
+                    }
+                }
+            }
+            .navigationTitle("选择课表")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
+        }
+    }
+
+    private func summary(_ course: ParsedCourse) -> some View {
+        let day = CourseSearch.weekdayName(course.weekday)
+        let slot = course.startPeriod == course.endPeriod
+            ? "第 \(course.startPeriod) 节" : "第 \(course.startPeriod)–\(course.endPeriod) 节"
+        let weeks = CourseSearch.weeksText(course.weeks, totalWeeks: store.totalWeeks)
+        let detail = CourseDisplay.details([CourseDisplay.teacher(course.teacher), CourseDisplay.room(course.room)])
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(course.title).font(.body.weight(.medium))
+            Text("\(day) \(slot) · \(weeks)").font(.subheadline)
+            if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 }
 

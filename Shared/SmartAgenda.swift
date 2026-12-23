@@ -121,6 +121,10 @@ public struct AgendaTask: Codable, Equatable, Sendable, Identifiable {
         self.due = due
         self.termID = termID
     }
+
+    /// 时间线恰好在截止时刻刷新，届时待办应转为逾期。
+    static func isOverdue(due: Date, at now: Date) -> Bool { due <= now }
+    func isOverdue(at now: Date) -> Bool { Self.isOverdue(due: due, at: now) }
 }
 
 /// 一次选择的结果。
@@ -165,7 +169,7 @@ public enum SmartAgenda {
                                          milestones: milestones, now: now,
                                          leadMinutes: leadMinutes, options: options,
                                          calendar: calendar, courseTermID: courseTermID)
-        let overdue = options.allowTasks ? tasks.count(where: { $0.due <= now }) : 0
+        let overdue = options.allowTasks ? tasks.count(where: { $0.isOverdue(at: now) }) : 0
 
         guard let primary = best(in: candidates.filter { !$0.secondaryOnly }) else {
             return SmartAgendaSelection(primary: nil, secondary: best(in: candidates)?.item, overdueCount: overdue)
@@ -238,8 +242,16 @@ public enum SmartAgenda {
                                 calendar: Calendar, courseTermID: String?) -> [Candidate] {
         var result: [Candidate] = []
 
-        // 1. 考试进行中或一小时内开考。
+        // 非紧急安排先看今天，再看明天，同一天仍优先显示课程。
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
         let endOfTomorrow = calendar.date(byAdding: .day, value: 2, to: calendar.startOfDay(for: now)) ?? now
+        func fallbackTier(at date: Date, course: Bool = false) -> Int {
+            if date < tomorrow { return course ? 5 : 6 }
+            if date < endOfTomorrow { return course ? 7 : 8 }
+            return 9
+        }
+
+        // 1. 考试进行中或一小时内开考。
         for exam in exams {
             guard exam.end > now else { continue }
             let inProgress = exam.start <= now
@@ -247,10 +259,10 @@ public enum SmartAgenda {
             guard imminent || exam.start < endOfTomorrow else { continue }
             result.append(Candidate(
                 item: examItem(exam, now: now, inProgress: inProgress, imminent: imminent, calendar: calendar),
-                tier: imminent ? 1 : 6, moment: exam.start))
+                tier: imminent ? 1 : fallbackTier(at: exam.start), moment: exam.start))
         }
 
-        // 第 2 档和第 5 档只需同一门课，课前阈值同时决定优先级与展示状态。
+        // 2. 课前阈值同时决定优先级与展示状态。
         if let course = ScheduleRules.next(in: courses, now: now) {
             let active = course.start <= now
             let following = active ? courses.lazy.filter {
@@ -258,16 +270,17 @@ public enum SmartAgenda {
             }.min(by: ScheduleRules.chronological) : nil
             let item = courseItem(course, now: now, inProgress: active, next: following,
                                   calendar: calendar, termID: courseTermID, leadMinutes: leadMinutes)
-            result.append(Candidate(item: item, tier: item.urgency == .upcoming ? 5 : 2, moment: course.start))
+            let tier = item.urgency == .upcoming ? fallbackTier(at: course.start, course: true) : 2
+            result.append(Candidate(item: item, tier: tier, moment: course.start))
         }
 
         // 3. 两小时内有待办截止。已逾期的由底部提示承担，不抢主位。
         if options.allowTasks {
-            for task in tasks where task.due > now {
+            for task in tasks where !task.isOverdue(at: now) {
                 let imminent = task.due.timeIntervalSince(now) <= taskLead
                 guard imminent || task.due < endOfTomorrow else { continue }
                 result.append(Candidate(item: taskItem(task, now: now, imminent: imminent, calendar: calendar),
-                                        tier: imminent ? 3 : 6, moment: task.due))
+                                        tier: imminent ? 3 : fallbackTier(at: task.due), moment: task.due))
             }
         }
 
@@ -285,12 +298,14 @@ public enum SmartAgenda {
                     secondaryOnly = false
                 case .past(let days):
                     guard milestone.direction == .countUp else { continue }
-                    secondaryOnly = !MilestoneFormat.isRelationshipMarker(milestone, elapsed: days)
+                    let nearAnniversary = reading.anniversary.map { $0.daysUntil <= milestoneLeadDays } ?? false
+                    secondaryOnly = !nearAnniversary && !MilestoneFormat.isRelationshipMarker(milestone, elapsed: days)
                 }
-                let moment = max(calendar.startOfDay(for: now), calendar.startOfDay(for: reading.effectiveDate))
+                let eventDate = reading.anniversary?.date ?? reading.effectiveDate
+                let moment = max(calendar.startOfDay(for: now), calendar.startOfDay(for: eventDate))
                 result.append(Candidate(
                     item: milestoneItem(milestone, reading: reading, now: now, calendar: calendar),
-                     tier: secondaryOnly ? 7 : 4, moment: moment, secondaryOnly: secondaryOnly))
+                     tier: secondaryOnly ? 10 : 4, moment: moment, secondaryOnly: secondaryOnly))
             }
         }
 
@@ -391,7 +406,8 @@ public enum SmartAgenda {
             value = String(days); unit = "天"
         }
         let status = reading.state == .today ? "就是今天" : (MilestoneFormat.counterCaption(milestone, reading: reading) ?? "")
-        let detail = MilestoneFormat.dateText(reading.effectiveDate, relativeTo: now, calendar: calendar)
+        let detail = reading.anniversary.map(MilestoneFormat.anniversaryText)
+            ?? MilestoneFormat.dateText(reading.effectiveDate, relativeTo: now, calendar: calendar)
         return SmartAgendaItem(
             id: "milestone:" + milestone.id,
             kind: .milestone,
@@ -400,7 +416,7 @@ public enum SmartAgenda {
             detail: detail,
             value: value,
             unit: unit,
-            urgency: reading.state == .today ? .happening : .distant,
+            urgency: reading.state == .today || reading.anniversary?.daysUntil == 0 ? .happening : .distant,
             target: .milestone(id: milestone.id),
             changesAt: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)),
             milestoneCategory: milestone.category)

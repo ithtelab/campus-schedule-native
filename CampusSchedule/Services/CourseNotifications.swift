@@ -1,10 +1,16 @@
 import Foundation
 import UserNotifications
+import CryptoKit
 
 actor CourseNotifications {
     static let shared = CourseNotifications()
     static let destinationKey = "reminderDestination"
     private static let taskScheduledAtKey = "taskScheduledAt"
+    private static let walkFireKey = "walkFireDate"
+    private static let walkStartKey = "walkLessonStart"
+    private var walkingHistory = (try? JSONDecoder().decode(WalkingDeliveryHistory.self,
+        from: Data(contentsOf: WalkingLocalFiles.history))) ?? WalkingDeliveryHistory()
+    private var retryHistoryWrite = false
     @MainActor private(set) static var refillDeadline: Date?
     private var scheduledWork: Task<Void, Error>?
     private var scheduleError: String?
@@ -75,7 +81,7 @@ actor CourseNotifications {
 
     func synchronize(courses: [CourseOccurrence], enabled: Bool, lead: Int, endEnabled: Bool, endLead: Int,
                      milestones: [Milestone], examsByTerm: [String: [Exam]],
-                     tasksByTerm: [String: [CourseTask]]) async throws {
+                     tasksByTerm: [String: [CourseTask]], walking: WalkingReminderPlan = .init()) async throws {
         try Task.checkCancellation()
         let previous = scheduledWork
         previous?.cancel()
@@ -83,8 +89,13 @@ actor CourseNotifications {
             _ = await previous?.result
             try Task.checkCancellation()
             let now = Date()
-            let courseEvents = NotificationPlan.make(courses: courses, now: now, enabled: enabled,
-                lead: lead, endEnabled: endEnabled, endLead: endLead, limit: .max).map { event in
+            let base = NotificationPlan.make(courses: courses, now: now, enabled: enabled,
+                lead: lead, endEnabled: endEnabled, endLead: endLead, limit: .max)
+            let leadSeconds = Double(max(0, lead)) * 60
+            let proposed = walking.applying(to: base, courses: courses, now: now)
+            let advances = walking.settings.isActive
+                ? WalkingDeliveryHistory.advances(from: base, to: proposed, leadSeconds: leadSeconds, prefix: "course.") : [:]
+            let courseEvents = proposed.map { event in
                 var qualified = event
                 qualified.id = "course." + event.id
                 return qualified
@@ -97,7 +108,8 @@ actor CourseNotifications {
                 exams.flatMap { ExamPlan.reminders(for: $0, termID: termID, now: now) }
             }
             let tasks = CourseTaskReminderPlan(tasksByTerm: tasksByTerm, now: now)
-            try await reconcile(events: courseEvents + milestoneEvents + examEvents + tasks.upcoming, tasks: tasks)
+            try await reconcile(events: courseEvents + milestoneEvents + examEvents + tasks.upcoming,
+                                tasks: tasks, advances: advances, leadSeconds: leadSeconds)
         }
         scheduledWork = work
         try await withTaskCancellationHandler {
@@ -107,7 +119,20 @@ actor CourseNotifications {
         }
     }
 
-    private func reconcile(events: [CourseReminder], tasks: CourseTaskReminderPlan) async throws {
+    /// 即便外部课表自带的标识中包含课名，本机排程记录也只有摘要和时间。
+    private static func walkingKey(_ id: String) -> String {
+        Data(SHA256.hash(data: Data(id.utf8))).base64EncodedString()
+    }
+
+    private static func walkingEntry(_ request: UNNotificationRequest) -> (String, WalkingDeliveryHistory.Entry)? {
+        guard let fire = request.content.userInfo[walkFireKey] as? NSNumber,
+              let start = request.content.userInfo[walkStartKey] as? NSNumber else { return nil }
+        return (walkingKey(request.identifier), .init(fireDate: Date(timeIntervalSinceReferenceDate: fire.doubleValue),
+                                                     lessonStart: Date(timeIntervalSinceReferenceDate: start.doubleValue)))
+    }
+
+    private func reconcile(events: [CourseReminder], tasks: CourseTaskReminderPlan,
+                           advances: [String: WalkingDeliveryHistory.Entry], leadSeconds: Double) async throws {
         let center = UNUserNotificationCenter.current()
         let pendingRequests = await center.pendingNotificationRequests()
         let settings = await center.notificationSettings()
@@ -129,7 +154,31 @@ actor CourseNotifications {
                 || $0.identifier.hasPrefix(CourseTaskReminderPlan.prefix)
         }
         let limit = max(0, 64 - (requests.count - managed.count))
-        let desired = authorized ? ReminderChanges.prioritized(events, limit: limit) : []
+        let checkedAt = Date()
+        var history = walkingHistory
+        defer {
+            if retryHistoryWrite || history != walkingHistory {
+                walkingHistory = history
+                do {
+                    try WalkingLocalFiles.write(history, to: WalkingLocalFiles.history)
+                    retryHistoryWrite = false
+                } catch {
+                    retryHistoryWrite = true
+                    if scheduleError == nil { scheduleError = "换楼提醒的发送记录未能保存，重新打开后可能重复提醒。" }
+                    for observer in observers.values { observer.yield() }
+                }
+            }
+        }
+        func isStart(_ id: String) -> Bool { id.hasPrefix("course.") && id.hasSuffix(".start") }
+        let pendingIDs = Set(managed.filter { isStart($0.identifier) }.map { Self.walkingKey($0.identifier) })
+        let queued = Dictionary(managed.compactMap(Self.walkingEntry), uniquingKeysWith: { _, last in last })
+        let sent = Dictionary(delivered.compactMap { Self.walkingEntry($0.request) }, uniquingKeysWith: { _, last in last })
+        history.refresh(now: checkedAt, pendingIDs: pendingIDs, pending: queued, delivered: sent)
+        // 即使用户已关闭换楼提醒或删除了路线，也不要为已提前提醒的同一课次再排一条。
+        let remaining = history.remaining(events, advances: advances, leadSeconds: leadSeconds, now: checkedAt) { id in
+            isStart(id) ? Self.walkingKey(id) : nil
+        }
+        let desired = authorized ? ReminderChanges.prioritized(remaining, limit: limit) : []
         func reminder(_ request: UNNotificationRequest, date: Date) -> CourseReminder {
             let destination = (request.content.userInfo[Self.destinationKey] as? String).flatMap { URL(string: $0) }
             return CourseReminder(date: date, id: request.identifier, title: request.content.title,
@@ -150,18 +199,28 @@ actor CourseNotifications {
         })
         let changes = ReminderChanges(pending: pending, desired: desired)
         center.removePendingNotificationRequests(withIdentifiers: changes.obsolete)
+        for id in changes.obsolete where isStart(id) {
+            let token = Self.walkingKey(id)
+            if let item = history.entries[token], item.fireDate > checkedAt {
+                history.update(token, scheduled: nil)
+            }
+        }
+        for event in desired where pending[event.id] == event {
+            if let entry = advances[event.id] { history.update(Self.walkingKey(event.id), scheduled: entry) }
+        }
 
-        func clearOutdatedTask(_ id: String) {
-            // 改期后若替换失败，或在排队时已过新提醒时间，不能在原时间又发一条。
-            if pending[id] != nil, id.hasPrefix(CourseTaskReminderPlan.prefix) {
+        func clearOutdatedRequest(_ id: String) {
+            // 替换失败也不能继续发送旧的待办时间或已停用的换楼路线。
+            if pending[id] != nil, id.hasPrefix(CourseTaskReminderPlan.prefix) || isStart(id) {
                 center.removePendingNotificationRequests(withIdentifiers: [id])
+                if isStart(id) { history.update(Self.walkingKey(id), scheduled: nil) }
             }
         }
         var firstError: Error?
         for event in changes.additions {
             try Task.checkCancellation()
             guard event.date > Date() else {
-                clearOutdatedTask(event.id)
+                clearOutdatedRequest(event.id)
                 continue
             }
             let content = UNMutableNotificationContent()
@@ -174,14 +233,21 @@ actor CourseNotifications {
             if event.id.hasPrefix(CourseTaskReminderPlan.prefix) {
                 content.userInfo[Self.taskScheduledAtKey] = event.date.timeIntervalSinceReferenceDate
             }
+            if let advance = advances[event.id] {
+                content.userInfo[Self.walkFireKey] = advance.fireDate.timeIntervalSinceReferenceDate
+                content.userInfo[Self.walkStartKey] = advance.lessonStart.timeIntervalSinceReferenceDate
+            }
             let calendar = event.id.hasPrefix("milestone.") ? MilestoneCounter.calendar : ScheduleRules.calendar
             var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.date)
             components.timeZone = calendar.timeZone
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
             do {
                 try await center.add(UNNotificationRequest(identifier: event.id, content: content, trigger: trigger))
+                if isStart(event.id) {
+                    history.update(Self.walkingKey(event.id), scheduled: advances[event.id])
+                }
             } catch {
-                clearOutdatedTask(event.id)
+                clearOutdatedRequest(event.id)
                 if firstError == nil { firstError = error }
             }
         }
@@ -189,7 +255,7 @@ actor CourseNotifications {
         scheduleError = firstError?.localizedDescription
         for observer in observers.values { observer.yield() }
         let now = Date()
-        let refill = authorized ? ReminderChanges.refillDate(desired: desired, availableCount: events.count, now: now) : nil
+        let refill = authorized ? ReminderChanges.refillDate(desired: desired, availableCount: remaining.count, now: now) : nil
         await Self.scheduleRefill(at: firstError == nil ? refill : now.addingTimeInterval(30 * 60))
         if let firstError { throw firstError }
     }

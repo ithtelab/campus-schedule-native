@@ -169,11 +169,13 @@ enum ScheduleRules {
         }
         return result
     }
+    static func roomComparisonKey(_ room: String) -> String? {
+        guard let text = CourseDisplay.room(room) else { return nil }
+        return text.filter { !$0.isWhitespace && $0 != "·" }.lowercased()
+    }
+
     static func needsMove(from room: String, to nextRoom: String) -> Bool? {
-        func normalized(_ text: String) -> String {
-            text.filter { !$0.isWhitespace && $0 != "·" }.lowercased()
-        }
-        guard let from = CourseDisplay.room(room), let to = CourseDisplay.room(nextRoom) else { return nil }
-        return normalized(from) != normalized(to)
+        guard let from = roomComparisonKey(room), let to = roomComparisonKey(nextRoom) else { return nil }
+        return from != to
     }
 }

@@ -1,5 +1,22 @@
 import SwiftUI
 
+fileprivate typealias TermPlan = NewTermPlan<DemoPeriod>
+
+extension PreviewStore {
+    fileprivate var periodSources: [TermPlan.Source] {
+        terms.compactMap { term in
+            guard let content = termContents[term.id], content.role == activeRole else { return nil }
+            return .init(term: term, role: content.role, periods: content.periods)
+        }
+    }
+
+    func newTermPlan(suggestedDay: Date? = nil) -> NewTermPlan<DemoPeriod>? {
+        let sources = periodSources
+        guard let current = sources.first(where: { $0.id == activeTermID }) else { return nil }
+        return TermPlan(current: current, terms: sources.map(\.term), suggestedDay: suggestedDay)
+    }
+}
+
 /// 学期列表：切换、新建、重命名、删除。
 struct TermListView: View {
     @Environment(PreviewStore.self) private var store
@@ -13,7 +30,7 @@ struct TermListView: View {
     }
     @State private var pendingDeletion: Removal?
     @State private var deletionIssue: String?
-    @State private var showingNewTerm = false
+    @State private var newTermPlan: TermPlan?
 
     var body: some View {
         NavigationStack {
@@ -21,8 +38,9 @@ struct TermListView: View {
                 Section {
                     ForEach(store.terms) { term in
                         Button {
-                            store.selectTerm(term.id)
-                            dismiss()
+                            guard store.terms.contains(term) else { return }
+                            store.selectTerm(term.id, now: store.now)
+                            if store.activeTermID == term.id { dismiss() }
                         } label: {
                             row(term)
                         }
@@ -41,6 +59,7 @@ struct TermListView: View {
                                 renameText = term.name
                                 renaming = term
                             }
+                            .disabled(store.storageReadOnly)
                         }
                     }
                 } header: {
@@ -54,19 +73,23 @@ struct TermListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("完成") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("新建", systemImage: "plus") { showingNewTerm = true }
-                        .disabled(store.storageReadOnly)
+                    Button("新建", systemImage: "plus") {
+                        newTermPlan = store.newTermPlan()
+                    }
+                    .disabled(store.storageReadOnly)
                 }
             }
             .alert("重命名学期", isPresented: .init(
                 get: { renaming != nil },
                 set: { if !$0 { renaming = nil } }
-            )) {
+            ), presenting: renaming) { term in
                 TextField("学期名称", text: $renameText)
                 Button("保存") {
-                    if let term = renaming { store.renameTerm(term.id, to: renameText) }
+                    if store.terms.contains(term) { store.renameTerm(term.id, to: renameText) }
                     renaming = nil
                 }
+                .disabled(store.storageReadOnly || !store.terms.contains(term)
+                          || renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("取消", role: .cancel) { renaming = nil }
             }
             .alert("删除这个学期？", isPresented: .init(
@@ -92,7 +115,7 @@ struct TermListView: View {
             .alert("未能删除学期", isPresented: .init(get: { deletionIssue != nil }, set: { if !$0 { deletionIssue = nil } })) {
                 Button("知道了", role: .cancel) {}
             } message: { Text(deletionIssue ?? "") }
-            .sheet(isPresented: $showingNewTerm) { NewTermView() }
+            .sheet(item: $newTermPlan) { plan in NewTermView(plan: plan) }
         }
     }
 
@@ -113,6 +136,7 @@ struct TermListView: View {
     private func dateRange(_ term: TermSummary) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.calendar = ScheduleRules.calendar
         formatter.timeZone = ScheduleRules.calendar.timeZone
         formatter.dateFormat = "yyyy.MM.dd"
         return "\(formatter.string(from: term.startDate)) – \(formatter.string(from: term.endDate)) · \(term.totalWeeks) 周"
@@ -120,59 +144,50 @@ struct TermListView: View {
 
 }
 
-private struct NewTermView: View {
+struct NewTermView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var start = Date()
-    @State private var weeks = 20
-    @State private var reusePeriods = true
+    @State private var plan: TermPlan
     @State private var newTermID: String?
     @State private var importCourses = false
     @State private var addCourse = false
     @State private var message: String?
 
-    private var isMonday: Bool { ScheduleRules.calendar.component(.weekday, from: start) == 2 }
+    init(plan: NewTermPlan<DemoPeriod>) {
+        _plan = State(initialValue: plan)
+    }
+
+    private var isMonday: Bool { ScheduleRules.calendar.component(.weekday, from: plan.start) == 2 }
+    private var hasName: Bool { !plan.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var periods: [DemoPeriod] { plan.source?.periods ?? PreviewStore.defaultPeriods }
+    private var sources: [TermPlan.Source] { store.activeRole == plan.role ? store.periodSources : [] }
+    private var accessIssue: String? {
+        if store.storageReadOnly || store.pendingCloudConflict != nil {
+            return store.storageIssue ?? "请先在「数据与同步」里核对课表。"
+        }
+        return nil
+    }
+
+    private var creationIssue: String? {
+        accessIssue ?? plan.issue(currentID: store.activeTermID, currentRole: store.activeRole, sources: sources)
+    }
+
+    /// 导入页面使用当前学期。同步、恢复或切换身份后，不能改写新的当前学期。
+    private var destination: TermSummary? {
+        guard let newTermID, store.activeTermID == newTermID, store.activeRole == plan.role,
+              accessIssue == nil else { return nil }
+        return store.terms.first { $0.id == newTermID }
+    }
 
     var body: some View {
-        @Bindable var settings = store
         NavigationStack {
             Form {
-                if let newTermID {
-                    Section("加入课程") {
-                        Button("导入课表", systemImage: "square.and.arrow.down") {
-                            store.selectTerm(newTermID)
-                            importCourses = true
-                        }
-                        .accessibilityIdentifier("new-term.import")
-                        Button("手动添加", systemImage: "plus") { addCourse = true }
-                            .accessibilityIdentifier("new-term.add-course")
-                    }
-                    Section {
-                        Toggle("所有学期的上课提醒", isOn: $settings.reminderPreview)
-                            .tint(DesignSystem.switchTint)
-                            .accessibilityIdentifier("new-term.reminders")
-                            .disabled(store.storageReadOnly)
-                    } header: {
-                        Text("提醒与组件")
-                    } footer: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if settings.reminderPreview || settings.endReminder {
-                                NotificationPermissionPrompt()
-                            }
-                            Text("长按桌面进入编辑，搜索「课间册」即可添加组件。")
-                        }
-                    }
+                if newTermID == nil {
+                    setup
+                } else if let destination {
+                    nextSteps(for: destination)
                 } else {
-                    Section("学期信息") {
-                        TextField("学期名称", text: $name)
-                        DatePicker("第一周周一", selection: $start, displayedComponents: .date)
-                        if !isMonday { Text("请选择周一作为开学日。").font(.footnote).foregroundStyle(.secondary) }
-                        Stepper("教学周数 · \(weeks) 周", value: $weeks, in: 1...53)
-                    }
-                    Section {
-                        Toggle("沿用「\(store.semesterName)」的作息", isOn: $reusePeriods)
-                    } footer: { Text("新学期从空课表开始。") }
+                    Section { destinationNotice }
                 }
                 if let message { Section { Text(message).font(.footnote).foregroundStyle(.secondary) } }
             }
@@ -184,25 +199,174 @@ private struct NewTermView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if newTermID != nil { Button("完成") { dismiss() } }
-                    else { Button("创建") { create() }.disabled(!isMonday || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                    else { Button("创建") { create() }.disabled(!isMonday || !hasName || creationIssue != nil) }
                 }
             }
-            .onAppear {
-                if name.isEmpty && newTermID == nil {
-                    name = TermSelection.uniqueName("新学期", existing: store.terms)
-                    start = TermSelection.suggestedStart(after: store.terms)
-                }
+            .sheet(isPresented: $importCourses) {
+                if destination != nil { ImportView() }
+                else { unavailableDestination }
             }
-            .sheet(isPresented: $importCourses) { ImportView() }
-            .sheet(isPresented: $addCourse) { CourseEditorView(targetTermID: newTermID) }
+            .sheet(isPresented: $addCourse) {
+                if let destination {
+                    CourseEditorView(targetTermID: destination.id, suggestedDay: plan.courseDay(in: destination))
+                } else { unavailableDestination }
+            }
         }
+        .tint(DesignSystem.toolbarTint)
+        .environment(\.calendar, ScheduleRules.calendar)
         .environment(\.timeZone, ScheduleRules.calendar.timeZone)
     }
 
+    @ViewBuilder
+    private var setup: some View {
+        if let creationIssue {
+            Section { Label(creationIssue, systemImage: "exclamationmark.circle") }
+        }
+        Section("学期信息 · \(plan.role.title)") {
+            TextField("学期名称", text: $plan.name)
+            if !hasName { Text("请填写学期名称。").font(.footnote) }
+            else if sources.contains(where: { $0.term.name == plan.name.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+                Text("已有同名学期，建议在名称里加上年份或季节。").font(.footnote)
+            }
+            DatePicker("第一周周一", selection: $plan.start, displayedComponents: .date)
+                .accessibilityIdentifier("new-term.start")
+            if !isMonday {
+                Button("改为所选日期的周一", systemImage: "calendar.badge.exclamationmark") {
+                    plan.start = TermSelection.firstMonday(containing: plan.start)
+                }
+            }
+        }
+        Section {
+            sourceMenu
+            Stepper("教学周数 · \(plan.weeks) 周", value: $plan.weeks, in: 1...53)
+                .accessibilityIdentifier("new-term.weeks")
+            if isMonday, store.activeRole == plan.role {
+                TermDatePreview(term: plan.preview, otherTerms: store.terms)
+                    .accessibilityIdentifier("new-term.range")
+                if let day = plan.suggestedDay, plan.courseDay(in: plan.preview) == nil {
+                    Label("所选的 \(ScheduleRules.lessonDay(day, includeYear: true)) 不在本学期内，添加课程时将不预填这一天。",
+                          systemImage: "calendar.badge.exclamationmark")
+                        .font(.footnote)
+                }
+            }
+            if let first = periods.first, let last = periods.last {
+                DisclosureGroup {
+                    ForEach(periods) { period in
+                        LabeledContent("第 \(period.id) 节", value: "\(period.start) – \(period.end)")
+                            .font(.subheadline.monospacedDigit())
+                    }
+                } label: {
+                    Text("每天 \(periods.count) 节 · \(first.start) – \(last.end)")
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("new-term.periods")
+            }
+        } header: {
+            Text("作息与周数")
+        } footer: {
+            Text("选择学期后会带入作息和周数，周数可再调整。新学期从空课表开始，课程、调停课、考试、待办和备课记录都留在原学期。")
+        }
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(sources) { source in
+                let day = ScheduleRules.lessonDay(source.term.startDate, includeYear: true, includeWeekday: false)
+                let title = "\(source.term.name) · \(day) · \(source.term.totalWeeks) 周 · \(source.periods.count) 节"
+                Button {
+                    plan.use(source)
+                    message = nil
+                } label: {
+                    if source == plan.source { Label(title, systemImage: "checkmark") }
+                    else { Text(title) }
+                }
+                .accessibilityIdentifier("new-term.source.\(source.id)")
+            }
+            Divider()
+            Button {
+                plan.use(nil)
+                message = nil
+            } label: {
+                if plan.source == nil { Label("默认作息 · 20 周", systemImage: "checkmark") }
+                else { Text("默认作息 · 20 周") }
+            }
+            .accessibilityIdentifier("new-term.default")
+        } label: {
+            HStack {
+                Text(plan.source.map { "沿用「\($0.term.name)」" } ?? "使用默认作息")
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.footnote).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .accessibilityLabel("选择作息与周数来源")
+        .accessibilityValue(plan.source?.term.name ?? "默认作息")
+        .accessibilityIdentifier("new-term.source")
+    }
+
+    @ViewBuilder
+    private func nextSteps(for term: TermSummary) -> some View {
+        @Bindable var settings = store
+        Section {
+            Button(plan.role == .teacher ? "导入授课模板" : "导入课表", systemImage: "square.and.arrow.down") {
+                if destination?.id == term.id { importCourses = true }
+            }
+            .accessibilityIdentifier("new-term.import")
+            Button(plan.role == .teacher ? "手动添加授课" : "手动添加", systemImage: "plus") {
+                if destination?.id == term.id { addCourse = true }
+            }
+            .accessibilityIdentifier("new-term.add-course")
+        } header: {
+            Text("加入课程 · \(term.name)")
+        } footer: {
+            TermDatePreview(term: term, otherTerms: store.terms)
+        }
+        Section {
+            Toggle("所有学期的上课提醒", isOn: $settings.reminderPreview)
+                .tint(DesignSystem.switchTint)
+                .accessibilityIdentifier("new-term.reminders")
+                .disabled(store.storageReadOnly)
+        } header: {
+            Text("提醒与组件")
+        } footer: {
+            VStack(alignment: .leading, spacing: 10) {
+                if settings.reminderPreview || settings.endReminder {
+                    NotificationPermissionPrompt()
+                }
+                Text("长按桌面进入编辑，搜索「课间册」即可添加组件。")
+            }
+        }
+    }
+
+    private var destinationNotice: some View {
+        Label(accessIssue ?? "当前学期已变化，请回到学期列表核对后再添加课程。", systemImage: "exclamationmark.circle")
+    }
+
+    private var unavailableDestination: some View {
+        VStack(spacing: 16) {
+            destinationNotice
+            Button("关闭") {
+                importCourses = false
+                addCourse = false
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding()
+    }
+
     private func create() {
-        let previous = store.activeTermID
-        let id = store.addTerm(name: name, start: start, totalWeeks: weeks, reusePeriods: reusePeriods, select: true)
-        if id == previous { message = store.errorMessage ?? "未能新建学期，请稍后重试。" }
-        else { message = nil; newTermID = id }
+        guard newTermID == nil, hasName, isMonday, creationIssue == nil else { return }
+        let id = store.addTerm(name: plan.name, start: plan.start, totalWeeks: plan.weeks,
+                               reusePeriods: plan.source != nil, select: true, periodSourceID: plan.source?.id)
+        guard id != plan.originID, store.activeTermID == id else {
+            message = store.errorMessage ?? "未能新建学期，请稍后重试。"
+            return
+        }
+        message = nil
+        newTermID = id
     }
 }

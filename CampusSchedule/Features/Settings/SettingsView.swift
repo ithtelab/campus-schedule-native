@@ -15,17 +15,28 @@ struct SettingsView: View {
     @State private var academic = false
     @State private var terms = false
     @State private var importing = false
+    @State private var sharing = false
+    @State private var undoID: UUID?
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if store.storageReadOnly {
-                        NavigationLink(value: SettingsRoute.data) {
-                            Label("原始数据已保护，查看恢复选项", systemImage: "lock.shield")
-                                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                        attention("原始数据已保护，查看恢复选项", symbol: "lock.shield", route: .data)
+                    } else if store.pendingCloudConflict != nil {
+                        attention("本机和 iCloud 课表有差异，点此核对", symbol: "icloud", route: .data)
+                    } else if store.needsCloudRestoreUploadConfirmation {
+                        attention("已恢复到本机，核对 iCloud 上传", symbol: "icloud.and.arrow.up", route: .data)
+                    } else if let refresh = academicConnection {
+                        if refresh.unreadableConnection {
+                            attention("教务登录信息无法读取", symbol: "exclamationmark.circle", route: .schedule)
+                        } else if let connection = refresh.connection {
+                            let status = AcademicConnectionHealth.current(connection, refresh: refresh, store: store)
+                            if status.needsAttention {
+                                attention(status.title, symbol: status.symbol, route: .schedule)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                     appearanceCard
                     scheduleGroup
@@ -72,6 +83,26 @@ struct SettingsView: View {
         .sheet(isPresented: $academic) { AcademicSettingsView() }
         .sheet(isPresented: $terms) { TermListView() }
         .sheet(isPresented: $importing) { ImportView() }
+        .sheet(isPresented: $sharing) { ScheduleSharingView() }
+        .studentImportUndoAlert(id: $undoID)
+    }
+
+    private func attention(_ text: String, symbol: String, route: SettingsRoute) -> some View {
+        NavigationLink(value: route) {
+            HStack {
+                Label(text, systemImage: symbol)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(DesignSystem.inkCard, in: .rect(cornerRadius: 16))
+        }
+        .buttonStyle(CampusPressStyle())
+        .accessibilityIdentifier("settings.attention")
     }
 
     @ViewBuilder private func destination(_ route: SettingsRoute) -> some View {
@@ -160,7 +191,7 @@ struct SettingsView: View {
 
     private var dataSummary: String {
         if store.storageReadOnly { return "查看备份" }
-        if store.pendingCloudConflict != nil { return "待处理" }
+        if store.pendingCloudConflict != nil || store.needsCloudRestoreUploadConfirmation { return "待处理" }
         return store.cloudSyncEnabled ? "iCloud" : "仅本机"
     }
 
@@ -227,17 +258,32 @@ struct SettingsView: View {
                     if !store.beginCalendarIfNeeded(.school) { importing = true }
                 }
                     .disabled(store.storageReadOnly)
+                Button("分享课表", systemImage: "square.and.arrow.up") { sharing = true }
+                    .accessibilityIdentifier("settings.schedule.share")
+                    .disabled(store.storageReadOnly)
                 NavigationLink(value: SettingsRoute.calendarExport) {
                     Label("导出到日历", systemImage: "calendar.badge.plus")
+                }
+                if let id = store.lastImportUndoID {
+                    Button("撤销上次导入", systemImage: "arrow.uturn.backward") { undoID = id }
+                        .accessibilityIdentifier("settings.schedule.undo")
                 }
             }
             if let refresh = academicConnection {
                 if refresh.connection != nil || refresh.unreadableConnection {
                     Section("学生教务连接") {
                         if let connection = refresh.connection {
+                            AcademicConnectionSummary(connection: connection, refresh: refresh)
                             LabeledContent("学校", value: connection.school)
                             if let id = connection.termID, let term = store.termContents[id], term.role == .student {
                                 LabeledContent("绑定学期", value: term.name)
+                                if store.activeRole == .student {
+                                    Button("查看教务连接", systemImage: "arrow.triangle.2.circlepath") { importing = true }
+                                        .disabled(store.storageReadOnly)
+                                } else {
+                                    Text("切换到学生课表后，可检查变化或重新登录。")
+                                        .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+                                }
                             } else {
                                 Text("找不到绑定的学生学期，教务检查已暂停。")
                                     .font(.footnote).foregroundStyle(.secondary)

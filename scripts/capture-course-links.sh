@@ -67,6 +67,15 @@ else
   )
 fi
 
+if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|week-ink|course-links)$ ]]; then
+  # The ink run already selects the entire test class.
+  tests+=(
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testScheduleSharePreviewsOnlySelectedCourseAndKeepsLocalDetails
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFreeTimePreviewIncludesOnlyChosenGap
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testPastedCSVMapsTitleAndEditsOneDraftWithoutSavingCourses
+  )
+fi
+
 if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|ink|week-ink|course-links|exam-tasks)$ ]]; then
   data_path=$(xcrun simctl get_app_container booted "$bundle_id" data)
   proof="$data_path/Documents/data-reliability-smoke.txt"

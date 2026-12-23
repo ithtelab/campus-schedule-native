@@ -30,9 +30,13 @@ public enum SyncDecision: Equatable, Sendable {
     case idle
     /// 云端没有内容，或本地更新：应当把本地推上去。
     case pushLocal
+    /// 恢复后暂未看到副本。首次同步可能还在下载，需用户决定是否上传。
+    case confirmRestoreUpload
+    /// 只读到了刚提交的本机副本，继续保护后到的不同版本。
+    case restoreUploadPending
     /// 本地没有内容，或云端更新且本地未改动：可以直接采用云端。
     case applyRemote
-    /// 两边都改过且内容不同：必须由用户选择，不能静默覆盖。
+    /// 两份内容不同，且没有可靠的覆盖依据，必须由用户选择。
     case conflict
 }
 
@@ -59,7 +63,11 @@ public enum CloudSyncPlan {
 
     /// 导出时间、App 版本和数组顺序不是业务改动。旧同步载荷同样在比较时规范化。
     public static func canonicalPayload(_ data: Data) -> Data {
-        guard var archive = try? ScheduleArchive.decoded(from: data) else { return data }
+        (try? canonicalArchive(from: data).encoded()) ?? data
+    }
+
+    static func canonicalArchive(from data: Data) throws -> ScheduleArchive {
+        var archive = try ScheduleArchive.decoded(from: data)
         archive.exportedAt = Date(timeIntervalSince1970: 0)
         archive.appVersion = nil
         archive.schema = archive.requiredSchema
@@ -72,7 +80,8 @@ public enum CloudSyncPlan {
                 value.teaching?.groups.sort()
                 return value
             }.sorted { $0.id < $1.id }
-            result.exceptions.sort { $0.id < $1.id }
+            // 同一原课次可能留有多条历史调整，必须按原顺序取生效项之后再排序。
+            result.exceptions = CourseAdjustment.effectiveExceptions(result.exceptions).sorted { $0.id < $1.id }
             result.exams.sort { $0.id < $1.id }
             result.courseTasks.sort { $0.id.uuidString < $1.id.uuidString }
             result.teachingRecords.sort {
@@ -80,55 +89,47 @@ public enum CloudSyncPlan {
             }
             return result
         }.sorted { $0.id < $1.id }
-        return (try? archive.encoded()) ?? data
+        return archive
     }
+
     /// NSUbiquitousKeyValueStore 对单个值有大小限制，超限写入会被拒绝，
     /// 因此在写入前判断而不是等系统报错。
     public static let maximumPayloadBytes = 900_000
 
-    /// 决定同步动作。
-    ///
-    /// - Parameters:
-    ///   - local: 本地当前内容；`nil` 表示本地没有课表。
-    ///   - remote: 云端内容；`nil` 表示云端为空。
-    ///   - lastSynced: 上一次成功同步时的内容摘要，用于判断本地是否被改动过。
-    /// - Returns: 应当执行的动作。
+    /// 只有持有真实写入时间的版本，才能在缺少基准时比较同设备的写入顺序。
     public static func decide(local: StampedPayload?, remote: StampedPayload?,
                               lastSyncedPayload: Data?) -> SyncDecision {
-        let local = local.map { StampedPayload(updatedAt: $0.updatedAt, deviceID: $0.deviceID, payload: canonicalPayload($0.payload)) }
-        let remote = remote.map { StampedPayload(updatedAt: $0.updatedAt, deviceID: $0.deviceID, payload: canonicalPayload($0.payload)) }
-        let lastSyncedPayload = lastSyncedPayload.map(canonicalPayload)
-        switch (local, remote) {
-        case (nil, nil):
-            return .idle
-
-        case (_?, nil):
-            // 云端空、本地有内容：推上去。
-            return .pushLocal
-
-        case (nil, _):
-            // 本地空：采用云端，即使它看起来更旧。
-            return .applyRemote
-
-        case (let local?, let remote?):
-            if local.payload == remote.payload {
-                // 内容一致，只可能时间戳不同，不需要传输。
-                return .idle
-            }
-            if remote.deviceID == local.deviceID {
-                // 同一台设备写的内容却不一样，说明本地有更新的改动需要覆盖云端。
-                return remote.updatedAt < local.updatedAt ? .pushLocal : .applyRemote
-            }
-            // 本地自上次同步以来没有被改动过，可以安全地接受云端内容。
-            if let lastSyncedPayload, lastSyncedPayload == local.payload {
-                return .applyRemote
-            }
-            if let lastSyncedPayload, lastSyncedPayload == remote.payload {
-                return .pushLocal
-            }
-            // 本地改过、云端也改过：交给用户决定。
+        let result = decide(snapshot: local?.payload, remote: remote, lastSyncedPayload: lastSyncedPayload,
+                            requiresRestoreComparison: false)
+        guard let local, let remote, local.deviceID == remote.deviceID, result != .idle else { return result }
+        // 旧调用方可能给较早导出的备份重新打上恢复时间。规范化的云端载荷会把导出时间归零。
+        if local.updatedAt > remote.updatedAt, let archive = try? ScheduleArchive.decoded(from: local.payload),
+           archive.exportedAt != Date(timeIntervalSince1970: 0), archive.exportedAt < remote.updatedAt {
             return .conflict
         }
+        guard lastSyncedPayload == nil, local.updatedAt != remote.updatedAt else { return result }
+        return local.updatedAt < remote.updatedAt ? .applyRemote : .pushLocal
+    }
+
+    /// App 在启动、重试和收到通知时只有当前快照。此时生成的导出时间不能代表上次编辑时间。
+    static func decide(snapshot: Data?, remote: StampedPayload?, lastSyncedPayload: Data?,
+                       requiresRestoreComparison: Bool, submittedRestore: StampedPayload? = nil) -> SyncDecision {
+        guard let snapshot else { return remote == nil ? .idle : .applyRemote }
+        guard let remote else { return requiresRestoreComparison ? .confirmRestoreUpload : .pushLocal }
+        let localPayload = canonicalPayload(snapshot)
+        let remotePayload = canonicalPayload(remote.payload)
+        // 键值存储会立即读回刚提交的内容。只有完整版本匹配时，才允许继续推送本机编辑。
+        if requiresRestoreComparison, remote == submittedRestore {
+            return localPayload == remotePayload ? .restoreUploadPending : .pushLocal
+        }
+        guard localPayload != remotePayload else { return .idle }
+
+        // 恢复会替换此前已经同步的内容。即便云端仍等于基准，也不能据此推断用户想覆盖它。
+        guard !requiresRestoreComparison, let lastSyncedPayload else { return .conflict }
+        let baseline = canonicalPayload(lastSyncedPayload)
+        if localPayload == baseline { return .applyRemote }
+        if remotePayload == baseline { return .pushLocal }
+        return .conflict
     }
 
     /// 写入前的体积检查。超过上限时明确报错，不截断也不丢字段。
@@ -150,6 +151,67 @@ public enum CloudSyncPlan {
         formatter.allowedUnits = [.useKB, .useMB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: Int64(bytes))
+    }
+}
+
+/// 只显示少量差异示例。须先校验并规范化两份归档，避免把导出时间或排列顺序列为改动。
+enum CloudArchiveComparison {
+    static func summary(_ archive: ScheduleArchive) -> String {
+        let tasks = archive.semesters.reduce(0) { $0 + $1.courseTasks.count }
+        return "\(archive.semesters.count) 个学期、\(archive.courseCount) 门课、\(tasks) 项待办、\(archive.milestones.count) 个纪念事件"
+    }
+
+    static func examples(local: ScheduleArchive, remote: ScheduleArchive) -> [String] {
+        var changes: [String] = []
+        for term in local.semesters {
+            guard changes.count < 3 else { break }
+            guard let other = remote.semesters.first(where: { $0.id == term.id }) else {
+                changes.append("仅本机有「\(term.displayName)」")
+                continue
+            }
+            guard term != other else { continue }
+            let courses = Dictionary(uniqueKeysWithValues: other.courses.map { ($0.id, $0) })
+            for course in term.courses {
+                guard changes.count < 3 else { break }
+                guard let peer = courses[course.id] else {
+                    changes.append("仅本机有「\(course.title)」")
+                    continue
+                }
+                guard course != peer else { continue }
+                let field: String
+                if course.title != peer.title {
+                    changes.append("课程名 · 本机「\(course.title)」，iCloud「\(peer.title)」")
+                    continue
+                } else if course.room != peer.room {
+                    field = "本机 \(course.room.isEmpty ? "地点未填" : course.room)，iCloud \(peer.room.isEmpty ? "地点未填" : peer.room)"
+                } else if course.teacher != peer.teacher {
+                    field = "本机 \(course.teacher.isEmpty ? "教师未填" : course.teacher)，iCloud \(peer.teacher.isEmpty ? "教师未填" : peer.teacher)"
+                } else if course.weeks != peer.weeks {
+                    field = "上课周次不同"
+                } else {
+                    field = "课程安排或设置不同"
+                }
+                changes.append("「\(course.title)」\(field)")
+            }
+            let ids = Set(term.courses.map(\.id))
+            if let extra = other.courses.first(where: { !ids.contains($0.id) }) {
+                changes.append("仅 iCloud 有「\(extra.title)」")
+            }
+            if term.courseTasks != other.courseTasks { changes.append("「\(term.displayName)」的待办不同") }
+            if term.exams != other.exams { changes.append("「\(term.displayName)」的考试不同") }
+            if term.teachingRecords != other.teachingRecords { changes.append("「\(term.displayName)」的备课记录不同") }
+            if term.exceptions != other.exceptions { changes.append("「\(term.displayName)」的调停课不同") }
+            if term.displayName != other.displayName || term.startDate != other.startDate
+                || term.totalWeeks != other.totalWeeks || term.periods != other.periods {
+                changes.append("「\(term.displayName)」的学期设置不同")
+            }
+        }
+        let terms = Set(local.semesters.map(\.id))
+        if let extra = remote.semesters.first(where: { !terms.contains($0.id) }) {
+            changes.append("仅 iCloud 有「\(extra.displayName)」")
+        }
+        if local.milestones != remote.milestones { changes.append("纪念事件不同") }
+        return Array(changes.prefix(3))
     }
 }
 

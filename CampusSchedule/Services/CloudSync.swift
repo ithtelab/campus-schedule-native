@@ -17,6 +17,8 @@ final class CloudSync {
     private enum Key {
         static let stamped = "schedule.stamped"
         static let lastSynced = "schedule.lastSyncedPayload"
+        static let pendingRestore = "schedule.pendingRestore"
+        static let submittedRestore = "schedule.submittedRestore"
         static let device = "schedule.deviceID"
         static let accountIdentity = "schedule.cloudAccountIdentity"
         static let acceptedGeneration = "schedule.acceptedCloudGeneration"
@@ -44,7 +46,10 @@ final class CloudSync {
     func authorizeConnection() throws {
         guard store.synchronize() else { throw CloudSyncError.unavailable }
         let generation = deletionGeneration ?? remoteStamp()?.deletionGeneration
-        if accountChanged || generation != acceptedGeneration { resetSyncState() }
+        if accountChanged || generation != acceptedGeneration {
+            resetSyncState()
+            defaults.removeObject(forKey: Key.submittedRestore)
+        }
         try rememberIdentity()
         defaults.set(generation, forKey: Key.acceptedGeneration)
         accountAuthorizationInvalidated = false
@@ -105,6 +110,36 @@ final class CloudSync {
 
     /// 供界面层做冲突判断时读取，避免把内部存储细节暴露出去。
     var lastSyncedPayloadForComparison: Data? { lastSyncedPayload }
+
+    /// 只在本机记录。断网、重启或关闭同步都不能视为同意让恢复的备份覆盖云端。
+    var requiresRestoreComparison: Bool {
+        defaults.object(forKey: Key.pendingRestore) != nil
+    }
+
+    /// 保留本机曾经提交的完整版本，避免把键值存储的本机回读当成云端已核对。
+    private var submittedRestore: StampedPayload? {
+        guard let data = defaults.data(forKey: Key.submittedRestore) else { return nil }
+        return try? JSONDecoder().decode(StampedPayload.self, from: data)
+    }
+
+    var restoredBackupDate: Date? {
+        guard let date = defaults.object(forKey: Key.pendingRestore) as? Date,
+              date.timeIntervalSince1970 > 0 else { return nil }
+        return date
+    }
+
+    /// 保存前先标记，已恢复的空学期也应参与比较。写入失败时恢复原有的保护状态。
+    func commitLocalRestore(exportedAt: Date?, save: () -> Bool) -> Bool {
+        let previous = defaults.object(forKey: Key.pendingRestore)
+        let submission = defaults.data(forKey: Key.submittedRestore)
+        // 未知导出时间沿用规范化归档的零时间，不能以当前时间代替。
+        defaults.set(exportedAt ?? Date(timeIntervalSince1970: 0), forKey: Key.pendingRestore)
+        defaults.removeObject(forKey: Key.submittedRestore)
+        if save() { return true }
+        defaults.set(previous, forKey: Key.pendingRestore)
+        defaults.set(submission, forKey: Key.submittedRestore)
+        return false
+    }
 
     // MARK: 远端读取
 
@@ -193,27 +228,54 @@ final class CloudSync {
 
     // MARK: 推送
 
-    /// 把本地内容写入 iCloud。成功后才记录为「已同步」。
-    func push(_ payload: Data, at date: Date = Date()) throws {
+    struct ChangedCopy: LocalizedError {
+        let latest: StampedPayload
+        var errorDescription: String? { "iCloud 副本已更新，两份课表均已保留，请重新核对。" }
+    }
+
+    /// 自动判断和手动选择都只对刚核对的副本有效，包括核对时云端为空的情况。
+    func verifyCurrent(_ reviewed: StampedPayload?) throws {
         try requestSync()
         guard !remoteIsCorrupt else { throw CloudSyncError.decodeFailed }
+        let current = remote()
+        guard current != reviewed else { return }
+        guard let current else { throw CloudSyncError.unavailable }
+        throw ChangedCopy(latest: current)
+    }
+
+    /// 把本地内容写入 iCloud。成功后才记录为「已同步」。
+    func push(_ payload: Data, at date: Date = Date(), replacing reviewed: StampedPayload?) throws {
         let payload = CloudSyncPlan.canonicalPayload(payload)
-        if let remote = remote(), CloudSyncPlan.canonicalPayload(remote.payload) == payload {
-            lastSyncedPayload = payload
+        if let reviewed, CloudSyncPlan.canonicalPayload(reviewed.payload) == payload {
+            try verifyCurrent(reviewed)
+            finishSync(canonical: payload)
             return
         }
         let stamped = StampedPayload(updatedAt: date, deviceID: deviceID, payload: payload,
                                      deletionGeneration: acceptedGeneration)
         let encoded = try CloudSyncPlan.storageData(stamped)
+        try verifyCurrent(reviewed)
         guard !accountChanged else { throw CloudSyncError.accountChanged }
+        let awaitingCloud = requiresRestoreComparison && (reviewed == nil || reviewed == submittedRestore)
+        if awaitingCloud {
+            // synchronize() 只表示提交请求，初次下载可能稍后才到。写之前记录才能识别同步回调和重启后的回读。
+            defaults.set(encoded, forKey: Key.submittedRestore)
+            lastSyncedPayload = nil
+        }
         store.set(encoded, forKey: Key.stamped)
         guard store.synchronize() else { throw CloudSyncError.writeRejected }
-        lastSyncedPayload = payload
+        if !awaitingCloud { finishSync(canonical: payload) }
     }
 
     /// 采用远端内容后调用，把云端内容记为已同步，避免下次又判定成冲突。
     func markSynced(_ payload: Data) {
-        lastSyncedPayload = CloudSyncPlan.canonicalPayload(payload)
+        finishSync(canonical: CloudSyncPlan.canonicalPayload(payload))
+    }
+
+    private func finishSync(canonical payload: Data) {
+        lastSyncedPayload = payload
+        defaults.removeObject(forKey: Key.pendingRestore)
+        defaults.removeObject(forKey: Key.submittedRestore)
     }
 
     func removeCloudCopy() throws {
@@ -261,7 +323,8 @@ final class CloudSync {
         let stamped = remoteStamp()
         if !canUseRemote(stamped) {
             onRemoteChange?(.cloudCopyRemoved)
-        } else if let stamped, isCurrent(stamped), !stamped.isDeletion, stamped.deviceID != deviceID {
+        } else if let stamped, isCurrent(stamped), !stamped.isDeletion,
+                  stamped.deviceID != deviceID || requiresRestoreComparison {
             onRemoteChange?(.remote(stamped))
         }
     }
@@ -272,12 +335,10 @@ final class CloudSync {
         onRemoteChange = nil
     }
 
-    /// 决定这次启动该做什么。
-    func decision(local: Data?) -> SyncDecision {
-        let localStamped = local.map {
-            StampedPayload(updatedAt: Date(), deviceID: deviceID, payload: $0)
-        }
-        return CloudSyncPlan.decide(local: localStamped, remote: remote(), lastSyncedPayload: lastSyncedPayload)
+    /// 启动、前台重试、自动保存和远端通知都比较同一份云端快照。
+    func decision(local: Data?, remote: StampedPayload?) -> SyncDecision {
+        CloudSyncPlan.decide(snapshot: local, remote: remote, lastSyncedPayload: lastSyncedPayload,
+                             requiresRestoreComparison: requiresRestoreComparison, submittedRestore: submittedRestore)
     }
 
     /// 清除本地记录的同步状态，仅在用户明确关闭同步时调用。
