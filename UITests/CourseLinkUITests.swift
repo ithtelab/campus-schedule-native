@@ -209,9 +209,12 @@ final class CourseLinkUITests: XCTestCase {
 
         XCTAssertTrue(app.navigationBars["核对表头"].waitForExistence(timeout: 8))
         let controls = app.descendants(matching: .any)
-        let issue = controls["student.table.issue"].firstMatch
+        // iOS 26 exposes a SwiftUI Label's symbol and text under the same identifier.
+        // Check the status text even when the symbol ("警告") appears first.
+        let issue = controls.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "student.table.issue", "课程名称"
+        )).firstMatch
         XCTAssertTrue(issue.waitForExistence(timeout: 8))
-        XCTAssertTrue(issue.label.contains("课程名称"), issue.label)
         let preview = app.buttons["student.table.preview"]
         XCTAssertFalse(preview.isEnabled)
         let titleColumn = controls["student.table.column.课程名称"].firstMatch
@@ -227,9 +230,11 @@ final class CourseLinkUITests: XCTestCase {
             XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
             back.tap()
         }
-        let count = controls["student.table.count"].firstMatch
+        let count = controls.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "student.table.count", "已识别"
+        )).firstMatch
         XCTAssertTrue(count.waitForExistence(timeout: 8))
-        XCTAssertTrue(count.label.contains("2"), count.label)
+        XCTAssertTrue(count.label.contains("2 条安排"), count.label)
         XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         preview.tap()
 
