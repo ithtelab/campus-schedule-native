@@ -695,14 +695,25 @@ final class CourseLinkUITests: XCTestCase {
     @MainActor private func enableSwitch(_ id: String, in app: XCUIApplication) {
         let option = app.switches[id]
         XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        // The accessibility frame includes the row's label. Aim at the switch
-        // inside its trailing edge, independent of the form's available width.
-        option.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-            .withOffset(CGVector(dx: -min(42, option.frame.width / 2), dy: 0)).tap()
+        // SwiftUI can expose a whole labelled row and a separate UISwitch inside it.
+        let control = option.descendants(matching: .switch).firstMatch
+        if control.exists && control.isHittable {
+            control.tap()
+        } else {
+            option.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -min(42, option.frame.width / 2), dy: 0)).tap()
+        }
         // Match the live hierarchy after SwiftUI inserts the conditional row.
         // Waiting on the previous row can time out even with the picker visible.
         let enabled = app.switches.matching(NSPredicate(format: "identifier == %@ AND value == %@", id, "1"))
             .firstMatch
+        // The simulator can swallow a tap as this conditional row is inserted.
+        // Never toggle again if the refreshed row already reflects the change.
+        if !enabled.waitForExistence(timeout: 4), option.exists, option.value as? String == "0",
+           control.exists, control.isHittable, control.value as? String == "0" {
+            let thumb = control.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.5))
+            thumb.press(forDuration: 0.15, thenDragTo: control.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)))
+        }
         XCTAssertTrue(enabled.waitForExistence(timeout: 30), "\(id) did not turn on")
     }
 
@@ -1692,7 +1703,8 @@ final class CourseLinkUITests: XCTestCase {
         adjust.tap()
         XCTAssertTrue(app.textFields["course.adjustment.room"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["teacher.adjustment.swap"].exists)
-        XCTAssertFalse(app.buttons["teacher.adjustment.periods"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["teacher.adjustment.periods"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["按节次选择"].exists)
         app.navigationBars["单次调整"].buttons["取消"].tap()
     }
 
@@ -1816,17 +1828,22 @@ final class CourseLinkUITests: XCTestCase {
         let group = app.descendants(matching: .any)["teacher.adjustment.group"].firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 8))
         XCTAssertTrue(group.label.contains("2401"), group.label)
-        let periods = app.descendants(matching: .any)["teacher.adjustment.periods"].firstMatch
+        let periods = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "teacher.adjustment.periods", "按节次选择"
+        )).firstMatch
         reveal(periods, in: app)
         periods.tap()
-        let start = app.buttons["teacher.adjustment.start"].firstMatch
+        let start = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label BEGINSWITH %@", "teacher.adjustment.start", "开始节次"
+        )).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
         reveal(start, in: app)
         start.tap()
         let fifth = app.buttons["第 5 节 · 14:00"].firstMatch
         XCTAssertTrue(fifth.wait(for: \.isHittable, toEqual: true, timeout: 5))
         fifth.tap()
-        let preview = app.staticTexts["teacher.adjustment.preview"].firstMatch
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let preview = app.descendants(matching: .any)["teacher.adjustment.preview"].firstMatch
+        reveal(preview, in: app, towardTop: true)
         XCTAssertTrue(preview.label.contains("14:00") && preview.label.contains("15:35"), preview.label)
         let room = app.textFields["course.adjustment.room"]
         reveal(room, in: app)

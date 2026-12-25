@@ -379,6 +379,8 @@ private struct CourseAdjustmentForm: View {
             } label: {
                 LabeledContent("开始节次", value: first.map { "第 \($0.id) 节" } ?? "自定时间")
             }
+            .accessibilityLabel("开始节次")
+            .accessibilityValue(first.map { "第 \($0.id) 节" } ?? "自定时间")
             .accessibilityIdentifier("teacher.adjustment.start")
             Menu {
                 ForEach(possibleEnds) { period in
@@ -390,11 +392,13 @@ private struct CourseAdjustmentForm: View {
                 LabeledContent("结束节次", value: last.map { "第 \($0.id) 节" } ?? "自定时间")
             }
             .disabled(possibleEnds.isEmpty)
+            .accessibilityLabel("结束节次")
+            .accessibilityValue(last.map { "第 \($0.id) 节" } ?? "自定时间")
             .accessibilityIdentifier("teacher.adjustment.end")
         } label: {
             Label("按节次选择", systemImage: "clock")
+                .accessibilityIdentifier("teacher.adjustment.periods")
         }
-        .accessibilityIdentifier("teacher.adjustment.periods")
     }
 
     @ViewBuilder private func dateField(_ title: String, selection: Binding<Date>) -> some View {
