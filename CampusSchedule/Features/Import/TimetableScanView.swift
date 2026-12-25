@@ -142,11 +142,12 @@ struct TimetableScanView: View {
                     Button("重试", systemImage: "arrow.clockwise") { job = .prepare }
                 }
             } else {
+                let needsPhoto = source == nil
                 PhotosPicker(selection: $photo, matching: .images, preferredItemEncoding: .current) {
-                    Label(source == nil ? "选择课表截图" : "换一张截图", systemImage: "photo")
+                    Label(needsPhoto ? "选择课表截图" : "换一张截图", systemImage: "photo")
                 }
                 .accessibilityIdentifier("import.scan.photo")
-                if source == nil {
+                if needsPhoto {
                     Text("请保留星期表头和左侧节次。选图后可裁掉无关内容。")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
