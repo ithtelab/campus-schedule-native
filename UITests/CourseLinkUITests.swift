@@ -1993,8 +1993,7 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["课程安排已更新"].waitForExistence(timeout: 15))
         app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today"]
         app.launch()
-        app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=english-mon&term=preview-term")))
-        confirmSystemOpenIfNeeded(app)
+        try openRunningCourse("english-mon&term=preview-term", in: app)
         assertSession(app, title: "大学英语", screenshot: "course-now-second-light")
 
         for dark in [false, true] {
@@ -2015,8 +2014,7 @@ final class CourseLinkUITests: XCTestCase {
             let draft = try XCTUnwrap(name.value as? String)
             XCTAssertNotEqual(draft, original)
             capture(app, name: "course-now-editor-before-\(suffix)")
-            app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=english-mon")))
-            confirmSystemOpenIfNeeded(app)
+            try openRunningCourse("english-mon", in: app)
 
             // A system link must preserve the unsaved draft until the user dismisses it.
             XCTAssertTrue(editor.waitForExistence(timeout: 8))
@@ -2030,15 +2028,22 @@ final class CourseLinkUITests: XCTestCase {
             resume.tap()
             assertSession(app, title: "大学英语", screenshot: "course-now-from-editor-\(suffix)")
             XCTAssertFalse(resume.exists)
-            app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=math-mon")))
-            confirmSystemOpenIfNeeded(app)
+            try openRunningCourse("math-mon", in: app)
             assertSession(app, title: "高等数学", screenshot: "course-now-repeated-\(suffix)")
-            app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=removed-course")))
-            confirmSystemOpenIfNeeded(app)
+            try openRunningCourse("removed-course", in: app)
             XCTAssertTrue(app.staticTexts["课程安排已更新"].waitForExistence(timeout: 15))
             capture(app, name: "course-now-unavailable-\(suffix)")
             app.buttons["查看课表"].tap()
         }
+    }
+
+    /// XCUIApplication.open launches a fresh instance. System delivery must keep the current scene and draft.
+    @MainActor private func openRunningCourse(_ query: String, in app: XCUIApplication) throws {
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let url = try XCTUnwrap(URL(string: "campusschedule://course?id=\(query)"))
+        XCUIDevice.shared.system.open(url)
+        confirmSystemOpenIfNeeded(app)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     }
 
     @MainActor private func assertSession(_ app: XCUIApplication, title: String, screenshot: String) {
