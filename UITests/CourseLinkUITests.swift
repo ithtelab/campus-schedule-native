@@ -2005,11 +2005,31 @@ final class CourseLinkUITests: XCTestCase {
             app.launchArguments = ["-appAppearance", dark ? "dark" : "light"]
             app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SHEET": "course"]
             app.launch()
-            XCTAssertTrue(app.navigationBars["添加课程"].waitForExistence(timeout: 15))
+            let editor = app.navigationBars["添加课程"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 15))
+            let name = app.textFields.firstMatch
+            XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            let original = try XCTUnwrap(name.value as? String)
+            name.tap()
+            name.typeText("42")
+            let draft = try XCTUnwrap(name.value as? String)
+            XCTAssertNotEqual(draft, original)
             capture(app, name: "course-now-editor-before-\(suffix)")
             app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=english-mon")))
             confirmSystemOpenIfNeeded(app)
+
+            // A system link must preserve the unsaved draft until the user dismisses it.
+            XCTAssertTrue(editor.waitForExistence(timeout: 8))
+            XCTAssertEqual(name.value as? String, draft)
+            XCTAssertFalse(app.navigationBars["本次课程"].exists)
+            editor.buttons["取消"].tap()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+            let resume = app.buttons["查看刚才点开的日程"]
+            XCTAssertTrue(resume.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            capture(app, name: "course-now-deferred-\(suffix)")
+            resume.tap()
             assertSession(app, title: "大学英语", screenshot: "course-now-from-editor-\(suffix)")
+            XCTAssertFalse(resume.exists)
             app.open(try XCTUnwrap(URL(string: "campusschedule://course?id=math-mon")))
             confirmSystemOpenIfNeeded(app)
             assertSession(app, title: "高等数学", screenshot: "course-now-repeated-\(suffix)")
