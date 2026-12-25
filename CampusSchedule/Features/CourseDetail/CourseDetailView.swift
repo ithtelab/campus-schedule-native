@@ -244,7 +244,7 @@ struct CourseDetailView: View {
             if !tasksOnly && isTeaching {
                 if let occurrenceID,
                    let adjustment = CourseAdjustment(course: original, occurrenceID: occurrenceID, termID: termID, store: store),
-                   let notice = TeachingChangeNotice(title: original.title, campus: original.teaching?.campus, saved: adjustment) {
+                   let notice = teachingNotice(for: original, adjustment: adjustment) {
                     Section {
                         TeachingChangeNoticeRow(notice: notice)
                     }
@@ -288,6 +288,12 @@ struct CourseDetailView: View {
         .scrollContentBackground(.hidden)
         .background(DesignSystem.inkCanvas)
         .accessibilityIdentifier(systemTarget == nil ? "course.detail" : "course.now")
+    }
+
+    private func teachingNotice(for course: DemoCourse, adjustment: CourseAdjustment) -> TeachingChangeNotice? {
+        let receipt = store.teachingSwapUndo(termID: termID, occurrenceID: adjustment.id)
+        return TeachingChangeNotice(title: course.title, campus: course.teaching?.campus, saved: adjustment,
+                                    beforeSwap: receipt?.review.swap.previousSlot(for: adjustment))
     }
 
     private func teachingActions(for original: DemoCourse, occurrenceID: String?) -> some View {

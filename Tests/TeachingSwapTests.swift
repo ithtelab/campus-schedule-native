@@ -82,6 +82,32 @@ struct TeachingSwapTests {
         #expect(try TeachingChangeNotice(title: "物理", campus: "东校区", saved: adjustment(a)) == nil)
     }
 
+    @Test func reopenedNoticeUsesTheActualSlotBeforeTheSwapEvenAfterAReschedule() throws {
+        let changed = CourseException(courseID: a.courseID, day: at(0), start: at(3, "10:00"),
+                                      end: at(3, "11:35"), room: "C 401")
+        let swap = try preview(b, a, swapRooms: true, records: [changed])
+        let records = try swap.applying(to: [changed])
+        let saved = try adjustment(a, records: records)
+        let reopened = try #require(TeachingChangeNotice(title: "物理", campus: nil, saved: saved,
+                                                         beforeSwap: swap.previousSlot(for: saved)))
+        #expect(reopened == TeachingChangeNotice(title: "物理", campus: nil, before: swap.second.scheduled,
+                                                 after: swap.secondAfter))
+        #expect(reopened.text.contains("C 401") && !reopened.text.contains("A 105"))
+        #expect(try swap.previousSlot(for: adjustment(a, records: [changed])) == nil)
+        #expect(try swap.previousSlot(for: adjustment(b, records: records)) == swap.first.scheduled)
+    }
+
+    @Test func swappingBackToTheSemesterPlanStillHasANoticeForTheLastChange() throws {
+        let moved = try preview(a, b).applying(to: [])
+        let swapBack = try preview(a, b, records: moved)
+        let saved = try adjustment(a, records: swapBack.applying(to: moved))
+        #expect(saved.exception == nil)
+        let notice = try #require(TeachingChangeNotice(title: "物理", campus: nil, saved: saved,
+                                                       beforeSwap: swapBack.previousSlot(for: saved)))
+        #expect(notice.text.contains("14:00–14:45") && notice.text.contains("08:00–09:35"))
+        #expect(TeachingChangeNotice(title: "物理", campus: nil, saved: saved) == nil)
+    }
+
     @Test func aCancellationNoticeUsesTheFinalScheduledSlotAndDoesNotInventAMakeUpLesson() throws {
         let record = CourseException(courseID: a.courseID, day: at(0), cancelled: true,
                                      start: at(3, "10:00"), end: at(3, "11:35"), room: "C 401")

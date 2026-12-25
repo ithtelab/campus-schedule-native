@@ -29,6 +29,18 @@ struct TeachingSwap: Equatable, Codable {
     let secondAfter: CourseAdjustment.Slot
     let swapRooms: Bool
 
+    /// 只在已保存的课次仍与换课结果一致时，才使用换课前实际生效的安排。
+    func previousSlot(for saved: CourseAdjustment) -> CourseAdjustment.Slot? {
+        guard !saved.cancelled else { return nil }
+        if saved.id == first.id, saved.courseID == first.courseID, saved.scheduled == firstAfter {
+            return first.scheduled
+        }
+        if saved.id == second.id, saved.courseID == second.courseID, saved.scheduled == secondAfter {
+            return second.scheduled
+        }
+        return nil
+    }
+
     init(first: CourseAdjustment, second: CourseAdjustment, swapRooms: Bool,
          termStart: Date, totalWeeks: Int, occurrences: [CourseOccurrence], exams: [Exam],
          firstCampus: String = "", secondCampus: String = "") throws {

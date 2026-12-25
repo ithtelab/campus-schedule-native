@@ -19,7 +19,12 @@ struct TeachingChangeNotice: Equatable {
         }
     }
 
-    init?(title: String, campus: String?, saved: CourseAdjustment) {
+    init?(title: String, campus: String?, saved: CourseAdjustment, beforeSwap: CourseAdjustment.Slot? = nil) {
+        // 换回学期原定时段后没有例外记录，但仍然需要通知这次变更。
+        if let beforeSwap, !saved.cancelled {
+            self.init(title: title, campus: campus, before: beforeSwap, after: saved.scheduled)
+            return
+        }
         guard saved.exception != nil else { return nil }
         self.init(title: title, campus: campus,
                   before: saved.cancelled ? saved.scheduled : saved.original,
