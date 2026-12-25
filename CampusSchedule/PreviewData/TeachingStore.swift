@@ -199,7 +199,14 @@ extension PreviewStore {
                 weekday: course.weekday, startPeriod: course.startPeriod, endPeriod: course.endPeriod, weeks: course.weeks),
                 teaching: course.teaching ?? TeachingAssignment(groups: []))
         }
-        let changes = try TeachingImport.changes(for: rows, existing: existing)
+        let current = occurrences(in: termID)
+        let adjusted = TeachingImport.AdjustedLessons(
+            termID: termID, start: before.startDate,
+            periods: before.periods.map { (id: $0.id, start: $0.start, end: $0.end) },
+            assignments: Dictionary(uniqueKeysWithValues: before.courses.compactMap { course in
+                course.teaching.map { (course.id, $0) }
+            }), occurrences: current)
+        let changes = try TeachingImport.changes(for: rows, existing: existing, adjusted: adjusted)
         var after = before
         for change in changes.extensions {
             // Keep the original course ID, teaching assignment, reminders and all linked records.
@@ -218,7 +225,7 @@ extension PreviewStore {
         }
         guard Self.isValid(after) else { throw AcademicEditFailure("部分授课安排不完整，请核对后再导入。") }
         let conflicts: [ScheduleConflict] = changes.isEmpty ? [] : ScheduleConflicts.newOverlaps(
-            before: Self.occurrences(in: before, termID: termID),
+            before: current,
             after: Self.occurrences(in: after, termID: termID), exams: after.exams)
         return TeachingImportPlan(termID: termID, before: before, after: after, changes: changes, conflicts: conflicts)
     }

@@ -2,7 +2,7 @@ import SwiftUI
 
 enum SettingsRoute: Hashable {
     case appearance, role, schedule, exams, milestones
-    case reminders, widgets, data, about
+    case reminders, widgets, assistant, data, about
     case calendarExport, backupHistory
 }
 
@@ -75,6 +75,7 @@ struct SettingsView: View {
                 case "data": path.append(SettingsRoute.data)
                 case "reminders": path.append(SettingsRoute.reminders)
                 case "widgets": path.append(SettingsRoute.widgets)
+                case "assistant": path.append(SettingsRoute.assistant)
                 default: break
                 }
                 #endif
@@ -114,6 +115,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettingsView()
         case .reminders: ReminderSettingsView()
         case .widgets: WidgetGuideView()
+        case .assistant: MCPSettingsView(appearance: $appearance)
         case .data: DataSettingsView()
         case .about: AboutView()
         case .calendarExport: CalendarExportView()
@@ -184,6 +186,8 @@ struct SettingsView: View {
             row("提醒与实时活动", "bell", route: .reminders, id: "settings.reminders")
             separator
             row("桌面与锁屏", "rectangle.grid.2x2", route: .widgets, id: "settings.widgets")
+            separator
+            row("AI 助手", "sparkles", route: .assistant, id: "settings.assistant", value: "MCP")
             separator
             row("数据与同步", "icloud", route: .data, id: "settings.data", value: dataSummary)
         }

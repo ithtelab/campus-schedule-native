@@ -380,6 +380,7 @@ struct ImportView: View {
                     Button("解析并预览", systemImage: "wand.and.stars") { begin(.text(loadedFile)) }
                 }
             }
+            ScheduleTemplateSection(audience: .student)
             Section("可用格式") {
                 Label("同学分享的课间册课表（.kejiance）", systemImage: "person.2")
                 Label("Excel（.xlsx）、CSV 和 TSV 表格", systemImage: "tablecells")
@@ -388,11 +389,13 @@ struct ImportView: View {
             }.font(.subheadline)
             Section {
                 DisclosureGroup("怎样整理一份学生表格？") {
-                    Text("第一行写列名，每门课的每个上课时段占一行。可用「节次」代替「开始节」和「结束节」。周次可写 1-16、1-8周（单）或每周。")
+                    Text("保留第一行列名，每个上课时段占一行。可用「节次」代替「开始节」和「结束节」。周次可写 1-16周、1-8周（单）或每周。")
                     Text("星期用周一到周日，数字星期请在下一步核对起点。教师、地点可以留空。")
+                    Text("导入会添加你选中的课程，不会按名称覆盖已有课程。")
                     Button("复制表头", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = "课程名称\t星期\t开始节\t结束节\t周次\t教师\t地点"
+                        UIPasteboard.general.string = ScheduleTemplate.header(for: .student).joined(separator: "\t")
                     }
+                    .accessibilityIdentifier("student.import.copyHeader")
                 }
             } footer: { Text("从同学分享的文件只添加所选课程。完整备份另行核对，会替换本机数据。") }
         }

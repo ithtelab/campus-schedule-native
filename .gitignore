@@ -19,3 +19,5 @@ ios/*.xcworkspace/
 *.mobileprovision
 *.p8
 *.ipa
+课间册-MCP授权*.json
+/tools/kejiance-mcp/*.json

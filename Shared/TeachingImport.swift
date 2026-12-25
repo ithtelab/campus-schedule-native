@@ -52,16 +52,89 @@ enum TeachingImport {
         let additions: [TeachingImportRow]
         let extensions: [WeekExtension]
         let skipped: Int
+        /// 原表中已由调课或换课覆盖的周次，供预览逐行核对。
+        let matchedAdjustments: [TeachingImportRow]
         var isEmpty: Bool { additions.isEmpty && extensions.isEmpty }
+    }
+
+    /// 调课仍占用原课程的 ID 和备课周次。用实际上课的周、星期和完整时段查重，
+    /// 不把这些临时安排加入可扩展的课程列表，也不改写原课程。
+    struct AdjustedLessons {
+        private struct Slot: Hashable {
+            let week: Int
+            let weekday: Int
+            let first: Int
+            let last: Int
+        }
+
+        private struct Lesson {
+            let title: String
+            let room: String
+            let teaching: TeachingAssignment
+
+            func matches(_ row: TeachingImportRow) -> Bool {
+                guard title == row.course.title, teaching.taskCode == row.teaching.taskCode,
+                      Set(teaching.groups) == Set(row.teaching.groups) else { return false }
+                // 跨校区换教室时，单次地点会写成「西校区 · B205」，原课程校区依旧是东校区。
+                guard room.contains("校区") else {
+                    return room == row.course.room && teaching.campus == row.teaching.campus
+                }
+                let campus = row.teaching.campus
+                if campus.isEmpty { return room == row.course.room }
+                let prefix = campus.contains("校区") ? campus : campus + "校区"
+                if room == row.course.room { return room.hasPrefix(prefix) }
+                var place = row.course.room
+                if place.hasPrefix(campus + " ") {
+                    place = String(place.dropFirst(campus.count)).trimmingCharacters(in: CharacterSet(charactersIn: " ·"))
+                }
+                return room == prefix + " · " + place
+            }
+        }
+
+        private var lessons = [Slot: [Lesson]]()
+
+        init(termID: String, start: Date, periods: [(id: Int, start: String, end: String)],
+             assignments: [String: TeachingAssignment], occurrences: [CourseOccurrence]) {
+            let calendar = ScheduleRules.calendar
+            for item in occurrences where item.termID == termID && item.isTeaching == true && item.wasRescheduled {
+                guard let assignment = assignments[item.courseID], !assignment.groups.isEmpty,
+                      item.start < item.end, calendar.isDate(item.start, inSameDayAs: item.end),
+                      let first = periods.first(where: { ScheduleRules.date(day: item.start, time: $0.start) == item.start }),
+                      let last = periods.first(where: { ScheduleRules.date(day: item.end, time: $0.end) == item.end }),
+                      first.id <= last.id else { continue }
+                let slot = Slot(week: ScheduleRules.week(on: item.start, semesterStart: start),
+                                weekday: (calendar.component(.weekday, from: item.start) + 5) % 7,
+                                first: first.id, last: last.id)
+                lessons[slot, default: []].append(Lesson(title: item.title, room: item.room, teaching: assignment))
+            }
+        }
+
+        func coveredWeeks(for row: TeachingImportRow) -> Set<Int> {
+            let course = row.course
+            return course.weeks.filter { week in
+                let slot = Slot(week: week, weekday: course.weekday, first: course.startPeriod, last: course.endPeriod)
+                return lessons[slot]?.contains(where: { $0.matches(row) }) == true
+            }
+        }
     }
 
     /// Match against the proposed timetable as well as saved courses. Only a
     /// strict superset may extend one unambiguous existing lesson. Its position
     /// identifies the course whose ID, notes and exceptions must survive.
-    static func changes(for rows: [TeachingImportRow], existing: [TeachingImportRow]) throws -> Changes {
+    static func changes(for rows: [TeachingImportRow], existing: [TeachingImportRow],
+                        adjusted: AdjustedLessons? = nil) throws -> Changes {
         var proposed = existing
-        for row in rows {
-            let entry = row.course
+        var matchedAdjustments = [TeachingImportRow]()
+        for input in rows {
+            var entry = input.course
+            if let weeks = adjusted?.coveredWeeks(for: input), !weeks.isEmpty {
+                var matched = input.course
+                matched.weeks = weeks
+                matchedAdjustments.append(TeachingImportRow(course: matched, teaching: input.teaching, line: input.line))
+                entry.weeks.subtract(weeks)
+                if entry.weeks.isEmpty { continue }
+            }
+            let row = TeachingImportRow(course: entry, teaching: input.teaching, line: input.line)
             let info = row.teaching
             let groups = Set(info.groups)
             let peers = proposed.indices.filter { index in
@@ -94,13 +167,13 @@ enum TeachingImport {
                 throw Issue("「\(entry.title)」对应多条授课安排。请分别补齐各条安排的周次，以保留各自的备课记录。", line: row.line)
             }
             let old = proposed[index]
-            guard old.course.weeks.isSubset(of: entry.weeks) else {
+            guard old.course.weeks.isSubset(of: input.course.weeks) else {
                 let prior = old.line.map { "第 \($0) 行" } ?? "已有授课安排"
                 let overlap = old.course.weeks.intersection(entry.weeks).sorted().map(String.init).joined(separator: "、")
                 throw Issue("「\(entry.title)」与\(prior)的第 \(overlap) 周重复。若要增加周次，请填入包含原有周次的完整安排。", line: row.line)
             }
             var course = old.course
-            course.weeks = entry.weeks
+            course.weeks.formUnion(entry.weeks)
             proposed[index] = TeachingImportRow(course: course, teaching: old.teaching, line: row.line)
         }
         let additions = Array(proposed.dropFirst(existing.count))
@@ -110,7 +183,7 @@ enum TeachingImport {
             return WeekExtension(index: index, originalWeeks: weeks, row: proposed[index])
         }
         return Changes(additions: additions, extensions: extensions,
-                       skipped: rows.count - additions.count - extensions.count)
+                       skipped: rows.count - additions.count - extensions.count, matchedAdjustments: matchedAdjustments)
     }
 
     private enum Column: String, CaseIterable {
@@ -167,6 +240,9 @@ enum TeachingImport {
         let source = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
         let rows = try records(source)
         guard let first = rows.first else { throw Issue("请先选取文件或粘贴授课安排。") }
+        if ScheduleTemplate.recognizesHeader(first.fields, for: .student) {
+            throw Issue("这是学生课表。请切换到「我上课」导入，或填写包含教学班的授课模板。")
+        }
         let header = first.fields.map(Column.matching)
         let hasHeader = header.compactMap { $0 }.count >= 2
         let columns: [Column]

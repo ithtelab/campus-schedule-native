@@ -73,6 +73,13 @@ if [[ "${CAMPUS_UI_FOCUS:-full}" =~ ^(full|week-ink|course-links)$ ]]; then
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testScheduleSharePreviewsOnlySelectedCourseAndKeepsLocalDetails
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testFreeTimePreviewIncludesOnlyChosenGap
     -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testPastedCSVMapsTitleAndEditsOneDraftWithoutSavingCourses
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testStudentTemplateSaveAndShareFollowSelectedFormat
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTeacherTemplateSaveAndSharePreserveImportDraft
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAssistantDefaultsToReadOnlyAndForgetsApproval
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testAssistantLoopbackListsToolsAndStopsInBackground
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testStudentAdjustmentDoesNotOfferTeachingSwap
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTeacherSwapPreviewsBothLessonsThenCancelsCommitsAndUndoes
+    -only-testing:CampusCourseLinkUITests/CourseLinkUITests/testTeacherRescheduleRequiresConfirmationAndPreservesNextWeek
   )
 fi
 

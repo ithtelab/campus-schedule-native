@@ -17,6 +17,34 @@ struct StudentImportRouterTests {
         return result
     }
 
+    @Test func templateRoutingGuidesEmptyWrongRoleAndMisplacedAssistantFiles() throws {
+        func verifyError(_ text: String, contains detail: String) {
+            do {
+                _ = try StudentImportRouter.route(text, term: term)
+                Issue.record("文件不应进入学生导入预览")
+            } catch {
+                #expect(error.localizedDescription.contains(detail))
+            }
+        }
+        for format in ScheduleTemplate.Format.allCases {
+            func file(_ role: ScheduleTemplate.Audience, _ rows: [[String]] = []) throws -> String {
+                let data = try ScheduleTemplate.data(for: role, format: format, rows: rows)
+                if format == .xlsx { return try #require(SchoolWorkbook.read(data).first).tsv }
+                return String(decoding: data, as: UTF8.self)
+            }
+            verifyError(try file(.student), contains: "第二行")
+            verifyError(try file(.teacher, [["几何", "一班", "周三", "1", "2", "1-8", "B205"]]), contains: "我授课")
+            let text = try file(.student, [["几何", "周三", "1", "2", "1-8"]])
+            guard case let .columns(table) = try StudentImportRouter.route(text, term: term) else {
+                Issue.record("填写后的模板应进入列核对")
+                continue
+            }
+            let result = try table.parse(mapping: table.suggestedMapping, totalWeeks: 8)
+            #expect(result.courses.first?.title == "几何" && result.courses.first?.weekday == 2)
+        }
+        verifyError(#"{"format":"kejiance.mcp.proposal.v1","changes":{"weekDays":7}}"#, contains: "AI 助手")
+    }
+
     @Test func pastedAndFileTextUseTheSameGridWithBlanks() throws {
         let line = "高数 陈老师 A302 1-8周 （单）"
         let normal = try rows("周二 第1-2节 \(line)")
@@ -26,6 +54,28 @@ struct StudentImportRouterTests {
             let raw = "\u{feff}节次§周一§周二§周三\n1-2§§\(line)§".replacingOccurrences(of: "§", with: separator)
             let parsed = try rows(raw)
             #expect(parsed.courses == normal.courses)
+        }
+    }
+
+    @Test func templatesWithUnusedColumnsRemovedStillRouteToTheCorrectRole() throws {
+        let teacher = "教学班,课程名称,星期,开始节,结束节,周次,地点\n甲班,数学,周三,1,2,1-8,B205"
+        #expect(throws: StudentImportRouter.Problem.self) {
+            try StudentImportRouter.route(teacher, term: term)
+        }
+        #expect(try TeachingImport.parse(teacher, totalWeeks: 8, periodCount: 2).first?.teaching.groups == ["甲班"])
+        let student = "课程名称,星期,开始节,结束节,周次\n数学,周三,1,2,1-8"
+        do {
+            _ = try TeachingImport.parse(student, totalWeeks: 8, periodCount: 2)
+            Issue.record("学生模板不能当作授课安排")
+        } catch { #expect(error.localizedDescription.contains("我上课")) }
+        guard case .columns = try StudentImportRouter.route(student, term: term) else {
+            Issue.record("应允许学生表省略教师和地点")
+            return
+        }
+        let extra = "教学班,课程名称,星期,开始节,结束节,周次,地点,课程性质\n甲班,数学,周三,1,2,1-8,B205,必修"
+        guard case .columns = try StudentImportRouter.route(extra, term: term) else {
+            Issue.record("保留学校自定义列的表格仍应进入手动映射")
+            return
         }
     }
 

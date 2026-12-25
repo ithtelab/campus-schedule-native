@@ -145,8 +145,46 @@ import Foundation
         checkInitialCalendar(check)
         await AcademicReliabilitySmoke.run(check)
         TeachingReliabilitySmoke.run(check)
+        checkAssistant(check)
         TodayAgendaSmoke.run(check)
         return failures.isEmpty ? "PASS: import identities, calendar drafts, role isolation, restore, WebKit extraction, academic replay, room updates, undo, expired sessions and read protection" : "FAIL: " + failures.joined(separator: ", ")
+    }
+
+    private static func checkAssistant(_ check: (Bool, String) -> Void) {
+        let assistant = MCPAssistant()
+        let store = PreviewStore(testingInMemory: true)
+        defer { assistant.stop() }
+        do {
+            store.reminderPreview = false
+            store.endReminder = false
+            store.reminderMinutes = 10
+            store.endLead = 0
+            let originalContent = store.termContents
+            let base: MCPPreferences = ["reminderMinutes": .number(10), "endReminderMinutes": .number(0)]
+            assistant.start(.desktop, current: base, display: false, reminders: true, writable: true)
+            guard let grant = assistant.session?.grant else { return check(false, "assistant did not start") }
+            check(assistant.port == nil && grant.settings == base, "desktop has no listener or additional preferences")
+            let request: [String: Any] = ["format": "kejiance.mcp.proposal.v1", "sessionID": grant.sessionID,
+                                         "changes": ["reminderMinutes": 15, "endReminderMinutes": 3]]
+            let file = try JSONSerialization.data(withJSONObject: request)
+            assistant.updateActivity(active: false, inBackground: true)
+            assistant.updateActivity(active: true, inBackground: false)
+            assistant.review(file)
+            check(assistant.pending.count == 2 && store.reminderMinutes == 10 && store.endLead == 0, "preview has no edits")
+            let approved = try assistant.approve(current: base)
+            try MCPSettingsChange.commit(approved, current: base, saveReminders: store.saveAssistantReminderTimes) { _ in
+                check(false, "unauthorized display update")
+            }
+            check(store.reminderMinutes == 15 && store.endLead == 3 && !store.reminderPreview && !store.endReminder,
+                  "assistant edits only reminder times")
+            assistant.review(file)
+            check(assistant.session == nil && assistant.pending.isEmpty, "assistant approval is single use")
+            let edited: MCPPreferences = ["reminderMinutes": .number(15), "endReminderMinutes": .number(3)]
+            try MCPSettingsChange.commit(approved.map(\.reversed), current: edited,
+                                         saveReminders: store.saveAssistantReminderTimes) { _ in check(false, "undo scope") }
+            check(store.reminderMinutes == 10 && store.endLead == 0 && store.termContents == originalContent,
+                  "undo assistant without changing timetable")
+        } catch { check(false, "desktop assistant verification failed") }
     }
 
     private static func checkInitialCalendar(_ check: (Bool, String) -> Void) {

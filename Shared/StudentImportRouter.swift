@@ -39,6 +39,9 @@ enum StudentImportRouter {
             let root = try? JSONSerialization.jsonObject(with: data)
             isJSON = root != nil
             if let dictionary = root as? [String: Any] {
+                if let format = dictionary["format"] as? String, format.hasPrefix("kejiance.mcp.") {
+                    throw Problem("这是 AI 助手的文件。请到「设置 → AI 助手」使用，课表未改动。")
+                }
                 if dictionary["format"] as? String == ClassmateSchedule.identifier {
                     return .schedule(try ClassmateSchedule.read(data))
                 }
@@ -56,7 +59,16 @@ enum StudentImportRouter {
             throw Problem("没有找到可导入的课表，请打开本学期的课程表后再试。")
         }
         if let known = ShareCodeParser.parse(text, totalWeeks: term.totalWeeks) { return .courses(known) }
-        if let table = try StudentTableImport.inspect(text) { return .columns(table) }
+        if let table = try StudentTableImport.inspect(text) {
+            let header = table.rows.first?.cells ?? []
+            if ScheduleTemplate.recognizesHeader(header, for: .teacher) {
+                throw Problem("这是授课模板。请切换到「我授课」导入，或改用学生课表模板。")
+            }
+            if table.rows.count == 1, ScheduleTemplate.recognizesHeader(header, for: .student) {
+                throw Problem("模板只有表头。请从第二行开始填写课程，保存后重新导入。")
+            }
+            return .columns(table)
+        }
         if text.contains("\t") {
             let grid = TimetableTextParser.parseTSV(text, totalWeeks: term.totalWeeks)
             if !grid.courses.isEmpty || !grid.warnings.isEmpty { return .courses(grid) }

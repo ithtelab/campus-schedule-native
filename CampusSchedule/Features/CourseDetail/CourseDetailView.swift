@@ -8,6 +8,7 @@ struct CourseDetailView: View {
     var systemTarget: CourseDeepLink.Target? = nil
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editor: Editor?
     @State private var pinnedOccurrenceID: String?
     @State private var pendingDeletion: Removal?
@@ -17,7 +18,7 @@ struct CourseDetailView: View {
     @State private var teachingSaveCount = 0
 
     private enum Editor: Identifiable, Hashable {
-        case series, exception(String?), makeup
+        case series, exception(String?, term: String, swap: Bool = false), makeup
         var id: Self { self }
     }
 
@@ -115,8 +116,15 @@ struct CourseDetailView: View {
                 if let original {
                     switch route {
                     case .series: CourseEditorView(editing: original, targetTermID: termID)
-                    case .exception(let occurrenceID):
-                        CourseExceptionView(course: original, termID: termID, initialOccurrenceID: occurrenceID)
+                    case .exception(let occurrenceID, let requestedTerm, let swap):
+                        if requestedTerm == termID {
+                            CourseExceptionView(course: original, termID: requestedTerm,
+                                                initialOccurrenceID: occurrenceID, swapFirst: swap,
+                                                isTeaching: isTeaching)
+                        } else {
+                            ContentUnavailableView("学期已切换", systemImage: "calendar.badge.exclamationmark",
+                                                   description: Text("请返回课表重新选择要调整的课次。"))
+                        }
                     case .makeup: CourseEditorView(template: original, targetTermID: termID)
                     }
                 } else {
@@ -188,9 +196,9 @@ struct CourseDetailView: View {
                                 title(original)
                                 Label("本次已停课", systemImage: "calendar.badge.minus")
                                     .font(.headline)
-                                Text(cancelled.scheduled.summary).monospacedDigit()
+                                Text(cancelled.scheduled.summary(for: original.teaching)).monospacedDigit()
                                 if cancelled.scheduled != cancelled.original {
-                                    Text("原定 \(cancelled.original.summary)")
+                                    Text("原定 \(cancelled.original.summary(for: original.teaching))")
                                         .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                                 }
                             }
@@ -198,15 +206,19 @@ struct CourseDetailView: View {
                             .padding(18)
                             .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23))
                         }
-                        CourseSessionActions(cancelled: cancelled != nil, onAdjust: {
-                            editor = .exception(occurrenceID)
-                        }, onAddTask: {
-                            editingTask = CourseTask(courseID: original.id)
-                        })
-                        .disabled(store.storageReadOnly)
+                        if isTeaching && cancelled == nil {
+                            teachingActions(for: original, occurrenceID: occurrenceID)
+                        } else {
+                            CourseSessionActions(cancelled: cancelled != nil, onAdjust: {
+                                editor = .exception(occurrenceID, term: termID)
+                            }, onAddTask: {
+                                editingTask = CourseTask(courseID: original.id)
+                            })
+                            .disabled(store.storageReadOnly)
+                        }
                         if systemTarget == nil && cancelled == nil {
                             FirstUseNote(.lesson, isTeaching
-                                ? "每次授课都能单独记备课。「改本次」只影响这一次授课。"
+                                ? "调课只改这一次，换课和另一节互换时段。备课记录跟着原课次走。"
                                 : "点「改本次」可以换教室、调课或停课，其他周照常。")
                         }
                     }
@@ -219,6 +231,7 @@ struct CourseDetailView: View {
                         title(original)
                         Divider()
                         seriesInfo(original)
+                        if isTeaching { teachingActions(for: original, occurrenceID: nil) }
                     }
                     .padding(18)
                     .background(DesignSystem.inkCard, in: .rect(cornerRadius: 23))
@@ -229,6 +242,14 @@ struct CourseDetailView: View {
             .listRowSeparator(.hidden)
 
             if !tasksOnly && isTeaching {
+                if let occurrenceID,
+                   let adjustment = CourseAdjustment(course: original, occurrenceID: occurrenceID, termID: termID, store: store),
+                   let notice = TeachingChangeNotice(title: original.title, campus: original.teaching?.campus, saved: adjustment) {
+                    Section {
+                        TeachingChangeNoticeRow(notice: notice)
+                    }
+                    .listRowBackground(DesignSystem.inkCard)
+                }
                 TeachingJournalSection(course: original, termID: termID,
                                        occurrenceID: selected?.id ?? target?.occurrenceID,
                                        editor: $teachingEditor)
@@ -249,7 +270,7 @@ struct CourseDetailView: View {
                         let hasChanges = store.termContents[termID]?.exceptions.contains { $0.courseID == original.id } == true
                         Button(hasChanges ? "调课与停课记录" : "选择课次调整",
                                systemImage: hasChanges ? "clock.arrow.circlepath" : "calendar.badge.clock") {
-                            editor = .exception(nil)
+                            editor = .exception(nil, term: termID)
                         }
                         .accessibilityIdentifier("course.adjustment.history")
                         Button("编辑整门课程", systemImage: "pencil") { editor = .series }
@@ -267,6 +288,47 @@ struct CourseDetailView: View {
         .scrollContentBackground(.hidden)
         .background(DesignSystem.inkCanvas)
         .accessibilityIdentifier(systemTarget == nil ? "course.detail" : "course.now")
+    }
+
+    private func teachingActions(for original: DemoCourse, occurrenceID: String?) -> some View {
+        let layout = typeSize >= .xLarge
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        let canSwap = termID == store.activeTermID
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
+                Button { editor = .exception(occurrenceID, term: termID) } label: {
+                    Label("调课", systemImage: "calendar.badge.clock")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityHint("单独修改这一次的上课时间、教室或停课")
+                .accessibilityIdentifier("course.adjustment.open")
+                Button { editor = .exception(occurrenceID, term: termID, swap: true) } label: {
+                    Label("换课", systemImage: "arrow.left.arrow.right")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .disabled(!canSwap)
+                .accessibilityHint("在同一学期选择另一节课，互换两次授课的时段")
+                .accessibilityIdentifier("teacher.swap.open")
+                if occurrenceID != nil {
+                    Button { editingTask = CourseTask(courseID: original.id) } label: {
+                        Label("加待办", systemImage: "plus.circle")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("course-task.add")
+                }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.roundedRectangle(radius: 15))
+            .tint(DesignSystem.inkTitle)
+            .font(.subheadline.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(store.storageReadOnly)
+            if !canSwap {
+                Text("请先切换到这门课所在的授课学期再换课。")
+                    .font(.footnote).foregroundStyle(DesignSystem.inkNote)
+            }
+        }
     }
 
     private func title(_ course: DemoCourse) -> some View {
@@ -347,7 +409,7 @@ struct CourseDetailView: View {
         Menu {
             Section {
                 Button("单次停课或调课", systemImage: "calendar.badge.clock") {
-                    editor = .exception(selected?.id ?? target?.occurrenceID)
+                    editor = .exception(selected?.id ?? target?.occurrenceID, term: termID)
                 }
                 Button("添加一次补课", systemImage: "calendar.badge.plus") { editor = .makeup }
                 if systemTarget != nil {

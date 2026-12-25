@@ -15,6 +15,7 @@ import Foundation
         do { try checkRestoreConfirmation(check) } catch { check(false, "settings backup confirmation") }
         do { try checkImport(check) } catch { check(false, "teaching template preview or commit") }
         checkJournal(check)
+        do { try checkTeachingSwap(check) } catch { check(false, "teaching swap or undo: \(error.localizedDescription)") }
         do { try checkProjections(check) } catch { check(false, "teaching widget projection") }
     }
 
@@ -412,6 +413,82 @@ import Foundation
         check(store.saveTeachingRecord(last, replacing: nil, in: id) && store.deleteCourse(course.id, termID: id)
               && store.termContents[id]?.teachingRecords.isEmpty == true && store.courses(in: student).count == 1,
               "deleting a teaching course clears its notes without deleting the student course")
+    }
+
+    private static func checkTeachingSwap(_ check: Check) throws {
+        let store = fixture(), id = store.activeTermID
+        guard let a = store.courses.first, let studentID = store.terms(for: .student).first?.id,
+              let student = store.termContents[studentID] else { return check(false, "teaching swap fixture") }
+        var b = DemoCourse(id: "other:math", title: a.title, room: "B205", teacher: a.teacher, weekday: 2,
+                           startPeriod: 3, endPeriod: 4, startTime: "10:00", endTime: "11:35",
+                           color: .blue, weeks: [8, 9])
+        b.teaching = TeachingAssignment(groups: ["另一班"], campus: "西校区")
+        store.courses.append(b)
+        let prior = CourseException(courseID: a.id, day: store.date(week: 8), room: "A308")
+        store.exceptions = [prior]
+        let secondDay = store.date(week: 9, day: 2)
+        let other = CourseException(courseID: b.id, day: secondDay)
+        guard let first = CourseAdjustment(course: a, occurrenceID: prior.occurrenceID, termID: id, store: store),
+              let second = CourseAdjustment(course: b, occurrenceID: other.occurrenceID, termID: id, store: store) else {
+            return check(false, "teaching swap dated lessons")
+        }
+        let initial = store.termContents
+        let review = try store.reviewTeachingSwap(termID: id, first: first, second: second, swapRooms: true)
+        check(store.termContents == initial && review.firstCourse.teaching != review.secondCourse.teaching,
+              "review is nonmutating and distinguishes classes with identical subject names")
+        store.termContents[id]?.courses[1].teaching = TeachingAssignment(groups: ["新班"])
+        check((try? store.commitTeachingSwap(review)) == nil && store.exceptions == [prior],
+              "stale teaching group cannot silently replace an approved swap")
+        store.termContents = initial
+        store.exams = [Exam(id: "late-exam", courseTitle: "统考", date: secondDay,
+                            startTime: "10:15", endTime: "11:00")]
+        check((try? store.commitTeachingSwap(review)) == nil && store.exceptions == [prior],
+              "exam inserted after review blocks both sides")
+        store.exams = []
+        check(store.switchRole(.student) && (try? store.commitTeachingSwap(review)) == nil
+              && store.termContents == initial && store.switchRole(.teacher), "student cannot apply teaching swap")
+        let note = TeachingRecord(courseID: a.id, week: 8, topic: "函数", grading: "已批改")
+        check(store.saveTeachingRecord(note, replacing: nil, in: id), "record teaching notes before saving")
+        let undo = try store.commitTeachingSwap(review)
+        guard let moved = store.occurrences.first(where: { $0.id == first.id }),
+              let partner = store.occurrences.first(where: { $0.id == second.id }) else {
+            return check(false, "both swapped lessons visible")
+        }
+        check(moved.start == second.scheduled.start && moved.room == "西校区 · B205"
+              && partner.start == first.scheduled.start && partner.room == "private-campus校区 · A308"
+              && store.originalWeek(for: moved, in: id) == 8 && store.originalWeek(for: partner, in: id) == 9
+              && store.teachingRecord(courseID: a.id, week: 8, in: id) == note && store.termContents[studentID] == student
+              && store.occurrences.count == 4 && store.exceptions.count == 2,
+              "both directions saved, with original notes, groups, other weeks and student term intact")
+        let reopened = try store.restartedForTesting()
+        check(!reopened.storageReadOnly && reopened.termContents == store.termContents
+              && reopened.occurrences == store.occurrences, "swapped times and rooms survive reopening")
+        reopened.courses[0].remindersEnabled = false
+        let changedPreferences = try reopened.restartedForTesting()
+        guard let recovered = changedPreferences.teachingSwapUndo(termID: id, occurrenceID: second.id) else {
+            return check(false, "open either lesson after relaunch to undo a swap")
+        }
+        check(recovered == undo && changedPreferences.teachingSwapUndo(termID: id, occurrenceID: first.id) == recovered,
+              "the same pair is available from both sides after relaunch")
+        try changedPreferences.undoTeachingSwap(recovered)
+        let restored = try changedPreferences.restartedForTesting()
+        check(restored.exceptions == [prior] && restored.teachingSwapUndos.isEmpty && !restored.courses[0].remindersEnabled
+              && restored.teachingRecord(courseID: a.id, week: 8, in: id) == note,
+              "undo after relaunch restores both original schedules and the earlier classroom change")
+        reopened.exceptions[0].room = "后来更换的教室"
+        let edited = reopened.termContents
+        check((try? reopened.undoTeachingSwap(undo)) == nil && reopened.termContents == edited
+              && reopened.teachingSwapUndo(termID: id, occurrenceID: second.id) == nil,
+              "undo must not overwrite a later classroom change")
+        let unrelated = CourseException(courseID: b.id, day: store.date(week: 8, day: 2), cancelled: true)
+        store.exceptions.append(unrelated)
+        let task = CourseTask(courseID: b.id, title: "准备课堂材料", due: secondDay)
+        check(store.updateCourseTask(task, termID: id), "create a task after swapping")
+        try store.undoTeachingSwap(undo)
+        check(store.exceptions == [prior, unrelated] && store.courseTasks == [task]
+              && store.teachingRecord(courseID: a.id, week: 8, in: id) == note
+              && store.termContents[studentID] == student && (try? store.undoTeachingSwap(undo)) == nil,
+              "undo only the selected lessons, preserve prior changes, later tasks and other exceptions")
     }
 
     private static func checkProjections(_ check: Check) throws {

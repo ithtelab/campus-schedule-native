@@ -5,19 +5,6 @@ extension TeachingAssignment {
     var weekCaption: String { CourseDisplay.details([groupLabel, weekTask]) }
 }
 
-extension CourseDisplay {
-    /// 单次调课可能已把新校区写进地点，此时不能再拼上原校区。
-    static func weekCampus(_ teaching: TeachingAssignment?, room: String) -> String? {
-        guard let campus = teaching?.campus, !campus.isEmpty,
-              !room.contains(campus), !room.contains("校区") else { return nil }
-        return campus
-    }
-
-    static func weekLocation(_ room: String, teaching: TeachingAssignment?) -> String {
-        details([weekCampus(teaching, room: room), room])
-    }
-}
-
 struct WeekScheduleView: View {
     @Environment(PreviewStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize

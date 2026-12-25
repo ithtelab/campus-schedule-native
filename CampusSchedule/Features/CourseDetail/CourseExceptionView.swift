@@ -20,6 +20,8 @@ struct CourseExceptionView: View {
     let course: DemoCourse
     let termID: String
     let initialOccurrenceID: String?
+    let swapFirst: Bool
+    let isTeaching: Bool
     @Environment(PreviewStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -29,13 +31,12 @@ struct CourseExceptionView: View {
                 if let initialOccurrenceID {
                     editor(for: initialOccurrenceID)
                 } else {
-                    selection
+                    selection.navigationTitle("选择课次")
                 }
             }
-            .navigationTitle(initialOccurrenceID == nil ? "选择课次" : "单次调整")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(swapFirst ? "关闭" : "取消") { dismiss() } }
             }
         }
         .environment(\.timeZone, ScheduleRules.calendar.timeZone)
@@ -44,19 +45,31 @@ struct CourseExceptionView: View {
 
     @ViewBuilder private func editor(for id: String) -> some View {
         if let lesson = CourseAdjustment(course: course, occurrenceID: id, termID: termID, store: store) {
-            CourseAdjustmentForm(course: course, termID: termID, lesson: lesson) { dismiss() }
-                .id(id)
+            if !swapFirst {
+                CourseAdjustmentForm(course: course, termID: termID, lesson: lesson, isTeaching: isTeaching) { dismiss() }
+                    .id(id)
+                    .navigationTitle("单次调整")
+            } else if isTeaching && !lesson.cancelled && store.activeTermID == termID {
+                TeachingSwapView(course: course, termID: termID, lesson: lesson) { dismiss() }
+                    .id(id)
+            } else {
+                ContentUnavailableView("无法换课", systemImage: "calendar.badge.exclamationmark",
+                                       description: Text("请在当前授课学期选择一次未停课的安排。"))
+                    .navigationTitle("换课")
+            }
         } else {
             ContentUnavailableView("本次安排已更新", systemImage: "calendar.badge.exclamationmark",
                                    description: Text("请返回课表核对这一次课的最新安排。"))
+                .navigationTitle(swapFirst ? "换课" : "单次调整")
         }
     }
 
     /// 只有从整门课或记录入口进入时才显示选择列表。停课不在课表中，须单独列出。
     private var selection: some View {
-        let changes = (store.termContents[termID]?.exceptions ?? [])
+        let changes = CourseAdjustment.effectiveExceptions(store.termContents[termID]?.exceptions ?? [])
             .filter { $0.courseID == course.id }
             .compactMap { CourseAdjustment(course: course, occurrenceID: $0.occurrenceID, termID: termID, store: store) }
+            .filter { !swapFirst || (!$0.cancelled && $0.scheduled.end > store.now) }
             .sorted { $0.scheduled.start < $1.scheduled.start }
         let adjusted = Set(changes.map(\.id))
         let upcoming = store.occurrences(in: termID).filter {
@@ -64,20 +77,20 @@ struct CourseExceptionView: View {
         }
         return List {
             if !changes.isEmpty {
-                Section("调课与停课记录") {
+                Section(swapFirst ? "已调课的课次" : "调课与停课记录") {
                     ForEach(changes) { lesson in
                         NavigationLink(value: lesson.occurrenceID) {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(lesson.cancelled ? "已停课" : "已调课").font(.headline)
-                                Text(lesson.scheduled.summary).monospacedDigit()
+                                Text(lesson.scheduled.summary(for: course.teaching)).monospacedDigit()
                                 if lesson.scheduled != lesson.original {
-                                    Text("原定 \(lesson.original.summary)")
+                                    Text("原定 \(lesson.original.summary(for: course.teaching))")
                                         .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
                                 }
                             }
                             .fixedSize(horizontal: false, vertical: true)
                         }
-                        .accessibilityHint("查看恢复和改期选项")
+                        .accessibilityHint(swapFirst ? "选择要互换的另一节课" : "查看恢复和改期选项")
                     }
                 }
             }
@@ -85,7 +98,7 @@ struct CourseExceptionView: View {
                 Section("按原计划上课") {
                     ForEach(upcoming) { item in
                         NavigationLink(value: item.id) {
-                            Text(CourseAdjustment.Slot(start: item.start, end: item.end, room: item.room).summary)
+                            Text(CourseAdjustment.Slot(start: item.start, end: item.end, room: item.room).summary(for: course.teaching))
                                 .monospacedDigit().fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -98,7 +111,7 @@ struct CourseExceptionView: View {
             }
         }
         .navigationDestination(for: String.self) { id in
-            editor(for: id).navigationTitle("单次调整").navigationBarTitleDisplayMode(.inline)
+            editor(for: id).navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -111,6 +124,7 @@ private struct CourseAdjustmentForm: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var course: DemoCourse
     @State private var loaded: CourseAdjustment
+    @State private var isTeaching: Bool
     @State private var mode: Mode
     @State private var start: Date
     @State private var end: Date
@@ -130,11 +144,17 @@ private struct CourseAdjustmentForm: View {
         let term: PreviewStore.TermContent
         let change: CourseAdjustment.Change
         let conflicts: [CourseAdjustment.Conflict]
-        var title: String { change.action == .cancel ? "确认本次停课？" : "与考试时间重叠" }
+        var title: String {
+            if change.action == .cancel { return "确认本次停课？" }
+            if !conflicts.isEmpty { return "与考试时间重叠" }
+            return change.action == .reschedule ? "确认本次调课？" : "确认恢复这次课？"
+        }
     }
 
-    init(course: DemoCourse, termID: String, lesson: CourseAdjustment, onSaved: @escaping () -> Void) {
+    init(course: DemoCourse, termID: String, lesson: CourseAdjustment, isTeaching: Bool,
+         onSaved: @escaping () -> Void) {
         _course = State(initialValue: course)
+        _isTeaching = State(initialValue: isTeaching)
         self.termID = termID
         self.lesson = lesson
         self.onSaved = onSaved
@@ -144,6 +164,19 @@ private struct CourseAdjustmentForm: View {
         _start = State(initialValue: lesson.scheduled.start)
         _end = State(initialValue: lesson.scheduled.end)
         _room = State(initialValue: CourseDisplay.room(lesson.scheduled.room) ?? "")
+    }
+
+    private var teachingGroup: String {
+        course.teaching?.groupLabel ?? ""
+    }
+
+    private var teachingWarning: String? {
+        guard isTeaching else { return nil }
+        if store.storageReadOnly { return "本机数据已受保护，请先到「数据与同步」查看。" }
+        if store.pendingCloudConflict != nil || store.needsCloudRestoreUploadConfirmation {
+            return "请先到「数据与同步」核对 iCloud 中的课表，再调整授课安排。"
+        }
+        return nil
     }
 
     private var modes: [Mode] {
@@ -173,7 +206,9 @@ private struct CourseAdjustmentForm: View {
     }
 
     private func validationMessage(_ change: CourseAdjustment.Change?) -> String? {
+        if let teachingWarning { return teachingWarning }
         guard lesson == loaded, store.course(withID: course.id, in: termID) == course,
+              (store.termContents[termID]?.role == .teacher) == isTeaching,
               let term = store.allTerms.first(where: { $0.id == termID }) else {
             return "这次课的安排已变化，请重新打开后核对。"
         }
@@ -199,12 +234,22 @@ private struct CourseAdjustmentForm: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(course.title).font(.headline)
+                    if isTeaching && !teachingGroup.isEmpty {
+                        Text(teachingGroup).font(.subheadline.weight(.medium))
+                            .accessibilityIdentifier("teacher.adjustment.group")
+                    }
                     Text(lesson.cancelled ? "本次已停课" : (mode == .cancel ? "将停课的时间和地点" : "本次安排"))
                         .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
-                    Text(lesson.scheduled.summary).monospacedDigit().fontWeight(.medium)
+                    Text(lesson.scheduled.summary(for: course.teaching)).monospacedDigit().fontWeight(.medium)
                         .accessibilityIdentifier("course.adjustment.actual")
                     if lesson.scheduled != lesson.original && mode != .restore {
-                        Text("原定 \(lesson.original.summary)").font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                        Text("原定 \(lesson.original.summary(for: course.teaching))").font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                    }
+                    if isTeaching, mode == .reschedule, warning == nil, let change {
+                        Divider().padding(.vertical, 3)
+                        Text("调整后").font(.subheadline).foregroundStyle(DesignSystem.inkNote)
+                        Text(change.slot.summary(for: course.teaching)).monospacedDigit().fontWeight(.semibold)
+                            .accessibilityIdentifier("teacher.adjustment.preview")
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -219,14 +264,17 @@ private struct CourseAdjustmentForm: View {
                 case .reschedule:
                     dateField("开始时间", selection: newStart)
                     dateField("结束时间", selection: $end)
+                    if isTeaching && !store.periods(in: termID).isEmpty {
+                        periodOptions(store.periods(in: termID))
+                    }
                     TextField("新的教室", text: $room)
                         .accessibilityLabel("新的教室")
                         .accessibilityIdentifier("course.adjustment.room")
                 case .restore:
-                    Text("恢复至 \(lesson.original.summary)").monospacedDigit()
+                    Text("恢复至 \(lesson.original.summary(for: course.teaching))").monospacedDigit()
                         .accessibilityIdentifier("course.adjustment.restore")
                 case .resume:
-                    Text("恢复至 \(lesson.scheduled.summary)").monospacedDigit()
+                    Text("恢复至 \(lesson.scheduled.summary(for: course.teaching))").monospacedDigit()
                         .accessibilityIdentifier("course.adjustment.resume")
                 case .cancel:
                     Text("只停这一次课，其他周照常。可在课程详情的「调课与停课记录」中恢复。")
@@ -240,6 +288,25 @@ private struct CourseAdjustmentForm: View {
             }
             if !conflicts.isEmpty {
                 conflictSection(conflicts, blocked: blocked)
+            }
+            if isTeaching && lesson == loaded && lesson.cancelled,
+               let notice = TeachingChangeNotice(title: course.title, campus: course.teaching?.campus, saved: lesson) {
+                Section { TeachingChangeNoticeRow(notice: notice) } footer: {
+                    Text("通知使用已保存的停课安排。")
+                }
+            }
+            if isTeaching && !lesson.cancelled && termID == store.activeTermID {
+                Section {
+                    NavigationLink {
+                        TeachingSwapView(course: course, termID: termID, lesson: loaded, finish: onSaved)
+                    } label: {
+                        Label("换课", systemImage: "arrow.left.arrow.right")
+                    }
+                    .disabled(teachingWarning != nil || loaded != lesson)
+                    .accessibilityIdentifier("teacher.adjustment.swap")
+                } footer: {
+                    Text("用已保存的时段与另一节课互换。这里未保存的修改不会参与换课。")
+                }
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -256,16 +323,21 @@ private struct CourseAdjustmentForm: View {
         ), presenting: pending) { review in
             if review.change.action == .cancel {
                 Button("确认停课", role: .destructive) { confirm(review) }
+            } else if review.conflicts.isEmpty {
+                Button(review.change.action == .reschedule ? "确认调课" : "确认恢复") { confirm(review) }
             } else {
                 Button(review.change.deleting || lesson.cancelled ? "仍然恢复" : "仍然保存") { confirm(review) }
             }
             Button("返回修改", role: .cancel) {}
         } message: { review in
+            let name = isTeaching ? CourseDisplay.details(["「\(course.title)」", teachingGroup]) : "「\(course.title)」"
             if review.change.action == .cancel {
-                Text("「\(course.title)」\n\(review.change.slot.summary)\n只停这一次课，其他周照常。")
+                Text("\(name)\n\(review.change.slot.summary(for: course.teaching))\n只停这一次课，其他周照常。")
+            } else if review.conflicts.isEmpty {
+                Text("\(name)\n原安排 \(lesson.scheduled.summary(for: course.teaching))\n调整后 \(review.change.slot.summary(for: course.teaching))\n只改这一次，保留备课记录。")
             } else {
                 let names = review.conflicts.map(\.summary).joined(separator: "\n")
-                Text("「\(course.title)」\n\(review.change.slot.summary)\n与以下考试重叠。继续后，课程和考试都会保留。\n\(names)")
+                Text("\(name)\n\(review.change.slot.summary(for: course.teaching))\n与以下考试重叠。继续后，课程和考试都会保留。\n\(names)")
             }
         }
         .alert("未能更新课程", isPresented: Binding(
@@ -279,6 +351,50 @@ private struct CourseAdjustmentForm: View {
         Picker("操作", selection: $mode) {
             ForEach(modes) { mode in Text(mode.rawValue).tag(mode) }
         }
+    }
+
+    /// 节次是本学期作息的快捷方式。选择后仍可直接微调日期和分钟。
+    private func periodOptions(_ periods: [DemoPeriod]) -> some View {
+        let startTime = ScheduleRules.time(start), endTime = ScheduleRules.time(end)
+        let first = periods.first { $0.start == startTime }
+        let last = ScheduleRules.calendar.isDate(start, inSameDayAs: end)
+            ? periods.first { $0.end == endTime } : nil
+        let possibleEnds = periods.filter { $0.end > startTime }
+        return DisclosureGroup {
+            Menu {
+                ForEach(periods) { period in
+                    Button("第 \(period.id) 节 · \(period.start)") {
+                        let span = if let first, let last {
+                            max(0, last.id - first.id)
+                        } else {
+                            max(0, course.endPeriod - course.startPeriod)
+                        }
+                        let endPeriod = periods.last { $0.id <= period.id + span } ?? period
+                        guard let newStart = ScheduleRules.date(day: start, time: period.start),
+                              let newEnd = ScheduleRules.date(day: start, time: endPeriod.end) else { return }
+                        start = newStart
+                        end = newEnd
+                    }
+                }
+            } label: {
+                LabeledContent("开始节次", value: first.map { "第 \($0.id) 节" } ?? "自定时间")
+            }
+            .accessibilityIdentifier("teacher.adjustment.start")
+            Menu {
+                ForEach(possibleEnds) { period in
+                    Button("第 \(period.id) 节 · \(period.end)") {
+                        if let newEnd = ScheduleRules.date(day: start, time: period.end) { end = newEnd }
+                    }
+                }
+            } label: {
+                LabeledContent("结束节次", value: last.map { "第 \($0.id) 节" } ?? "自定时间")
+            }
+            .disabled(possibleEnds.isEmpty)
+            .accessibilityIdentifier("teacher.adjustment.end")
+        } label: {
+            Label("按节次选择", systemImage: "clock")
+        }
+        .accessibilityIdentifier("teacher.adjustment.periods")
     }
 
     @ViewBuilder private func dateField(_ title: String, selection: Binding<Date>) -> some View {
@@ -297,6 +413,10 @@ private struct CourseAdjustmentForm: View {
         Section {
             ForEach(conflicts, id: \.self) { conflict in
                 Text(conflict.summary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            if isTeaching && mode == .restore && blocked {
+                Text("如果两次课互换过，请从「换课」一起换回，避免两门课占用同一时段。")
+                    .font(.subheadline).foregroundStyle(DesignSystem.inkNote)
             }
             if mode != .reschedule {
                 Button("改到其他时段", systemImage: "calendar.badge.clock") {
@@ -328,11 +448,12 @@ private struct CourseAdjustmentForm: View {
             return
         }
         let review = Review(term: term, change: change, conflicts: conflicts)
-        if change.action == .cancel || !conflicts.isEmpty { pending = review }
+        if isTeaching || change.action == .cancel || !conflicts.isEmpty { pending = review }
         else { confirm(review) }
     }
 
     private func confirm(_ review: Review) {
+        if let teachingWarning { saveError = teachingWarning; return }
         guard review.term == store.termContents[termID] else {
             saveError = "本学期的安排已更新，请重新确认。"
             return

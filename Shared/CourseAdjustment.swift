@@ -9,7 +9,7 @@ extension CourseException {
 }
 
 /// 单次操作始终用原日期定位，展示和停课则以实际生效的安排为准。
-struct CourseAdjustment: Equatable, Identifiable {
+struct CourseAdjustment: Equatable, Identifiable, Codable {
     /// 旧版本允许同一课次累积多条不同 ID 的调整。课表按写入顺序取末条，
     /// 因此须按学期分别调用，并且在任何按 ID 的排序之前处理。
     static func effectiveExceptions(_ records: [CourseException]) -> [CourseException] {
@@ -41,15 +41,20 @@ struct CourseAdjustment: Equatable, Identifiable {
         return kept
     }
 
-    struct Slot: Equatable {
+    struct Slot: Equatable, Codable {
         let start: Date
         let end: Date
         let room: String
 
         var summary: String {
+            summary(for: nil)
+        }
+
+        func summary(for teaching: TeachingAssignment?) -> String {
             let date = ScheduleRules.lessonDay(start, includeYear: true)
             let time = "\(ScheduleRules.time(start))–\(ScheduleRules.time(end))"
-            return "\(date) \(time) · \(CourseDisplay.room(room) ?? "地点待确认")"
+            let location = CourseDisplay.weekLocation(CourseDisplay.room(room) ?? "地点待确认", teaching: teaching)
+            return "\(date) \(time) · \(location)"
         }
     }
 

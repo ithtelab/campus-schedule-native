@@ -32,4 +32,15 @@ enum CourseDisplay {
     static func details(_ parts: [String?], separator: String = " · ") -> String {
         parts.compactMap(trimmed).joined(separator: separator)
     }
+
+    /// 单次调课可能已把新校区写进地点，此时不能再拼上原校区。
+    static func weekCampus(_ teaching: TeachingAssignment?, room: String) -> String? {
+        guard let campus = trimmed(teaching?.campus),
+              !room.contains(campus), !room.contains("校区") else { return nil }
+        return campus
+    }
+
+    static func weekLocation(_ room: String, teaching: TeachingAssignment?) -> String {
+        details([weekCampus(teaching, room: room), room])
+    }
 }

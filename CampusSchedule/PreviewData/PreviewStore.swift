@@ -526,6 +526,8 @@ final class PreviewStore {
     @ObservationIgnored private var batchDepth = 0
     private(set) var academicReceipt: AcademicReceipt?
     private(set) var academicTransactionID: UUID?
+    // 换课记录仅写入本机主文件。备份和跨设备同步只包含最终生效的两次调整。
+    var teachingSwapUndos: [TeachingSwapUndo] = []
     // 只保留本次启动内最近一次实际写入的学生导入，不进入归档或云端。
     var studentImportUndo: StudentImportUndo?
     var liveEnabled = false { didSet { save() } }
@@ -588,6 +590,7 @@ final class PreviewStore {
         var appearance: AppearancePreferences?
         var academicReceipt: AcademicReceipt?
         var academicTransactionID: UUID?
+        var teachingSwapUndos: [TeachingSwapUndo]?
         var lastRoleTerms: [String: String]?
 
         init(activeTermID: String, terms: [String: TermContent], reminders: Bool, lead: Int,
@@ -609,7 +612,8 @@ final class PreviewStore {
         // 纪念事件、外观偏好与备课状态都是后加的字段，旧文件没有它们。
         enum CodingKeys: String, CodingKey {
             case activeTermID, terms, reminders, lead, endReminder, endLead, liveEnabled, liveBothRoles,
-                 cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID, lastRoleTerms
+                 cloudSyncEnabled, milestones, appearance, academicReceipt, academicTransactionID, lastRoleTerms,
+                 teachingSwapUndos
         }
 
         init(from decoder: any Decoder) throws {
@@ -626,6 +630,7 @@ final class PreviewStore {
             milestones = try container.decodeIfPresent([Milestone].self, forKey: .milestones) ?? []
             appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance)
             academicReceipt = try? container.decode(AcademicReceipt.self, forKey: .academicReceipt)
+            teachingSwapUndos = try? container.decode([TeachingSwapUndo].self, forKey: .teachingSwapUndos)
             academicTransactionID = try container.decodeIfPresent(UUID.self, forKey: .academicTransactionID)
             lastRoleTerms = try container.decodeIfPresent([String: String].self, forKey: .lastRoleTerms)
         }
@@ -845,6 +850,7 @@ final class PreviewStore {
             milestones = saved.milestones
             appearance = saved.appearance ?? AppearancePreferences()
             academicTransactionID = saved.academicTransactionID
+            teachingSwapUndos = (saved.teachingSwapUndos ?? []).filter { $0.matches(saved.terms) }
             if let receipt = saved.academicReceipt, receipt.id == academicTransactionID,
                saved.terms[receipt.termID] == receipt.after, Self.isValid(receipt.before) {
                 academicReceipt = receipt
@@ -1048,6 +1054,8 @@ final class PreviewStore {
             endLead: endLead, liveEnabled: liveEnabled, cloudSyncEnabled: cloudSyncEnabled,
             milestones: milestones, appearance: appearance)
         data.academicTransactionID = academicTransactionID
+        let swaps = teachingSwapUndos.filter { $0.matches(termContents) }
+        data.teachingSwapUndos = swaps.isEmpty ? nil : swaps
         data.liveBothRoles = liveBothRoles
         data.lastRoleTerms = lastRoleTerms.filter { termContents[$0.value]?.role.rawValue == $0.key }
         if let receipt = academicReceipt, receipt.after == termContents[receipt.termID] {
@@ -1072,6 +1080,9 @@ final class PreviewStore {
             let encoded = try JSONEncoder().encode(data)
             try persistence.save(encoded)
             academicReceipt = data.academicReceipt
+            if teachingSwapUndos != (data.teachingSwapUndos ?? []) {
+                teachingSwapUndos = data.teachingSwapUndos ?? []
+            }
             synchronize()
             if cloudSyncEnabled { scheduleCloudPush() }
             return true
@@ -1083,7 +1094,9 @@ final class PreviewStore {
     func commitBatch(_ changes: () -> Void) -> Bool {
         let oldTerms = termContents, oldActive = activeTermID, oldWeek = selectedWeek
         let oldMilestones = milestones, oldAppearance = appearance
+        let oldLead = reminderMinutes, oldEndLead = endLead
         let oldReceipt = academicReceipt, oldTransactionID = academicTransactionID
+        let oldSwaps = teachingSwapUndos
         let oldRoleTerms = lastRoleTerms
         batchDepth += 1
         changes()
@@ -1098,7 +1111,10 @@ final class PreviewStore {
         termContents = oldTerms; activeTermID = oldActive; selectedWeek = oldWeek
         milestones = oldMilestones
         appearance = oldAppearance
+        reminderMinutes = oldLead
+        endLead = oldEndLead
         academicReceipt = oldReceipt
+        teachingSwapUndos = oldSwaps
         academicTransactionID = oldTransactionID
         lastRoleTerms = oldRoleTerms
         batchDepth -= 1

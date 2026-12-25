@@ -1,5 +1,7 @@
 # 课间册 · iOS 原生工程
 
+开发分支新增 [教师调课与换课、可编辑模板和本地 AI 助手](docs/课间册-换课与模板及本地助手.md)。[电脑端 MCP 工具](tools/kejiance-mcp/README.md) 可独立自检。
+
 ## TestFlight 内部测试 1.0（132.1）
 
 从 `master` 的 [`18da527`](https://github.com/ithtelab/campus-schedule-native/commit/18da527db99c434e674695f3c58380386e55366e) 完成[签名与上传](https://github.com/ithtelab/campus-schedule-native/actions/runs/50820103671)，Apple 已向「本人真机测试」组开放此构建。上一次内部构建为 [117.1](https://github.com/ithtelab/campus-schedule-native/actions/runs/50653564861)。[发布记录](docs/TestFlight发布.md) · [真机内测清单](docs/真机内测清单.md)

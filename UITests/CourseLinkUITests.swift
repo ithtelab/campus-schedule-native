@@ -18,6 +18,64 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
     }
 
+    @MainActor func testAssistantDefaultsToReadOnlyAndForgetsApproval() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings"]
+        app.launch()
+        openSettingsPage("settings.assistant", title: "AI 助手", in: app)
+        let start = app.buttons["mcp.start"]
+        let stop = app.buttons["mcp.stop"]
+        let proposals = app.switches["mcp.writable"]
+        XCTAssertTrue(proposals.waitForExistence(timeout: 8))
+        XCTAssertEqual(proposals.value as? String, "0")
+        XCTAssertEqual(app.switches["mcp.reminders"].value as? String, "0")
+        capture(app, name: "assistant-permissions")
+        reveal(start, in: app)
+        start.tap()
+        XCTAssertTrue(app.buttons["mcp.export"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["mcp.import"].exists)
+        XCTAssertFalse(app.buttons["mcp.check"].exists)
+        stop.tap()
+        reveal(proposals, in: app)
+        enableSwitch("mcp.writable", in: app)
+        reveal(start, in: app)
+        start.tap()
+        XCTAssertTrue(app.buttons["mcp.import"].waitForExistence(timeout: 8))
+        backToSettings(from: "AI 助手", in: app)
+        openSettingsPage("settings.assistant", title: "AI 助手", in: app)
+        XCTAssertTrue(proposals.waitForExistence(timeout: 8))
+        XCTAssertEqual(proposals.value as? String, "0")
+        XCTAssertFalse(stop.exists)
+    }
+
+    @MainActor func testAssistantLoopbackListsToolsAndStopsInBackground() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "assistant"]
+        app.launch()
+        let direct = app.buttons["本机直连"].firstMatch
+        XCTAssertTrue(direct.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        direct.tap()
+        let start = app.buttons["mcp.start"]
+        reveal(start, in: app)
+        start.tap()
+        let check = app.buttons["mcp.check"]
+        XCTAssertTrue(check.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        check.tap()
+        let success = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                                                          "mcp.message", "已通过本机连接")).firstMatch
+        XCTAssertTrue(success.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 6) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(start.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["mcp.stop"].exists)
+        XCTAssertFalse(check.exists)
+    }
+
     @MainActor func testNewTermSetupOpensEmptyTermWithImportActions() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -50,6 +108,76 @@ final class CourseLinkUITests: XCTestCase {
         let newTerm = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "term.term-", "新学期")).firstMatch
         XCTAssertTrue(newTerm.waitForExistence(timeout: 8))
         XCTAssertTrue(newTerm.isSelected)
+    }
+
+    @MainActor private func checkTemplateFormats(_ role: String, name: String, in app: XCUIApplication) {
+        // Revisit Excel after both text formats. Both actions must be ready for the
+        // new filename, even when the previous share file finished writing later.
+        let formats = [("Excel", "xlsx"), ("CSV", "csv"), ("TSV", "tsv"), ("Excel", "xlsx")]
+        for (index, item) in formats.enumerated() {
+            let segment = app.buttons[item.0].firstMatch
+            XCTAssertTrue(segment.waitForExistence(timeout: 8))
+            reveal(segment, in: app, towardTop: index > 0)
+            if index > 0 { segment.tap() }
+            XCTAssertTrue(segment.wait(for: \.isSelected, toEqual: true, timeout: 5), item.0)
+            let filename = "课间册-\(name).\(item.1)"
+            for action in ["template", "share"] {
+                let id = "\(role).import.\(action)"
+                let button = app.buttons.matching(NSPredicate(
+                    format: "identifier == %@ AND value == %@", id, filename
+                )).firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 8), "\(id) \(filename)")
+                reveal(button, in: app)
+                XCTAssertTrue(button.wait(for: \.isEnabled, toEqual: true, timeout: 5), id)
+            }
+            if index == 0 { capture(app, name: "\(role)-blank-template") }
+        }
+    }
+
+    @MainActor func testStudentTemplateSaveAndShareFollowSelectedFormat() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "settings", "CAMPUS_PREVIEW_SHEET": "import",
+                                 "CAMPUS_PREVIEW_LAYOUT": "empty"]
+        app.launch()
+        let file = app.buttons["文件"].firstMatch
+        XCTAssertTrue(file.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        file.tap()
+        let toggle = app.buttons["student.import.template.open"]
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["student.import.template"].exists)
+        toggle.tap()
+        checkTemplateFormats("student", name: "学生课表模板", in: app)
+        reveal(toggle, in: app, towardTop: true)
+        toggle.tap()
+        XCTAssertTrue(app.buttons["student.import.template"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["student.import.share"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["import.file.open"].isEnabled)
+    }
+
+    @MainActor func testTeacherTemplateSaveAndSharePreserveImportDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        startTeacherSetup(in: app, importing: true)
+        let input = app.textViews["teacher.import.text"].firstMatch
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let draft = "Design,2401/2402,2,3,4,1-16,B205,East,T01"
+        input.tap()
+        input.typeText(draft)
+        let close = app.buttons["teacher.import.dismissKeyboard"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        checkTemplateFormats("teacher", name: "授课模板", in: app)
+        reveal(input, in: app, towardTop: true)
+        XCTAssertEqual(input.value as? String, draft)
+        XCTAssertTrue(app.buttons["teacher.import.file"].isEnabled)
+        app.buttons["teacher.import.preview"].tap()
+        let course = app.staticTexts["teacher.import.course.0"].firstMatch
+        XCTAssertTrue(course.waitForExistence(timeout: 8))
+        XCTAssertEqual(course.label, "Design")
     }
 
     @MainActor func testSparseTableImportKeepsWednesdayColumn() {
@@ -1549,6 +1677,198 @@ final class CourseLinkUITests: XCTestCase {
         XCTAssertTrue(hit.waitForExistence(timeout: 5))
         XCTAssertTrue(hit.label.contains("2401 / 2402"), hit.label)
         capture(app, name: "teacher-search-task-code")
+    }
+
+    @MainActor func testStudentAdjustmentDoesNotOfferTeachingSwap() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchEnvironment = ["CAMPUS_PREVIEW_TAB": "today", "CAMPUS_PREVIEW_SCENE": "regular",
+                                 "CAMPUS_PREVIEW_SHEET": "detail"]
+        app.launch()
+        let adjust = app.buttons["course.adjustment.open"]
+        XCTAssertTrue(adjust.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertFalse(app.buttons["teacher.swap.open"].exists)
+        adjust.tap()
+        XCTAssertTrue(app.textFields["course.adjustment.room"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["teacher.adjustment.swap"].exists)
+        XCTAssertFalse(app.buttons["teacher.adjustment.periods"].exists)
+        app.navigationBars["单次调整"].buttons["取消"].tap()
+    }
+
+    @MainActor private func openTeachingLessonForAdjustment(in app: XCUIApplication) {
+        startTeacherSetup(in: app, importing: true)
+        // The simulated clock starts on Monday of week 8. Only Design repeats next week.
+        previewTeachingTemplate("Design,2401,2,3,4,8-9,B205,East,T01\nPhysics,2402,3,5,6,8,C301,East,T02", in: app)
+        let confirm = app.buttons["teacher.import.confirm"]
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        confirm.tap()
+        finishSetup("Design", teaching: true, in: app)
+        checkWeekFocus(["Design", "2401", "B205", "10:00", "11:35"], in: app)
+        app.buttons["schedule.focus"].tap()
+        XCTAssertTrue(app.buttons["teacher.swap.open"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+    }
+
+    @MainActor func testTeacherSwapPreviewsBothLessonsThenCancelsCommitsAndUndoes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        openTeachingLessonForAdjustment(in: app)
+        let open = app.buttons["teacher.swap.open"]
+        let candidate = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "teaching.swap.candidate.", "Physics", "2402"
+        )).firstMatch
+        let rooms = app.switches["teaching.swap.rooms"]
+        let review = app.buttons["teaching.swap.review"]
+        let confirm = app.buttons["teaching.swap.confirm"]
+        let undo = app.buttons["teaching.swap.undo"]
+
+        @MainActor func preview(exchangeRooms: Bool) {
+            XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            open.tap()
+            XCTAssertTrue(candidate.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(candidate.label.contains("C301"), candidate.label)
+            candidate.tap()
+            reveal(rooms, in: app)
+            XCTAssertEqual(rooms.value as? String, "0")
+            if exchangeRooms { enableSwitch("teaching.swap.rooms", in: app) }
+            reveal(review, in: app)
+            review.tap()
+            XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+            XCTAssertFalse(undo.exists)
+        }
+
+        @MainActor func row(_ id: String, contains parts: [String], excludes otherRoom: String? = nil) {
+            let item = app.descendants(matching: .any)["teaching.swap." + id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 8))
+            let label = item.label
+            for part in parts { XCTAssertTrue(label.contains(part), label) }
+            if let otherRoom { XCTAssertFalse(label.contains(otherRoom), label) }
+        }
+
+        preview(exchangeRooms: false)
+        row("first", contains: ["Design", "2401", "10:00", "14:00", "B205"], excludes: "C301")
+        row("second", contains: ["Physics", "2402", "14:00", "10:00", "C301"], excludes: "B205")
+        capture(app, name: "teacher-swap-preview-keep-rooms")
+        let edit = app.buttons["teaching.swap.back"]
+        reveal(edit, in: app)
+        edit.tap()
+        let close = app.navigationBars.buttons["关闭"].firstMatch
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        close.tap()
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["10:00–11:35"].exists)
+        XCTAssertTrue(app.staticTexts["course.now.room"].firstMatch.label.contains("B205"))
+
+        preview(exchangeRooms: true)
+        row("first", contains: ["Design", "2401", "B205", "C301", "10:00", "14:00"])
+        row("second", contains: ["Physics", "2402", "C301", "B205", "14:00", "10:00"])
+        reveal(confirm, in: app)
+        confirm.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 8))
+        row("first", contains: ["Design", "2401", "14:00", "15:35", "C301"], excludes: "B205")
+        row("second", contains: ["Physics", "2402", "10:00", "11:35", "B205"], excludes: "C301")
+        capture(app, name: "teacher-swap-applied")
+        reveal(undo, in: app)
+        undo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["teaching.swap.restored"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(undo.exists)
+        row("first", contains: ["Design", "2401", "10:00", "11:35", "B205"], excludes: "C301")
+        row("second", contains: ["Physics", "2402", "14:00", "15:35", "C301"], excludes: "B205")
+        app.buttons["teaching.swap.done"].tap()
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        // A second exchange checks that closing the result page doesn't lose the two-sided undo.
+        preview(exchangeRooms: false)
+        reveal(confirm, in: app)
+        confirm.tap()
+        let done = app.buttons["teaching.swap.done"]
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        done.tap()
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        open.tap()
+        let restorePair = app.buttons["teaching.swap.undoPrevious"]
+        XCTAssertTrue(restorePair.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        restorePair.tap()
+        let restorePrompt = app.alerts["撤销这次换课？"]
+        XCTAssertTrue(restorePrompt.waitForExistence(timeout: 5))
+        for group in ["2401", "2402"] {
+            XCTAssertTrue(restorePrompt.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch.exists)
+        }
+        restorePrompt.buttons["确认换回"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["teaching.swap.restored"].firstMatch.waitForExistence(timeout: 8))
+        row("first", contains: ["Design", "2401", "10:00", "11:35", "B205"])
+        row("second", contains: ["Physics", "2402", "14:00", "15:35", "C301"])
+        done.tap()
+        XCTAssertTrue(open.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.navigationBars["课程详情"].buttons["完成"].tap()
+        checkWeekFocus(["Design", "2401", "10:00", "11:35", "B205"], in: app)
+        XCTAssertFalse(app.buttons["schedule.focus"].label.contains("已调课"))
+    }
+
+    @MainActor func testTeacherRescheduleRequiresConfirmationAndPreservesNextWeek() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        openTeachingLessonForAdjustment(in: app)
+        app.buttons["course.adjustment.open"].tap()
+        let adjustment = app.navigationBars["单次调整"]
+        let group = app.descendants(matching: .any)["teacher.adjustment.group"].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertTrue(group.label.contains("2401"), group.label)
+        let periods = app.descendants(matching: .any)["teacher.adjustment.periods"].firstMatch
+        reveal(periods, in: app)
+        periods.tap()
+        let start = app.buttons["teacher.adjustment.start"].firstMatch
+        reveal(start, in: app)
+        start.tap()
+        let fifth = app.buttons["第 5 节 · 14:00"].firstMatch
+        XCTAssertTrue(fifth.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        fifth.tap()
+        let preview = app.staticTexts["teacher.adjustment.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("14:00") && preview.label.contains("15:35"), preview.label)
+        let room = app.textFields["course.adjustment.room"]
+        reveal(room, in: app)
+        room.tap()
+        room.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "D407")
+        let save = adjustment.buttons["保存"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        save.tap()
+        let confirm = app.alerts.buttons["确认调课"].firstMatch
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        capture(app, name: "teacher-reschedule-confirm")
+        app.alerts.buttons["返回修改"].firstMatch.tap()
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(room.value as? String, "D407")
+        save.tap()
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        confirm.tap()
+        XCTAssertTrue(adjustment.waitForNonExistence(timeout: 8))
+        let notice = app.descendants(matching: .any)["teacher.notice.preview"].firstMatch
+        reveal(notice, in: app)
+        notice.tap()
+        let body = app.descendants(matching: .any)["teacher.notice.text"].firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        for field in ["Design", "10:00", "B205", "14:00", "D407"] {
+            XCTAssertTrue(body.label.contains(field), body.label)
+        }
+        for privateField in ["Physics", "2401", "2402", "T01", "T02"] {
+            XCTAssertFalse(body.label.contains(privateField), body.label)
+        }
+        reveal(app.buttons["teacher.notice.share"], in: app)
+        app.navigationBars["课程详情"].buttons["完成"].tap()
+        checkWeekFocus(["Design", "2401", "已调课", "D407", "14:00", "15:35"], in: app)
+        app.buttons["下一周"].tap()
+        XCTAssertTrue(app.buttons["schedule.week.picker"].wait(for: \.label, toEqual: "第 9 周", timeout: 8))
+        let unchanged = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "schedule.course.", "Design", "B205"
+        )).firstMatch
+        XCTAssertTrue(unchanged.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(unchanged.label.contains("2401"))
+        XCTAssertTrue(unchanged.label.contains("10:00") && unchanged.label.contains("11:35"))
+        XCTAssertFalse(unchanged.label.contains("已调课") || unchanged.label.contains("D407"))
     }
 
     @MainActor func testTeacherImportExtendsCalendarWithoutLosingDraftOrDuplicatingCourse() {

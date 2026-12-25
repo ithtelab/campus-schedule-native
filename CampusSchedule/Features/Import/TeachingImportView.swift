@@ -18,9 +18,6 @@ struct TeachingImportView: View {
     @State private var editingCalendar = false
     @State private var issue: TeachingImport.Issue?
     @State private var confirmingConflict = false
-    @State private var format = TemplateFormat.csv
-    @State private var exporting = false
-    @State private var shareFile: URL?
     @FocusState private var editing: Bool
     let onSaved: (() -> Void)?
 
@@ -140,7 +137,6 @@ struct TeachingImportView: View {
             .onAppear { if termID.isEmpty { termID = store.activeTermID } }
             .task(id: request?.id) { if let request { await prepare(request) } }
             .task(id: fileURL) { if let fileURL { await loadFile(fileURL) } }
-            .task(id: format) { shareFile = try? format.shareURL() }
             .sheet(isPresented: $editingCalendar, onDismiss: resumeAfterCalendar) {
                 if let recovery {
                     if let proposed = recovery.proposed {
@@ -151,15 +147,13 @@ struct TeachingImportView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $pickingFile, allowedContentTypes: TemplateFormat.allowedTypes) { result in
+            .fileImporter(isPresented: $pickingFile, allowedContentTypes: ScheduleTemplate.Format.allowedTypes) { result in
                 switch result {
-                case .success(let url): fileURL = url
+                case .success(let url):
+                    guard !busy, !changed else { return }
+                    fileURL = url
                 case .failure(let error): reportFileError(error)
                 }
-            }
-            .fileExporter(isPresented: $exporting, document: TemplateDocument(data: format.data),
-                          contentType: format.type, defaultFilename: format.filename) { result in
-                if case .failure(let error) = result { reportFileError(error) }
             }
         }
     }
@@ -207,31 +201,18 @@ struct TeachingImportView: View {
             }
         }
 
-        Section {
-            Picker("模板格式", selection: $format) {
-                ForEach(TemplateFormat.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-            }
-            .pickerStyle(.segmented)
-            Button("保存空白模板", systemImage: "square.and.arrow.down") {
-                editing = false
-                exporting = true
-            }
-            .accessibilityIdentifier("teacher.import.template")
-            if let shareFile, shareFile.lastPathComponent == format.filename {
-                ShareLink(item: shareFile) { Label("分享模板", systemImage: "square.and.arrow.up") }
-                    .accessibilityIdentifier("teacher.import.share")
-            }
-        } header: { Text("授课模板") }
+        ScheduleTemplateSection(audience: .teacher, willSave: { editing = false })
+            .disabled(busy || changed)
 
         Section {
             DisclosureGroup("怎样填写") {
-                Text("每行填一次授课安排，依次为课程名称、教学班、星期、开始节、结束节、周次、地点。校区和教学任务编号可选。")
+                Text("保留第一行列名，填写课程名称、教学班、星期、开始节、结束节、周次、地点。校区和教学任务编号可选。")
                 Text("合班请将多个班名用 / 分隔。星期用周一至周日或 1 至 7，节次用数字。")
-                Text("周次可填每周、单周、双周、1-16、1-16周（单）或 1、3、5。CSV 里含英文逗号的单元格请用英文双引号括起。")
+                Text("周次可填每周、单周、双周、1-16周、1-16周（单）或 1、3、5。CSV 里含英文逗号的单元格请用英文双引号括起。")
                 Text("数字教室可用英文双引号标明，例如 \"3\"。给已有安排补周次时，请填上原有周次和新增周次。")
             }
             .accessibilityIdentifier("teacher.import.instructions")
-        } footer: { Text("请在表格应用里另存为 CSV 或 TSV。也可直接粘贴，不必包含表头。") }
+        } footer: { Text("支持 Excel（.xlsx）、CSV 和 TSV。Excel 请只保留一张授课表。直接粘贴时可不含表头。") }
     }
 
     @ViewBuilder private func calendarAction(_ recovery: Recovery) -> some View {
@@ -261,6 +242,23 @@ struct TeachingImportView: View {
                 LabeledContent("补齐原课程周次", value: "\(plan.changes.extensions.count) 条")
             }
             if plan.skipped > 0 { LabeledContent("跳过重复安排", value: "\(plan.skipped) 条") }
+            if !plan.changes.matchedAdjustments.isEmpty {
+                DisclosureGroup("查看调课、换课后已有的课次") {
+                    Text("这些周次已按实际授课时间和地点排好，不会重复导入。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ForEach(plan.changes.matchedAdjustments.indices, id: \.self) { index in
+                        let row = plan.changes.matchedAdjustments[index]
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(CourseDisplay.details([row.course.title, row.teaching.groupLabel]))
+                                .font(.subheadline.weight(.medium))
+                            Text(CourseDisplay.details([row.line.map { "第 \($0) 行" }, weekDescription(row.course.weeks)]))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityIdentifier("teacher.import.adjusted")
+            }
             if plan.changes.isEmpty {
                 Text("这些安排已在课表中，无需再次导入。")
                     .accessibilityIdentifier("teacher.import.duplicate")
@@ -435,15 +433,30 @@ struct TeachingImportView: View {
                 text = content
             } else if text != content {
                 replacement = content
+            } else {
+                issue = nil
+                recovery = nil
             }
         } catch is CancellationError {
-        } catch { reportFileError(error) }
+        } catch {
+            guard !Task.isCancelled, fileURL == url, !changed else { return }
+            reportFileError(error)
+        }
     }
 
     private nonisolated static func readFile(_ url: URL) async throws -> String {
         do {
-            let data = try ScheduleFileReader.data(from: url, limit: TeachingImport.maximumBytes,
-                tooLarge: "文件超过 1 MB，请按学期拆分后导入。")
+            let excel = url.pathExtension.lowercased() == "xlsx"
+            let data = try ScheduleFileReader.data(from: url,
+                limit: excel ? SchoolWorkbook.maximumBytes : TeachingImport.maximumBytes,
+                tooLarge: excel ? "Excel 文件超过 8 MB，请只保留本学期的授课表。" : "文件超过 1 MB，请按学期拆分后导入。")
+            try Task.checkCancellation()
+            if excel || data.starts(with: [0x50, 0x4B, 0x03, 0x04]) {
+                return try ScheduleTemplate.teacherText(fromXLSX: data)
+            }
+            if data.starts(with: [0xd0, 0xcf, 0x11, 0xe0]) {
+                throw TeachingImport.Issue("这是旧版或加密的 Excel 文件。请另存为未加密的 .xlsx 或 UTF-8 CSV。")
+            }
             return try TeachingImport.decoded(data)
         } catch let error as AcademicEditFailure {
             throw TeachingImport.Issue(error.localizedDescription)
@@ -453,7 +466,9 @@ struct TeachingImportView: View {
     private func reportFileError(_ error: any Error) {
         if let error = error as? CocoaError, error.code == .userCancelled { return }
         recovery = nil
-        issue = (error as? TeachingImport.Issue) ?? .init("无法打开或保存文件，请检查访问权限和文件格式。")
+        // A rejected file hasn't replaced the draft. Don't show the draft's unrelated line under its error.
+        issue = (error as? TeachingImport.Issue).map { .init($0.localizedDescription) }
+            ?? .init("无法打开文件。请先下载到本机，再选择 Excel（.xlsx）、CSV 或 TSV 表格。")
     }
 }
 
@@ -565,34 +580,5 @@ private struct TeachingImportCalendarView: View {
             return
         }
         dismiss()
-    }
-}
-
-private enum TemplateFormat: String, CaseIterable {
-    case csv = "CSV", tsv = "TSV"
-
-    var filename: String { "课间册-授课模板." + rawValue.lowercased() }
-    var type: UTType { UTType(filenameExtension: rawValue.lowercased()) ?? .plainText }
-    var data: Data { TeachingImport.template(tabSeparated: self == .tsv) }
-    static var allowedTypes: [UTType] { allCases.map(\.type) + [.plainText] }
-
-    /// Shared files contain column names only. Never share the text field.
-    func shareURL() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try data.write(to: url, options: .atomic)
-        return url
-    }
-}
-
-private struct TemplateDocument: FileDocument {
-    static var readableContentTypes: [UTType] { TemplateFormat.allCases.map(\.type) }
-    let data: Data
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws {
-        guard let contents = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        data = contents
-    }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
